@@ -1432,7 +1432,12 @@ def _cmd_profile(config: AppConfig, console: Console, args: argparse.Namespace) 
             console.error(str(exc))
             return 1
         if console.json_mode:
-            console.emit_json({"profile": args.name, "activated": args.use, "settings": saved})
+            safe_settings = dict(saved)
+            if safe_settings.get("api_key"):
+                safe_settings["api_key"] = "***REDACTED***"
+            console.emit_json(
+                {"profile": args.name, "activated": args.use, "settings": safe_settings}
+            )
         else:
             console.ok(f"Perfil '{args.name}' guardado en {config.config_file}.")
             if args.use:
