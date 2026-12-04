@@ -1,107 +1,79 @@
+```markdown
 # llmctl
 
-CLI en Bash y Python para gestionar `llama-server` (modo router), probar capacidades de modelos en lote o por flag, centralizar *skills* (`SKILL.md`) y desplegar el CLI en contenedores/servidores sin colisiones con otros servicios.
+Gestor CLI en Bash y Python para administrar modelos GGUF, presets del router de `llama-server` y el servicio `systemd --user` en equipos Linux locales (con soporte para GPU NVIDIA vía `nvidia-smi` y memoria del host).
 
-## Características
+## Requisitos
 
-* **Pruebas de modelos por capacidad (`llmctl test`)**:
-* Modo automático (`llmctl test <alias>`): consulta metadatos y árbol de archivos en Hugging Face para detectar qué pruebas corresponden al modelo (`embed`, `text`/razonamiento, `vision` con `mmproj`, `tools`) y las ejecuta en lote con resumen de tiempos, `tok/s` y VRAM.
-* Ejecución selectiva o completa: `--text`, `--vision`, `--tools`, `--embed`, `--fim` o `--all`.
+- `bash`, `python3`, `curl`
+- `llama-server` (`llama.cpp`) y archivo de configuración `~/.config/llama.cpp/models.ini`
+- `systemd --user` para gestionar el ciclo de vida del servicio (`on`, `off`, `restart`, `status`, `logs`, `free`)
+- Opcional: `nvidia-smi` para consultar VRAM y ajustar sugerencias de descarga/carga
 
+## Instalación nativa
 
-* **Almacén centralizado de skills (`llmctl skill`)**:
-* Centraliza las *skills* en `~/.config/llmctl/skills` (montable por volumen en contenedores).
-* `llmctl skill import`: busca *skills* locales existentes (sin fallar si no existen directorios opcionales) y las importa en `~/.config/llmctl/skills`, o avisa si no hay ninguna para descargarla.
-* `llmctl skill add <repo>`: descarga vía `npx skills` e importa al almacén centralizado.
-* `llmctl skill list`: lista las *skills* disponibles en el almacén centralizado.
-* `llmctl skill run <skill> <alias> [--prompt "..."] [--file ruta]`: inyecta el `SKILL.md` y ejecuta contra el endpoint configurado (`127.0.0.1:8080` por defecto).
-
-
-* **Diagnóstico consciente del entorno (`llmctl doctor`)**: detecta si se ejecuta en el host local o dentro de un contenedor (Docker/Podman), omitiendo comprobaciones del host que no aplican en contenedor.
-* **Autocompletado en Zsh**: sugiere subcomandos, flags de `test`, alias de `models.ini` y *skills* centralizadas.
-* **Listo para servidor con Docker / Podman**: incluye `Containerfile` y `docker-compose.yml` con `restart: always`, `init: true`, sin puertos expuestos y volúmenes para *skills* y configuración.
-
-## Instalación en local
+### Desde el repositorio (`install.sh`)
 
 ```bash
+git clone [https://github.com/Ana-Alonso/llmctl.git](https://github.com/Ana-Alonso/llmctl.git) ~/llmctl
 cd ~/llmctl
-./install.sh --link
+./install.sh
 
 ```
 
-Si usas Zsh, asegúrate de tener cargado el directorio de completions (`~/llmctl/completions`) y recarga la sesión:
+Opciones de `install.sh`:
+
+* `./install.sh` — Copia binarios a `~/.local/bin`, autocompletado Zsh a `~/.zsh/completions/_llmctl` y crea `~/.config/llama.cpp/models.ini` si no existe.
+* `./install.sh --link` — Crea enlaces simbólicos en lugar de copiar archivos.
+* `./install.sh --uninstall` — Elimina binarios y autocompletado (conserva `models.ini` y caché).
+
+### Empaquetado (`.rpm` y `.deb`)
+
+Genera los paquetes desde el repositorio con:
 
 ```bash
-exec zsh
+~/llmctl/packaging/build.sh
 
 ```
 
-## Uso rápido
+* **Fedora / RPM:** `sudo dnf install ./packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm`
+* **Debian / Ubuntu (`.deb`):** `sudo apt install ./packaging/dist/llmctl_0.1.0_all.deb`
 
-### Modelos y pruebas
+## Comandos principales
 
-```bash
-llmctl ls
-llmctl add -i
-llmctl pull <alias>
-llmctl test <alias>
-llmctl test <alias> --vision --tools
-llmctl gpu
-llmctl free
+* **Modelos:** `llmctl add [repo]`, `llmctl rm [alias] [--purge]`, `llmctl ls`, `llmctl pull <alias>`, `llmctl clean`
+* **Pruebas y hardware:** `llmctl test <alias>`, `llmctl gpu`, `llmctl doctor`, `llmctl free`
+* **Servicio (`systemd --user`):** `llmctl on`, `llmctl off`, `llmctl restart`, `llmctl status`, `llmctl logs`, `llmctl config`
+* **Interactivo y ayuda:** `llmctl -i` / `--interactive`, `llmctl -h` / `--help`
 
-```
+## Estructura del repositorio
 
-### Skills centralizadas
-
-```bash
-llmctl skill import
-llmctl skill list
-llmctl skill add <owner/repo>
-llmctl skill run code-review <alias> --file bin/llmctl --prompt "Revisa este archivo"
-
-```
-
-### Servicio systemd (en host local)
-
-```bash
-llmctl on | off | restart | status | logs
-llmctl config
-llmctl doctor
+```text
+llmctl/
+├── bin/
+│   ├── llmctl          # CLI principal y gestión de servicio/VRAM
+│   ├── llmctl-hf       # Búsqueda y alta de modelos desde Hugging Face
+│   └── llmctl-rm       # Eliminación de presets y limpieza de caché
+├── completions/
+│   └── _llmctl         # Autocompletado para Zsh
+├── systemd/
+│   └── llama-server.service
+├── packaging/
+│   ├── build.sh        # Construcción de artefactos .rpm y .deb
+│   ├── rpm/llmctl.spec
+│   └── deb/DEBIAN/control
+└── install.sh
 
 ```
 
-## Despliegue en servidor (Docker Compose)
-
-En tu portátil de desarrollo no necesitas contenedor para trabajar contra `127.0.0.1:8080`, pero en un servidor puedes dejar `llmctl` activo, aislado y con reinicio automático tras apagado/encendido:
-
-1. Copia el proyecto al servidor y levanta el servicio:
-
-```bash
-cd ~/llmctl
-sudo systemctl enable --now docker
-docker compose up -d --build
-
 ```
 
-2. Añade esta función a `~/.zshrc` (o `~/.bashrc`) en el servidor para ejecutar `llmctl` directamente sin escribir `docker compose exec` cada vez:
+*Verificación:* Puedes escribirlo directamente a `~/llmctl/README.md` pegando el bloque anterior entre delimitadores `EOF` y comprobar con `cat ~/llmctl/README.md`.
 
-```bash
-llmctl() {
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'llmctl-cli'; then
-    if [ -t 0 ] && [ -t 1 ]; then
-      docker exec -it llmctl-cli llmctl "$@"
-    else
-      docker exec -i llmctl-cli llmctl "$@"
-    fi
-  else
-    command llmctl "$@"
-  fi
-}
+<ElicitationsGroup message="¿Qué hacemos a continuación con el repositorio?">
+  <Elicitation label="Añadir packaging/dist/ a .gitignore y hacer commit" query="Dame los comandos para ignorar packaging/dist/, añadir README.md y hacer el primer commit en main."/>
+  <Elicitation label="Instalar el RPM con dnf y probar llmctl" query="Dame los comandos para instalar el .rpm generado en Fedora con dnf y verificar llmctl."/>
+  <Elicitation label="Revisar systemd/llama-server.service" query="Revisa ~/llmctl/systemd/llama-server.service y dime cómo dejarlo listo para systemctl --user."/>
+</ElicitationsGroup>
 
 ```
-
-### Variables de entorno
-
-* `LLM_API_URL`: endpoint de chat completions (por defecto `[http://127.0.0.1:8080/v1/chat/completions](http://127.0.0.1:8080/v1/chat/completions)` en local o `[http://host.docker.internal:8080/v1/chat/completions](http://host.docker.internal:8080/v1/chat/completions)` en Compose).
-* `LLM_INI_PATH`: ruta a `models.ini` (por defecto `~/.config/llama.cpp/models.ini`).
-* `HF_TOKEN`: token de Hugging Face opcional para evitar límites de tasa o acceder a repositorios privados.
