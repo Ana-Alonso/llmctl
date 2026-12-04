@@ -1,0 +1,345 @@
+"""Zero-dependency notification dispatcher (Telegram Bot, Discord Webhook, Browser Push SSE)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import queue
+import re
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.http_client import default_headers
+from llmctl.i18n import tr
+
+_DISCORD_WEBHOOK_PATH_RE = re.compile(r"^/api/webhooks/(\d+)/([A-Za-z0-9._-]+)$")
+
+
+def _build_discord_endpoint(raw_url: str) -> str:
+    """Validate and rebuild a Discord webhook URL using literal allowlisted base prefixes."""
+    parsed = urllib.parse.urlparse(raw_url.strip())
+    raw_host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https":
+        raise ValueError(
+            tr(
+                "Webhook de Discord inválido: debe usar https://discord.com/api/webhooks/...",
+                "Invalid Discord webhook: must use https://discord.com/api/webhooks/...",
+            )
+        )
+    match = _DISCORD_WEBHOOK_PATH_RE.match(parsed.path)
+    if not match:
+        raise ValueError(
+            tr(
+                "Ruta de webhook de Discord inválida (esperado /api/webhooks/<id>/<token>).",
+                "Invalid Discord webhook path (expected /api/webhooks/<id>/<token>).",
+            )
+        )
+    wh_id = str(int(match.group(1)))
+    wh_token = urllib.parse.quote(match.group(2), safe="-_.")
+    if raw_host == "discord.com":
+        return f"https://discord.com/api/webhooks/{wh_id}/{wh_token}"
+    if raw_host == "discordapp.com":
+        return f"https://discordapp.com/api/webhooks/{wh_id}/{wh_token}"
+    if raw_host == "ptb.discord.com":
+        return f"https://ptb.discord.com/api/webhooks/{wh_id}/{wh_token}"
+    if raw_host == "canary.discord.com":
+        return f"https://canary.discord.com/api/webhooks/{wh_id}/{wh_token}"
+    raise ValueError(
+        tr(
+            "Webhook de Discord inválido: debe usar https://discord.com/api/webhooks/...",
+            "Invalid Discord webhook: must use https://discord.com/api/webhooks/...",
+        )
+    )
+
+
+def validate_discord_webhook_url(raw_url: str) -> str:
+    """Strictly validate a Discord webhook URL against official Discord hosts (SSRF-safe)."""
+    return _build_discord_endpoint(raw_url)
+
+
+@dataclass
+class NotificationSettings:
+    """Persisted notification channels for scheduled task completion alerts."""
+
+    browser_push_enabled: bool = True
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    discord_enabled: bool = False
+    discord_webhook_url: str = ""
+
+    def to_storage_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def to_public_dict(self) -> dict[str, object]:
+        """Return UI-safe settings that never expose raw tokens or full webhook URLs."""
+        return {
+            "browser_push_enabled": self.browser_push_enabled,
+            "telegram_enabled": self.telegram_enabled,
+            "telegram_has_token": bool(self.telegram_bot_token.strip()),
+            "telegram_chat_id": self.telegram_chat_id,
+            "discord_enabled": self.discord_enabled,
+            "discord_has_webhook": bool(self.discord_webhook_url.strip()),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> NotificationSettings:
+        return cls(
+            browser_push_enabled=bool(data.get("browser_push_enabled", True)),
+            telegram_enabled=bool(data.get("telegram_enabled", False)),
+            telegram_bot_token=str(data.get("telegram_bot_token") or "").strip(),
+            telegram_chat_id=str(data.get("telegram_chat_id") or "").strip(),
+            discord_enabled=bool(data.get("discord_enabled", False)),
+            discord_webhook_url=str(data.get("discord_webhook_url") or "").strip(),
+        )
+
+
+def notifications_config_path(config: AppConfig) -> Path:
+    return config.config_file.parent / "notifications.json"
+
+
+def load_notification_settings(config: AppConfig) -> NotificationSettings:
+    """Read persisted notification channel settings from `<config_dir>/notifications.json`."""
+    path = notifications_config_path(config)
+    if not path.is_file():
+        return NotificationSettings()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return NotificationSettings()
+    return NotificationSettings.from_dict(raw) if isinstance(raw, dict) else NotificationSettings()
+
+
+def save_notification_settings(config: AppConfig, updates: dict[str, Any]) -> NotificationSettings:
+    """Merge and persist notification settings with owner-only `0600` permissions."""
+    current = load_notification_settings(config)
+
+    if "browser_push_enabled" in updates:
+        current.browser_push_enabled = bool(updates["browser_push_enabled"])
+    if "telegram_enabled" in updates:
+        current.telegram_enabled = bool(updates["telegram_enabled"])
+    if "telegram_chat_id" in updates:
+        current.telegram_chat_id = str(updates["telegram_chat_id"] or "").strip()
+    if "telegram_bot_token" in updates:
+        new_tok = str(updates["telegram_bot_token"] or "").strip()
+        if new_tok:
+            current.telegram_bot_token = new_tok
+    if updates.get("clear_telegram_token"):
+        current.telegram_bot_token = ""
+
+    if "discord_enabled" in updates:
+        current.discord_enabled = bool(updates["discord_enabled"])
+    if "discord_webhook_url" in updates:
+        new_hook = str(updates["discord_webhook_url"] or "").strip()
+        if new_hook:
+            current.discord_webhook_url = validate_discord_webhook_url(new_hook)
+    if updates.get("clear_discord_webhook"):
+        current.discord_webhook_url = ""
+
+    path = notifications_config_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps(current.to_storage_dict(), indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    _restrict_file_permissions(tmp)
+    os.replace(tmp, path)
+    return current
+
+
+def send_telegram_notification(
+    bot_token: str,
+    chat_id: str,
+    *,
+    title: str,
+    body: str,
+    status: str = "ok",
+    timeout: float = 12.0,
+) -> tuple[bool, str]:
+    """Send a scheduled-task summary via Telegram Bot API (`sendMessage`)."""
+    token = bot_token.strip()
+    chat = chat_id.strip()
+    if not token or not chat:
+        return False, tr(
+            "Falta Bot Token o Chat ID de Telegram.",
+            "Missing Telegram Bot Token or Chat ID.",
+        )
+    prefix = "[OK]" if status == "ok" else "[ERROR]"
+    text = f"{prefix} {title}\n\n{body.strip()}"
+    if len(text) > 3900:
+        text = text[:3897] + "..."
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = json.dumps({"chat_id": chat, "text": text, "disable_web_page_preview": True}).encode(
+        "utf-8"
+    )
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers=default_headers(extra={"Content-Type": "application/json"}),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip().startswith("{") else {"ok": True}
+            if isinstance(data, dict) and data.get("ok") is False:
+                return False, str(data.get("description") or "Telegram API error")
+            return True, tr("Enviado por Telegram", "Sent via Telegram")
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        with contextlib.suppress(Exception):
+            err_body = exc.read().decode("utf-8", errors="replace")
+        return False, f"Telegram HTTP {exc.code}: {err_body or exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return False, f"Telegram error: {exc}"
+
+
+def send_discord_notification(
+    webhook_url: str,
+    *,
+    title: str,
+    body: str,
+    status: str = "ok",
+    timeout: float = 12.0,
+) -> tuple[bool, str]:
+    """Send a rich embed alert to a Discord Webhook URL."""
+    raw_url = webhook_url.strip()
+    if not raw_url:
+        return False, tr("Falta la URL de Webhook de Discord.", "Missing Discord Webhook URL.")
+    try:
+        endpoint = _build_discord_endpoint(raw_url)
+    except ValueError as exc:
+        return False, str(exc)
+
+    desc = body.strip()
+    if len(desc) > 3800:
+        desc = desc[:3797] + "..."
+    payload = json.dumps(
+        {
+            "username": "llmctl",
+            "embeds": [
+                {
+                    "title": title[:250],
+                    "description": desc or "(sin contenido)",
+                    "color": 0x34D399 if status == "ok" else 0xF87171,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "footer": {"text": f"llmctl · Programado ({status})"},
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers=default_headers(extra={"Content-Type": "application/json"}),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if 200 <= resp.status < 300:
+                return True, tr("Enviado por Discord", "Sent via Discord")
+            return False, f"Discord HTTP {resp.status}"
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        with contextlib.suppress(Exception):
+            err_body = exc.read().decode("utf-8", errors="replace")
+        return False, f"Discord HTTP {exc.code}: {err_body or exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, f"Discord error: {exc}"
+
+
+class NotificationBus:
+    """Thread-safe in-memory SSE broadcaster for live browser push notifications."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subscribers: list[queue.Queue[dict[str, Any]]] = []
+
+    def subscribe(self) -> queue.Queue[dict[str, Any]]:
+        q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=64)
+        with self._lock:
+            self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[dict[str, Any]]) -> None:
+        with self._lock:
+            if q in self._subscribers:
+                self._subscribers.remove(q)
+
+    def publish(self, event: dict[str, Any]) -> int:
+        with self._lock:
+            targets = list(self._subscribers)
+        delivered = 0
+        for q in targets:
+            with contextlib.suppress(queue.Full):
+                q.put_nowait(event)
+                delivered += 1
+        return delivered
+
+
+_GLOBAL_BUS = NotificationBus()
+
+
+def get_notification_bus() -> NotificationBus:
+    return _GLOBAL_BUS
+
+
+def dispatch_task_notifications(
+    config: AppConfig,
+    *,
+    task_id: int,
+    title: str,
+    output_md: str,
+    status: str,
+    ran_at: str,
+    bus: NotificationBus | None = None,
+) -> dict[str, dict[str, object]]:
+    """Notify all enabled channels (Browser SSE/Push, Telegram, Discord) after a task runs."""
+    settings = load_notification_settings(config)
+    active_bus = bus or _GLOBAL_BUS
+    preview = output_md.strip().replace("\n", " ")[:240]
+    results: dict[str, dict[str, object]] = {}
+
+    if settings.browser_push_enabled:
+        delivered = active_bus.publish(
+            {
+                "event": "scheduled_done",
+                "task_id": task_id,
+                "title": title,
+                "status": status,
+                "ran_at": ran_at,
+                "preview": preview,
+            }
+        )
+        results["browser"] = {"ok": True, "subscribers": delivered}
+
+    if settings.telegram_enabled and settings.telegram_bot_token and settings.telegram_chat_id:
+        ok, detail = send_telegram_notification(
+            settings.telegram_bot_token,
+            settings.telegram_chat_id,
+            title=title,
+            body=output_md,
+            status=status,
+        )
+        results["telegram"] = {"ok": ok, "detail": detail}
+
+    if settings.discord_enabled and settings.discord_webhook_url:
+        ok, detail = send_discord_notification(
+            settings.discord_webhook_url,
+            title=title,
+            body=output_md,
+            status=status,
+        )
+        results["discord"] = {"ok": ok, "detail": detail}
+
+    return results

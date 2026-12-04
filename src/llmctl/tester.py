@@ -3,20 +3,424 @@
 from __future__ import annotations
 
 import base64
+import re
 import struct
 import time
 import zlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
+from llmctl.gguf import GgufError, parse_gguf_header, resolve_preset_gguf
 from llmctl.hardware import detect_hardware
 from llmctl.http_client import HttpError, request_json
-from llmctl.presets import get_preset
+from llmctl.i18n import tr
+from llmctl.presets import Preset, get_preset, list_presets
 from llmctl.ui import Console
 
 ALL_TEST_MODES = ("text", "vision", "tools", "embed", "fim")
+
+_TOOLS_MODEL_HINTS = (
+    "tool",
+    "function-calling",
+    "function_calling",
+    "agent",
+    "qwen3",
+    "qwen2.5",
+    "qwen-2.5",
+    "gemma-3",
+    "gemma3",
+    "gemma-4",
+    "gemma4",
+    "llama-3",
+    "llama3",
+    "mistral",
+    "ministral",
+    "glm-4",
+    "glm4",
+    "deepseek",
+    "kimi",
+    "command-r",
+    "hermes",
+    "nemotron",
+    "gpt-oss",
+)
+
+_THINKING_MODEL_HINTS = (
+    "thinking",
+    "reasoning",
+    "deepseek-r1",
+    "qwq",
+    "qwen3",
+    "qwen-3",
+    "magistral",
+    "kimi-vl-a3b-thinking",
+    "kimi-k2-thinking",
+    "glm-4.5",
+    "glm-4.6",
+    "nemotron",
+    "gpt-oss",
+    "o1",
+    "o3",
+    "r1-",
+    "-r1",
+    "gemma-4",
+    "gemma4",
+)
+
+
+_CODE_MODEL_HINTS = (
+    "coder",
+    "codestral",
+    "devstral",
+    "starcoder",
+    "codeqwen",
+    "codellama",
+    "code-llama",
+    "qwen-coder",
+)
+
+_EMBED_MODEL_HINTS = (
+    "embed",
+    "bge-",
+    "e5-",
+    "nomic-embed",
+    "rerank",
+)
+
+_AUDIO_MODEL_HINTS = (
+    "omni",
+    "-audio",
+    "whisper",
+)
+
+_MOE_NAME_RE = re.compile(r"(?:^|[-_])(?:a\d+b|\d+x\d+b|moe)(?:$|[-_.])", re.I)
+_QUANT_LABEL_RE = re.compile(
+    r"(?:^|[:/._-])((?:UD-)?(?:I?Q[1-8]_[01KMNLXS]+(?:_[A-Z0-9]+)?|BF16|F16|F32|MXFP4_MOE))"
+    r"(?:$|[._-])",
+    re.I,
+)
+
+
+@dataclass
+class ModelCapabilities:
+    """Detected capabilities of a model preset for Deep Research gating and UI badges."""
+
+    alias: str
+    vision: bool
+    tools: bool
+    thinking: bool
+    audio: bool = False
+    code: bool = False
+    embed: bool = False
+    is_moe: bool = False
+    quant: str = ""
+    ctx_size: int | None = None
+    router_status: str = ""
+    evidence: dict[str, str] = field(default_factory=dict)
+    missing: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def long_context(self) -> bool:
+        return bool(self.ctx_size is not None and self.ctx_size >= 32768)
+
+    @property
+    def deep_research_eligible(self) -> bool:
+        return self.vision and self.tools and self.thinking
+
+    def to_dict(self) -> dict[str, object]:
+        data = asdict(self)
+        data["long_context"] = self.long_context
+        data["deep_research_eligible"] = self.deep_research_eligible
+        return data
+
+
+def _parse_explicit_capabilities(preset: Preset) -> set[str]:
+    raw = str(preset.options.get("capabilities") or "").strip().lower()
+    if not raw:
+        return set()
+    tokens = [tok.strip() for tok in raw.replace(";", ",").split(",") if tok.strip()]
+    normalized: set[str] = set()
+    for tok in tokens:
+        if tok in {"vision", "vlm", "multimodal", "image"}:
+            normalized.add("vision")
+        elif tok in {"tools", "tool", "function-calling", "functions"}:
+            normalized.add("tools")
+        elif tok in {"thinking", "reasoning", "think"}:
+            normalized.add("thinking")
+        elif tok in {"audio", "speech", "omni"}:
+            normalized.add("audio")
+        elif tok in {"code", "coder", "fim"}:
+            normalized.add("code")
+        elif tok in {"embed", "embeddings"}:
+            normalized.add("embed")
+    return normalized
+
+
+def _fetch_router_models_map(
+    config: AppConfig, *, timeout: float = 1.2
+) -> dict[str, dict[str, Any]]:
+    """Best-effort fetch of live /v1/models entries keyed by model id."""
+    try:
+        data = request_json(config.models_url, token=config.api_key, timeout=timeout)
+    except (HttpError, ValueError):
+        return {}
+    items = data.get("data", []) if isinstance(data, dict) else []
+    return {str(item["id"]): item for item in items if isinstance(item, dict) and item.get("id")}
+
+
+def inspect_model_capabilities(
+    alias: str,
+    config: AppConfig,
+    *,
+    check_hf: bool = True,
+    router_model_info: dict[str, Any] | None = None,
+) -> ModelCapabilities:
+    """Inspect whether *alias* satisfies Deep Research requirements (vision + tools + thinking)."""
+    preset = get_preset(config.models_ini, alias)
+    if preset is None:
+        return ModelCapabilities(
+            alias=alias,
+            vision=False,
+            tools=False,
+            thinking=False,
+            missing=["vision", "tools", "thinking"],
+            notes=[
+                tr(
+                    "El preset [{alias}] no existe en models.ini.",
+                    "Preset [{alias}] not found in models.ini.",
+                    alias=alias,
+                )
+            ],
+        )
+
+    explicit = _parse_explicit_capabilities(preset)
+    evidence: dict[str, str] = {}
+    notes: list[str] = []
+
+    vision = False
+    tools = False
+    thinking = False
+    audio = "audio" in explicit
+    code = "code" in explicit
+    embed = "embed" in explicit
+    is_moe = bool(preset.options.get("n-cpu-moe") or preset.options.get("cpu-moe"))
+    quant = ""
+    ctx_size: int | None = None
+    router_status = ""
+
+    raw_ctx = str(preset.options.get("ctx-size") or "").strip()
+    if raw_ctx.isdigit():
+        ctx_size = int(raw_ctx)
+
+    # 1. Explicit models.ini overrides (`capabilities = vision,tools,thinking`)
+    if "vision" in explicit:
+        vision = True
+        evidence["vision"] = "models.ini (capabilities)"
+    if "tools" in explicit:
+        tools = True
+        evidence["tools"] = "models.ini (capabilities)"
+    if "thinking" in explicit:
+        thinking = True
+        evidence["thinking"] = "models.ini (capabilities)"
+
+    # 2. Direct llama-server preset flags in models.ini + live router sidecars
+    if preset.has_vision_config and not vision:
+        vision = True
+        evidence["vision"] = "models.ini (mmproj)"
+
+    if isinstance(router_model_info, dict):
+        arch = router_model_info.get("architecture") or {}
+        modalities = (
+            [str(m).lower() for m in arch.get("input_modalities", [])]
+            if isinstance(arch, dict)
+            else []
+        )
+        sidecars = [str(s).lower() for s in router_model_info.get("sidecars", [])]
+        if ("image" in modalities or any("mmproj" in s for s in sidecars)) and not vision:
+            vision = True
+            evidence["vision"] = "llama-server (mmproj sidecar)"
+        if "audio" in modalities:
+            audio = True
+            evidence["audio"] = "llama-server (modalities)"
+        status_obj = router_model_info.get("status")
+        if isinstance(status_obj, dict):
+            router_status = str(status_obj.get("value") or "").strip().lower()
+            args_list = status_obj.get("args")
+            if isinstance(args_list, list):
+                for idx, tok in enumerate(args_list):
+                    if tok == "--n-cpu-moe" or tok == "--cpu-moe":
+                        is_moe = True
+                    if ctx_size is None and tok == "--ctx-size" and idx + 1 < len(args_list):
+                        nxt = str(args_list[idx + 1]).strip()
+                        if nxt.isdigit():
+                            ctx_size = int(nxt)
+        if ctx_size is None:
+            raw_rctx = router_model_info.get("context_length")
+            if isinstance(raw_rctx, int) and raw_rctx > 0:
+                ctx_size = raw_rctx
+
+    jinja_opt = str(preset.options.get("jinja") or "").strip().lower()
+    if jinja_opt in {"1", "true", "yes", "on"} and not tools:
+        tools = True
+        evidence["tools"] = "models.ini (jinja=true)"
+
+    reasoning_fmt = str(preset.options.get("reasoning-format") or "").strip().lower()
+    reasoning_budget = str(preset.options.get("reasoning-budget") or "").strip().lower()
+    if reasoning_budget == "0" or reasoning_fmt == "none":
+        if "thinking" not in explicit:
+            thinking = False
+            notes.append(
+                tr(
+                    "El razonamiento está desactivado en models.ini (reasoning-budget=0 / none).",
+                    "Reasoning is disabled in models.ini (reasoning-budget=0 / none).",
+                )
+            )
+    elif reasoning_fmt and not thinking:
+        thinking = True
+        evidence["thinking"] = f"models.ini (reasoning-format={reasoning_fmt})"
+
+    # 3. Local cached GGUF header inspection (chat template markers + context length)
+    gguf_path = resolve_preset_gguf(preset, config.hf_cache)
+    if gguf_path is not None:
+        try:
+            ginfo = parse_gguf_header(gguf_path)
+            if ctx_size is None and ginfo.context_length > 0:
+                ctx_size = ginfo.context_length
+            if ginfo.is_moe:
+                is_moe = True
+            if ginfo.quantization and ginfo.quantization != "unknown":
+                quant = ginfo.quantization
+            if ginfo.supports_tools_template and not tools:
+                tools = True
+                evidence["tools"] = "GGUF chat_template"
+            if (
+                ginfo.supports_thinking_template
+                and not thinking
+                and reasoning_budget != "0"
+                and reasoning_fmt != "none"
+            ):
+                thinking = True
+                evidence["thinking"] = "GGUF chat_template"
+        except (GgufError, OSError):
+            pass
+
+    # 4. Name/repo heuristics (always offline-safe)
+    blob_parts = [
+        preset.name.lower(),
+        preset.repo_id.lower(),
+        preset.hf_file.lower(),
+        Path(preset.model_path).name.lower() if preset.model_path else "",
+    ]
+    hf_vision_hint = False
+    if check_hf and preset.repo_id:
+        try:
+            meta = request_json(
+                f"https://huggingface.co/api/models/{preset.repo_id}",
+                token=config.hf_token,
+                timeout=8.0,
+            )
+            if isinstance(meta, dict):
+                pipeline = str(meta.get("pipeline_tag") or "").lower()
+                raw_tags = [str(t).lower() for t in meta.get("tags", [])]
+                blob_parts.extend([pipeline, *raw_tags])
+                if pipeline == "image-text-to-text" or any(
+                    k in " ".join(raw_tags) for k in ("vision", "multimodal", "vlm")
+                ):
+                    hf_vision_hint = True
+        except HttpError:
+            pass
+
+    blob = " ".join(p for p in blob_parts if p)
+    if any(k in blob for k in ("-vl-", "vlm", "vision", "multimodal")) and not vision:
+        hf_vision_hint = True
+
+    if hf_vision_hint and not vision:
+        notes.append(
+            tr(
+                "El modelo parece multimodal, pero falta `mmproj` o `mmproj-url` en models.ini.",
+                "Model looks multimodal, but `mmproj` or `mmproj-url` is missing in models.ini.",
+            )
+        )
+
+    if not tools and any(hint in blob for hint in _TOOLS_MODEL_HINTS):
+        tools = True
+        evidence["tools"] = "model metadata"
+
+    if (
+        not thinking
+        and reasoning_budget != "0"
+        and reasoning_fmt != "none"
+        and any(hint in blob for hint in _THINKING_MODEL_HINTS)
+    ):
+        thinking = True
+        evidence["thinking"] = "model metadata"
+
+    if not code and any(hint in blob for hint in _CODE_MODEL_HINTS):
+        code = True
+    if not embed and any(hint in blob for hint in _EMBED_MODEL_HINTS):
+        embed = True
+    if not audio and any(hint in blob for hint in _AUDIO_MODEL_HINTS):
+        audio = True
+    if not is_moe and _MOE_NAME_RE.search(blob):
+        is_moe = True
+    if not quant:
+        for cand in (preset.hf_repo, preset.hf_file, preset.model_path, preset.name):
+            qm = _QUANT_LABEL_RE.search(cand)
+            if qm:
+                quant = qm.group(1).upper()
+                break
+
+    if vision and tools and thinking and ctx_size is not None and ctx_size < 16384:
+        notes.append(
+            tr(
+                "Contexto configurado ({ctx}) por debajo de 16k: se recomienda >= 16k "
+                "para Deep Research.",
+                "Configured context ({ctx}) is below 16k: >= 16k is recommended for Deep Research.",
+                ctx=ctx_size,
+            )
+        )
+
+    missing = [
+        cap for cap, ok in (("vision", vision), ("tools", tools), ("thinking", thinking)) if not ok
+    ]
+    return ModelCapabilities(
+        alias=alias,
+        vision=vision,
+        tools=tools,
+        thinking=thinking,
+        audio=audio,
+        code=code,
+        embed=embed,
+        is_moe=is_moe,
+        quant=quant,
+        ctx_size=ctx_size,
+        router_status=router_status,
+        evidence=evidence,
+        missing=missing,
+        notes=notes,
+    )
+
+
+def list_deep_research_models(
+    config: AppConfig,
+    *,
+    check_hf: bool = False,
+    check_router: bool = False,
+) -> list[ModelCapabilities]:
+    """Inspect all presets in models.ini and return their Deep Research capability profiles."""
+    router_map = _fetch_router_models_map(config) if check_router else {}
+    return [
+        inspect_model_capabilities(
+            p.name,
+            config,
+            check_hf=check_hf,
+            router_model_info=router_map.get(p.name),
+        )
+        for p in list_presets(config.models_ini)
+    ]
 
 
 @dataclass

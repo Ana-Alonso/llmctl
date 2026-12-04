@@ -27,8 +27,10 @@ from llmctl.config import (
     delete_profile,
     list_profiles,
     load_config,
+    parse_rigor_level,
     save_profile,
     set_active_profile,
+    set_config_web_proxy,
     write_default_config,
 )
 from llmctl.doctor import run_doctor
@@ -61,6 +63,7 @@ from llmctl.presets import (
     remove_preset,
     set_preset_options,
 )
+from llmctl.research import run_research_cli, run_research_history_cli
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
 from llmctl.service.base import list_router_models
@@ -70,6 +73,7 @@ from llmctl.tester import run_test_suite
 from llmctl.top import run_top
 from llmctl.ui import Console, SelectOption, open_in_editor, suggest_closest
 from llmctl.validator import run_validate
+from llmctl.web_ui import run_web_server
 
 ALL_KNOWN_COMMANDS = [
     "add",
@@ -88,6 +92,8 @@ ALL_KNOWN_COMMANDS = [
     "list",
     "ps",
     "chat",
+    "research",
+    "web",
     "bench",
     "pull",
     "clean",
@@ -212,6 +218,20 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Chat en terminal (SSE, --image, -f archivo, --no-think, REPL)",
                         "Terminal chat (SSE, --image, -f file, --no-think, REPL)",
+                    ),
+                ),
+                (
+                    "research [alias]",
+                    tr(
+                        "Deep Research multimodal (PDF/DOCX/img, rigor 1-5, export .md/.docx)",
+                        "Multimodal Deep Research (PDF/DOCX/img, rigor 1-5, export .md/.docx)",
+                    ),
+                ),
+                (
+                    "web",
+                    tr(
+                        "Abrir Web UI local estilo Gemini (Chat + Deep Research + .docx/.md)",
+                        "Launch local Gemini-style Web UI (Chat + Deep Research + .docx/.md)",
                     ),
                 ),
                 (
@@ -780,6 +800,115 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-log", action="store_true", help="No guardar este turno en el historial SQLite"
     )
 
+    # research (Gemini-style Deep Research)
+    p_res = sub.add_parser(
+        "research",
+        parents=[shared],
+        help=(
+            "Deep Research multimodal (Vision+Tools+Thinking) con baremo académico "
+            "y export .md/.docx"
+        ),
+    )
+    p_res.add_argument(
+        "alias", nargs="?", help="Alias del modelo (requiere visión + tools + thinking)"
+    )
+    p_res.add_argument(
+        "topic", nargs="*", help="Tema de investigación (opcional si adjuntas archivos)"
+    )
+    p_res.add_argument(
+        "-f",
+        "--file",
+        dest="files",
+        action="append",
+        default=[],
+        help="Adjuntar PDF, DOCX, MD, XLSX, PPTX, ODT, código, carpeta o imagen (repetible)",
+    )
+    p_res.add_argument(
+        "--image",
+        dest="images",
+        action="append",
+        default=[],
+        help="Adjuntar imagen para análisis visual (repetible)",
+    )
+    p_res.add_argument(
+        "--depth",
+        choices=["quick", "standard", "deep"],
+        help="Profundidad de investigación (quick | standard | deep)",
+    )
+    p_res.add_argument(
+        "--rigor",
+        help="Baremo académico 1..5 o nombre (general|balanced|technical|academic|strict-academic)",
+    )
+    p_res.add_argument(
+        "--provider",
+        choices=["duckduckgo", "searxng", "brave", "tavily"],
+        help="Motor de búsqueda web (default: config.toml o duckduckgo)",
+    )
+    p_res.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Investigar y sintetizar solo a partir de los documentos/imágenes adjuntos (sin web)",
+    )
+    p_res.add_argument("--max-sources", type=int, help="Máximo de fuentes web a consultar")
+    p_res.add_argument("--out", dest="out_md", help="Guardar informe final en Markdown (.md)")
+    p_res.add_argument("--docx", dest="out_docx", help="Exportar informe final a Word (.docx)")
+    p_res.add_argument(
+        "--ignore-capabilities",
+        action="store_true",
+        help="[Avanzado] Omitir el gate estricto Vision+Tools+Thinking para pruebas locales",
+    )
+    p_res.add_argument(
+        "--list", dest="list_reports", action="store_true", help="Listar informes guardados"
+    )
+    p_res.add_argument(
+        "--show", dest="show_id", type=int, help="Mostrar un informe guardado por ID"
+    )
+    p_res.add_argument(
+        "--export",
+        dest="export_args",
+        nargs=2,
+        metavar=("ID", "PATH"),
+        help="Re-exportar un informe guardado por ID a .md o .docx",
+    )
+
+    # web (local Web UI + optional transparent reverse proxy on :8080)
+    p_web = sub.add_parser(
+        "web",
+        parents=[shared],
+        help="Levantar Web UI local + proxy transparente opcional en :8080 para llama-server",
+    )
+    p_web.add_argument(
+        "--host", default="127.0.0.1", help="Interfaz de escucha (default: 127.0.0.1)"
+    )
+    p_web.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Puerto HTTP local (default: 8765, o 8080 con --proxy)",
+    )
+    p_web.add_argument(
+        "--proxy",
+        action="store_true",
+        help=(
+            "Modo proxy transparente en :8080 (reenvía /v1/*, /models, /slots, /health "
+            "a llama-server)"
+        ),
+    )
+    p_web.add_argument(
+        "--upstream",
+        default="",
+        help="URL de llama-server upstream (ej: http://127.0.0.1:8081)",
+    )
+    p_web.add_argument(
+        "--start-server",
+        action="store_true",
+        help="Arrancar automáticamente llama-server interno en el puerto upstream (ej: 8081)",
+    )
+    p_web.add_argument("-m", "--model", dest="web_model", help="Alias de modelo inicial")
+    p_web.add_argument(
+        "--no-open", action="store_true", help="No abrir automáticamente el navegador"
+    )
+
     # cmd (shell assistant)
     p_cmd = sub.add_parser(
         "cmd",
@@ -958,6 +1087,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "service", parents=[shared], help="Gestionar la definición del servicio del SO"
     )
     p_svc.add_argument("action", choices=["install", "uninstall", "info"])
+    web_grp = p_svc.add_mutually_exclusive_group()
+    web_grp.add_argument(
+        "--web-proxy",
+        action="store_true",
+        help=(
+            "Montar automáticamente Web UI + Deep Research como proxy en :8080 "
+            "delante de llama-server"
+        ),
+    )
+    web_grp.add_argument(
+        "--no-web-proxy",
+        action="store_true",
+        help="Desactivar el proxy Web UI y dejar llama-server directamente en :8080",
+    )
+    p_svc.add_argument(
+        "--upstream-port",
+        type=int,
+        help="Puerto interno para llama-server cuando --web-proxy está activo (default: 8081)",
+    )
 
     # profile management
     p_prof = sub.add_parser(
@@ -2534,6 +2682,82 @@ def main(argv: Sequence[str] | None = None) -> int:
                 images=[Path(i).expanduser() for i in args.images],
             )
 
+        if cmd == "research":
+            if args.list_reports or args.show_id is not None or args.export_args:
+                export_spec: tuple[int, Path] | None = None
+                if args.export_args:
+                    try:
+                        export_spec = (
+                            int(args.export_args[0]),
+                            Path(args.export_args[1]).expanduser(),
+                        )
+                    except ValueError:
+                        console.error(
+                            tr(
+                                "ID de informe inválido: {raw}",
+                                "Invalid report ID: {raw}",
+                                raw=args.export_args[0],
+                            )
+                        )
+                        return 1
+                return run_research_history_cli(
+                    config,
+                    console,
+                    show_id=args.show_id,
+                    export_spec=export_spec,
+                )
+
+            alias = _pick_alias_if_missing(
+                config,
+                console,
+                args.alias,
+                title=tr(
+                    "Elige modelo para Deep Research (requiere Visión + Tools + Thinking)",
+                    "Choose model for Deep Research (requires Vision + Tools + Thinking)",
+                ),
+            )
+            if not alias:
+                return 1
+            piped_text = ""
+            if not console.is_interactive():
+                try:
+                    piped_text = sys.stdin.read()
+                except OSError:
+                    piped_text = ""
+            rigor_val = parse_rigor_level(args.rigor) if args.rigor is not None else None
+            report = run_research_cli(
+                alias,
+                " ".join(args.topic).strip(),
+                config,
+                console,
+                files=[Path(f).expanduser() for f in args.files],
+                images=[Path(i).expanduser() for i in args.images],
+                stdin_text=piped_text,
+                depth=args.depth,
+                rigor_level=rigor_val,
+                provider_name=args.provider,
+                local_only=args.local_only,
+                max_sources=args.max_sources,
+                out_md=Path(args.out_md).expanduser() if args.out_md else None,
+                out_docx=Path(args.out_docx).expanduser() if args.out_docx else None,
+                ignore_capabilities=args.ignore_capabilities,
+            )
+            return 0 if report is not None else 1
+
+        if cmd == "web":
+            effective_port = args.port if args.port is not None else (8080 if args.proxy else 8765)
+            return run_web_server(
+                config,
+                console,
+                host=args.host,
+                port=effective_port,
+                default_model=args.web_model or "",
+                upstream_url=args.upstream or "",
+                proxy_mode=args.proxy,
+                start_server=args.start_server,
+                open_browser=not args.no_open,
+            )
+
         if cmd == "cmd":
             alias = _pick_alias_if_missing(
                 config,
@@ -2680,6 +2904,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if cmd == "service":
+            if args.action == "install" and (args.web_proxy or args.no_web_proxy):
+                enabled = bool(args.web_proxy)
+                up_port = args.upstream_port or config.web_upstream_port
+                if up_port == config.port:
+                    up_port = config.port + 1 if config.port < 65535 else 8081
+                set_config_web_proxy(config.config_file, enabled=enabled, upstream_port=up_port)
+                config.web_proxy = enabled
+                config.web_upstream_port = up_port
+                rc_inst = _cmd_service_action(config, console, "install")
+                if rc_inst != 0:
+                    return rc_inst
+                return _cmd_service_action(config, console, "restart")
             return _cmd_service_action(config, console, args.action)
 
         if cmd == "profile":

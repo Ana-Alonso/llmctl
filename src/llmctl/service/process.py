@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TextIO
 
 from llmctl.config import AppConfig
 from llmctl.presets import ensure_ini
@@ -18,6 +19,7 @@ from llmctl.service.base import (
     ServiceBackend,
     ServiceStatus,
     build_server_argv,
+    build_web_proxy_argv,
     probe_api_status,
     tail_file,
 )
@@ -151,16 +153,39 @@ class ProcessBackend(ServiceBackend):
         self.pid_file.unlink(missing_ok=True)
         return None
 
-    def _write_pid_state(self, pid: int, argv: list[str]) -> None:
+    def _write_pid_state(self, pid: int, argv: list[str], *, web_pid: int | None = None) -> None:
         self.pid_file.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        payload: dict[str, object] = {
             "pid": pid,
             "argv": argv,
             "api_root": self.config.api_root,
             "log_path": str(self.log_path),
             "started_at": time.time(),
         }
+        if web_pid is not None:
+            payload["web_pid"] = web_pid
         self.pid_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def _spawn_detached(self, argv: list[str], log_fh: TextIO) -> subprocess.Popen[bytes]:
+        if self.config.sys_platform == "win32":
+            create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            return subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                creationflags=create_new_group | detached,
+            )
+        return subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            start_new_session=True,
+        )
 
     def start(self) -> ServiceActionResult:
         existing = self._active_pid()
@@ -175,33 +200,22 @@ class ProcessBackend(ServiceBackend):
 
         ensure_ini(self.config.models_ini)
         try:
-            argv = build_server_argv(self.config)
+            argv = (
+                build_server_argv(self.config, port_override=self.config.web_upstream_port)
+                if self.config.web_proxy
+                else build_server_argv(self.config)
+            )
         except FileNotFoundError as exc:
             return ServiceActionResult(ok=False, message=str(exc), backend=self.name)
 
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        web_pid: int | None = None
         try:
             with self.log_path.open("a", encoding="utf-8") as log_fh:
-                if self.config.sys_platform == "win32":
-                    create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-                    detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-                    proc = subprocess.Popen(
-                        argv,
-                        stdin=subprocess.DEVNULL,
-                        stdout=log_fh,
-                        stderr=subprocess.STDOUT,
-                        close_fds=True,
-                        creationflags=create_new_group | detached,
-                    )
-                else:
-                    proc = subprocess.Popen(
-                        argv,
-                        stdin=subprocess.DEVNULL,
-                        stdout=log_fh,
-                        stderr=subprocess.STDOUT,
-                        close_fds=True,
-                        start_new_session=True,
-                    )
+                proc = self._spawn_detached(argv, log_fh)
+                if self.config.web_proxy:
+                    web_proc = self._spawn_detached(build_web_proxy_argv(self.config), log_fh)
+                    web_pid = web_proc.pid
         except OSError as exc:
             return ServiceActionResult(
                 ok=False,
@@ -209,7 +223,17 @@ class ProcessBackend(ServiceBackend):
                 backend=self.name,
             )
 
-        self._write_pid_state(proc.pid, argv)
+        self._write_pid_state(proc.pid, argv, web_pid=web_pid)
+        if web_pid is not None:
+            return ServiceActionResult(
+                ok=True,
+                message=(
+                    f"Web UI + proxy iniciado en {self.config.api_root} "
+                    f"(web PID {web_pid}, llama-server PID {proc.pid} en "
+                    f":{self.config.web_upstream_port})."
+                ),
+                backend=self.name,
+            )
         return ServiceActionResult(
             ok=True,
             message=(
@@ -219,6 +243,11 @@ class ProcessBackend(ServiceBackend):
         )
 
     def stop(self) -> ServiceActionResult:
+        state = self._read_pid_state() or {}
+        raw_web_pid = state.get("web_pid")
+        if isinstance(raw_web_pid, int) and raw_web_pid > 0:
+            terminate_pid(raw_web_pid, sys_platform=self.config.sys_platform)
+
         pid = self._active_pid()
         if pid is None:
             self.pid_file.unlink(missing_ok=True)

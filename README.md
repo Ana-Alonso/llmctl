@@ -11,7 +11,7 @@
 
 > [Leer en Español (README.es.md)](README.es.md)
 
-Cross-platform (**Linux, macOS, and Windows**) pure-Python CLI with **zero runtime dependencies** to manage `llama-server` router presets (`models.ini`), Hugging Face / Ollama / local GGUF models, hardware probes (NVIDIA CUDA, Apple Silicon Metal, AMD ROCm, Vulkan/iGPU, and CPU), a live `top` monitor, terminal chat & benchmarks, local/remote profiles with Bearer API keys, official `llama.cpp` binary installation, and centralized agent skills (`SKILL.md`).
+Cross-platform (**Linux, macOS, and Windows**) pure-Python CLI & Local Web Studio with **zero runtime dependencies** to manage `llama-server` router presets (`models.ini`), Hugging Face / Ollama / LM Studio / Jan / local GGUF models, **multimodal Deep Research** (PDF/DOCX/XLSX/PPTX/EPUB/images, 1–5 academic rigor with OpenAlex & arXiv, native `.docx`/`.md` export), **Scheduled Tasks**, **MCP Connectors** (Stdio & HTTP), an automatic `:8080` transparent reverse proxy for Cline/OpenCode/etc., hardware probes (NVIDIA CUDA, Apple Silicon Metal, AMD ROCm, Vulkan/iGPU, and CPU), live `top` monitoring, terminal chat & benchmarks, local/remote profiles, and centralized agent skills (`SKILL.md`).
 
 ## Platform & Packaging Status (Live CI)
 
@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Native Packages (from [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.7.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.7.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.0_all.deb`
 - **macOS / Linux (Homebrew):** `llmctl.rb` formula attached to each release.
 - **Windows (Scoop):** `llmctl.json` manifest attached to each release.
 
@@ -64,6 +64,8 @@ Or step by step:
 llmctl server install             # optional: download the official llama.cpp binary for your OS/GPU
 llmctl doctor                     # verify environment, hardware, config, and service
 llmctl add -i                     # interactive arrow-key Hugging Face GGUF browser with auto-mmproj
+llmctl service install --web-proxy # auto-start Web UI + transparent OpenAI proxy on http://localhost:8080
+llmctl research "Local LLM quantization" --rigor 4 --out report.docx
 llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
 ```
 
@@ -104,11 +106,15 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl ps` — List loaded and available models in the router (`--json`)
   - `llmctl pull [alias]` — Pre-download and load a model through `llama-server` with a live spinner
   - `llmctl clean` — Detect and remove orphaned HF cache directories (`--dry-run`, `--yes`)
+- **Deep Research, Local Web UI, Scheduler & MCPs (Zero Runtime Deps):**
+  - `llmctl research [alias] "<topic>"` — Multimodal Deep Research with editable plan, agentic web search (DuckDuckGo / SearXNG / Brave / Tavily + OpenAlex & arXiv scholarly APIs), 1–5 academic rigor scale (`--rigor 1..5`), multi-format attachments (`-f report.pdf -f slides.pptx -f data.xlsx -f img.png`), `--local-only`, strict `Vision + Tools + Thinking` capability gate (`--ignore-capabilities`), clickable citations, and native `.docx` / `.md` export (`--out report.docx`, `--list`, `--show <id>`, `--export <id>`)
+  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Dark-studio local Web UI with Chat, Multimodal Deep Research, **Scheduled Tasks** (cron/daily/hourly/weekly runner), **MCP Connectors** (Stdio & HTTP JSON-RPC 2.0 live tool calls), and model capability inspector (`Vision`, `Tools`, `Thinking`, `Code`, `Audio`, `Embed`, `MoE`, `Quant`, `ctx-size`)
+  - `llmctl service install --web-proxy` — Configures automatic login/boot startup serving the Web UI on `http://localhost:8080` while transparently proxying `/v1/*`, `/models*`, `/slots`, and `/health` to `llama-server` on `:8081` (zero config changes for Cline, OpenCode, Continue, Aider, or `llmctl`)
 - **Monitor, GGUF Inspector, Chat, Benchmark & Diagnostics:**
   - `llmctl inspect [alias|file.gguf|org/repo[:quant]|url]` — Parse local **or remote Hugging Face** GGUF v2/v3 headers via HTTP `Range` (zero download!) and compute exact VRAM + KV-cache fit (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)
   - `llmctl tune [alias]` — Compute optimal `ctx-size`, `n-gpu-layers`, `flash-attn`, KV quantization, `threads`, and `cpu-moe` for your hardware and apply with `--apply`
   - `llmctl top` — Live dashboard for VRAM/Metal/Vulkan, RAM, CPU, `/slots` telemetry, service status, and loaded models with color-coded bars and live hotkeys (`-n 1.5`, `--once`, `--json`)
-  - `llmctl chat [alias] [prompt...]` — Interactive REPL (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`) or one-shot SSE streaming chat with `--image`, `-f/--file`, `--no-think`, `--no-log`, and pipe support (`git diff | llmctl chat qwen "review this diff"`)
+  - `llmctl chat [alias] [prompt...]` — Interactive REPL (`/help`, `/model`, `/attach`, `/research`, `/export`, `/save`, `/stats`, `/think`, `/clear`) or one-shot SSE streaming chat with `--image`, multi-format `-f/--file` (PDF/DOCX/XLSX/PPTX/ODT/EPUB/code), `--no-think`, `--no-log`, and pipe support (`git diff | llmctl chat qwen "review this diff"`)
   - `llmctl cmd <task...>` — Natural-language shell command assistant tailored to your OS/shell with `--explain` and safe confirmation before running
   - `llmctl history [--search text] [--bench] [--clear]` — Search local SQLite (`0600`) chat and benchmark history
   - `llmctl validate` — Static linter for `models.ini` catching router-only CLI flags, key typos, missing files, and VRAM OOM risks
@@ -122,7 +128,7 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - Env vars: `LLMCTL_PROFILE`, `LLMCTL_API_URL`, `LLMCTL_API_KEY` (`config.toml` is stored with `0600` permissions on POSIX)
 - **Service & Binaries:**
   - `llmctl on | off | restart | status | logs [-n N] [--no-follow]`
-  - `llmctl service install | uninstall | info`
+  - `llmctl service install [--web-proxy | --no-web-proxy] [--upstream-port 8081] | uninstall | info`
   - `llmctl server install | update | info`
 - **Editor & Coding-Agent Integrations:**
   - `eval "$(llmctl env)"` — Export `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `LLMCTL_MODEL` (`--shell bash|zsh|fish|powershell`)

@@ -118,6 +118,8 @@ class GgufInfo:
     expert_count: int = 0
     expert_used_count: int = 0
     has_chat_template: bool = False
+    supports_tools_template: bool = False
+    supports_thinking_template: bool = False
 
     @property
     def is_moe(self) -> bool:
@@ -355,7 +357,23 @@ def parse_gguf_stream(
 
     expert_count = _as_int(metadata.get(f"{arch}.expert_count"), 0)
     expert_used = _as_int(metadata.get(f"{arch}.expert_used_count"), 0)
-    has_chat_template = bool(metadata.get("tokenizer.chat_template"))
+    raw_chat_template = str(metadata.get("tokenizer.chat_template") or "")
+    has_chat_template = bool(raw_chat_template)
+    tpl_lower = raw_chat_template.lower()
+    supports_tools_template = any(
+        marker in tpl_lower
+        for marker in ("tool_call", "tool_calls", "function_call", "tools", "<|tool")
+    )
+    supports_thinking_template = any(
+        marker in tpl_lower
+        for marker in (
+            "<think>",
+            "enable_thinking",
+            "reasoning_content",
+            "<|thought|>",
+            "<thought>",
+        )
+    )
 
     return GgufInfo(
         path=path,
@@ -377,6 +395,8 @@ def parse_gguf_stream(
         expert_count=expert_count,
         expert_used_count=expert_used,
         has_chat_template=has_chat_template,
+        supports_tools_template=supports_tools_template,
+        supports_thinking_template=supports_thinking_template,
     )
 
 
