@@ -19,7 +19,7 @@ from llmctl.hardware import (
 from llmctl.http_client import HttpError, request_json
 from llmctl.presets import add_preset
 from llmctl.service import select_backend
-from llmctl.ui import Console
+from llmctl.ui import Console, SelectOption
 
 GIB = 1024**3
 
@@ -391,9 +391,9 @@ def query_hf_live(
         params["pipeline_tag"] = pipeline_tag
 
     url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(params)
-    console.line("\nConsultando Hugging Face en vivo...")
     try:
-        models = request_json(url, token=config.hf_token, timeout=15.0)
+        with console.spinner("Consultando Hugging Face en vivo..."):
+            models = request_json(url, token=config.hf_token, timeout=15.0)
     except HttpError as exc:
         console.error(f"Error consultando Hugging Face: {exc}")
         return 1
@@ -416,7 +416,10 @@ def query_hf_live(
     candidates = [m for m in models[:20] if isinstance(m, dict) and m.get("id")]
     compatible: list[tuple[dict[str, Any], list[GgufCandidate], list[str]]] = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+    with (
+        console.spinner(f"Analizando archivos GGUF en {len(candidates)} repositorios..."),
+        concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor,
+    ):
         futures = {
             executor.submit(
                 get_repo_ggufs,
@@ -444,37 +447,51 @@ def query_hf_live(
     compatible = compatible[:12]
 
     is_cpu_only = hw.vram_total_gb <= 0
-    console.line(
-        f"\n--- {len(compatible)} modelos compatibles en vivo (<= {hw.ram_usable_gb:.1f} GB) ---"
-    )
-    for i, (meta, ggufs, mmproj_files) in enumerate(compatible, 1):
+    repo_options: list[SelectOption] = []
+    for meta, ggufs, mmproj_files in compatible:
         repo_id = str(meta["id"])
         org = repo_id.split("/")[0].lower()
-        badge = "★" if org in TRUSTED_ORGS else " "
+        star = "★ " if org in TRUSTED_ORGS else "  "
         min_gb, max_gb = ggufs[0].size_gb, ggufs[-1].size_gb
-        caps_str, tags_str = extract_profile(meta, bool(mmproj_files))
+        caps_str, _ = extract_profile(meta, bool(mmproj_files))
         if is_cpu_only and ("[MoE]" in caps_str or min_gb <= 6.0):
             caps_str = f"{caps_str} [CPU-friendly]"
         dl_count = meta.get("downloads", 0)
-        console.line(f"  [{i:2d}] {badge} {repo_id}  ({min_gb:.1f}-{max_gb:.1f} GB | ↓ {dl_count})")
-        console.line(f"       Capacidades: {caps_str}  |  HF tags: {tags_str}")
+        repo_options.append(
+            SelectOption(
+                label=f"{star}{repo_id}",
+                value=(meta, ggufs, mmproj_files),
+                badge=f"({min_gb:.1f}-{max_gb:.1f} GB | ↓ {dl_count})",
+                description=caps_str,
+            )
+        )
 
-    try:
-        idx = int(console.prompt("\nElige un repositorio (número)")) - 1
-        meta, ggufs, mmproj_files = compatible[idx]
-    except (ValueError, IndexError, KeyboardInterrupt):
+    picked = console.select(
+        f"{len(compatible)} modelos compatibles en vivo (<= {hw.ram_usable_gb:.1f} GB)",
+        repo_options,
+    )
+    if picked is None:
         console.line("Cancelado.")
         return 0
+    meta, ggufs, mmproj_files = picked
 
     repo_id = str(meta["id"])
-    console.line(f"\n--- Archivos GGUF compatibles en {repo_id} ---")
-    for i, item in enumerate(ggufs, 1):
-        console.line(f"  [{i:2d}] {item.path}  —  {item.size_gb:.1f} GB  [{item.fit_tag}]")
-
-    try:
-        f_idx = int(console.prompt("\nElige el archivo a añadir (número)")) - 1
-        chosen = ggufs[f_idx]
-    except (ValueError, IndexError, KeyboardInterrupt):
+    gguf_options = [
+        SelectOption(
+            label=item.path,
+            value=item,
+            badge=console.badge(
+                item.fit_tag,
+                "green"
+                if item.fit_tag == "100% GPU"
+                else ("yellow" if item.fit_tag == "GPU + RAM" else "cyan"),
+            ),
+            description=f"{item.size_gb:.1f} GB",
+        )
+        for item in ggufs
+    ]
+    chosen = console.select(f"Archivos GGUF compatibles en {repo_id}", gguf_options)
+    if chosen is None:
         console.line("Cancelado.")
         return 0
 
@@ -514,18 +531,22 @@ def run_interactive_add(
     """Interactive Hugging Face search wizard."""
     hw = detect_hardware(sys_platform=config.sys_platform)
     vram_label = "Memoria unificada" if hw.unified_memory else "VRAM"
-    console.line(
+    console.info(
         f"Hardware: {hw.vram_total_gb:.1f} GB {vram_label} (útil ~{hw.vram_safe_gb:.1f} GB) | "
         f"{hw.ram_total_gb:.1f} GB RAM (útil ~{hw.ram_usable_gb:.1f} GB)"
     )
-    console.line("\n=== Búsqueda en vivo en Hugging Face ===")
-    console.line("  [1] Trending ahora (sort=trendingScore)")
-    console.line("  [2] Más descargados (sort=downloads)")
-    console.line("  [3] Más recientes (sort=lastModified)")
-    console.line("  [4] Visión / Multimodal (pipeline_tag=image-text-to-text)")
-    console.line("  [5] Búsqueda libre (en vivo)")
 
-    opt = console.prompt("\nOpción")
+    opt = console.select(
+        "Búsqueda en vivo en Hugging Face",
+        [
+            SelectOption("Trending ahora", "1", "sort=trendingScore"),
+            SelectOption("Más descargados", "2", "sort=downloads"),
+            SelectOption("Más recientes", "3", "sort=lastModified"),
+            SelectOption("Visión / Multimodal", "4", "pipeline_tag=image-text-to-text"),
+            SelectOption("Búsqueda libre", "5", "Introduce un término personalizado"),
+        ],
+        allow_filter=False,
+    )
     if opt not in {"1", "2", "3", "4", "5"}:
         console.line("Cancelado.")
         return 0

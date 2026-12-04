@@ -29,7 +29,9 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
     ("service", "Instalar, desinstalar o inspeccionar el backend de servicio"),
     ("skill", "Gestionar, importar y ejecutar skills centralizadas"),
+    ("init", "Asistente interactivo de configuración inicial"),
     ("completion", "Generar autocompletado para bash, zsh, fish o powershell"),
+    ("help", "Mostrar ayuda agrupada de comandos"),
 ]
 
 TEST_FLAGS = ["--text", "--vision", "--tools", "--embed", "--fim", "--all"]

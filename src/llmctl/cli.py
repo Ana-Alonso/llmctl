@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
-import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NoReturn
 
 from llmctl import __version__
 from llmctl.bench import DEFAULT_BENCH_PROMPT, run_benchmark
@@ -35,6 +36,7 @@ from llmctl.hardware import detect_hardware
 from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
 from llmctl.http_client import HttpError, request_json
 from llmctl.importer import run_import_ollama, run_scan_directory
+from llmctl.init_wizard import run_init_wizard
 from llmctl.presets import ensure_ini, list_presets, remove_preset, set_preset_options
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
@@ -42,7 +44,167 @@ from llmctl.service.base import list_router_models
 from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
 from llmctl.tester import run_test_suite
 from llmctl.top import run_top
-from llmctl.ui import Console, open_in_editor
+from llmctl.ui import Console, SelectOption, open_in_editor, suggest_closest
+
+ALL_KNOWN_COMMANDS = [
+    "add",
+    "buscar",
+    "set",
+    "rm",
+    "borrar",
+    "ls",
+    "list",
+    "ps",
+    "chat",
+    "bench",
+    "pull",
+    "clean",
+    "test",
+    "gpu",
+    "vram",
+    "top",
+    "import",
+    "scan",
+    "doctor",
+    "free",
+    "unload",
+    "on",
+    "start",
+    "off",
+    "stop",
+    "restart",
+    "status",
+    "logs",
+    "config",
+    "service",
+    "profile",
+    "server",
+    "skill",
+    "init",
+    "completion",
+    "help",
+]
+
+HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
+    (
+        "Modelos y presets",
+        [
+            ("add [repo|gguf]", "Añadir modelo HF o .gguf local (-i búsqueda en vivo)"),
+            ("import ollama", "Importar modelos GGUF de Ollama sin duplicar espacio"),
+            ("scan <dir>", "Escanear carpeta local buscando .gguf (--add para registrar)"),
+            ("set <alias> k=v", "Editar o quitar (--unset) opciones de un preset"),
+            ("rm [alias]", "Eliminar un preset (-i selector, --purge caché)"),
+            ("ls", "Listar presets configurados y tamaño de caché"),
+            ("ps", "Ver modelos cargados y disponibles en el router"),
+            ("pull [alias]", "Pre-descargar y cargar un modelo vía llama-server"),
+            ("clean", "Detectar y limpiar modelos huérfanos en caché"),
+        ],
+    ),
+    (
+        "Interacción y pruebas",
+        [
+            ("chat [alias]", "Chat en terminal con streaming SSE, pipes y REPL"),
+            ("test [alias]", "Suite auto-detectada (texto, visión, tools, embed, FIM)"),
+            ("bench <aliases>", "Comparar TTFT, prompt tok/s, gen tok/s y VRAM"),
+        ],
+    ),
+    (
+        "Hardware y monitor",
+        [
+            ("top", "Monitor en vivo a pantalla completa (teclas q/r/f)"),
+            ("gpu", "Ver VRAM/Metal/Vulkan, núcleos CPU y RAM"),
+            ("free", "Liberar VRAM vía API router o reinicio"),
+            ("doctor", "Diagnosticar entorno, binario, hardware y servicio"),
+        ],
+    ),
+    (
+        "Servicio, perfiles y binarios",
+        [
+            ("on | off | restart", "Iniciar, detener o reiniciar llama-server"),
+            ("status | logs", "Ver estado del servicio y logs en tiempo real"),
+            ("config", "Editar models.ini (--app config.toml, --show ver todo)"),
+            ("profile", "Gestionar perfiles locales y remotos (con API key)"),
+            ("service", "Instalar/inspeccionar systemd, launchd o proceso"),
+            ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
+        ],
+    ),
+    (
+        "Skills y utilidades",
+        [
+            ("skill", "Instalar, importar, listar y ejecutar bundles SKILL.md"),
+            ("init", "Asistente guiado de configuración inicial"),
+            ("completion <sh>", "Generar autocompletado (bash, zsh, fish, powershell)"),
+        ],
+    ),
+]
+
+INVALID_CHOICE_RE = re.compile(r"invalid choice:\s*'([^']+)'")
+
+
+class FriendlyArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser with clean human errors and 'Did you mean?' suggestions."""
+
+    def error(self, message: str) -> NoReturn:
+        console = Console(color_mode="auto")
+        match = INVALID_CHOICE_RE.search(message)
+        if match and self.prog == "llmctl":
+            bad = match.group(1)
+            console.error(f"Comando desconocido: '{bad}'")
+            close = suggest_closest(bad, ALL_KNOWN_COMMANDS)
+            if close:
+                joined = ", ".join(f"'{c}'" for c in close)
+                console.hint(f"¿Quisiste decir {joined}?")
+            console.hint(
+                "Usa 'llmctl --help' para ver los comandos o 'llmctl -i' para el menú interactivo."
+            )
+            raise SystemExit(2)
+
+        console.error(message)
+        console.hint(f"Usa '{self.prog} --help' para ver las opciones disponibles.")
+        raise SystemExit(2)
+
+
+def render_grouped_help(console: Console) -> None:
+    """Print clean categorized help with usage, global flags, and examples."""
+    console.line(
+        f"{console.bold(console.cyan(f'llmctl {__version__}'))} "
+        f"{console.dim('— Gestor CLI multiplataforma para llama-server y modelos GGUF')}"
+    )
+    console.line("")
+    console.line(f"{console.bold('Uso:')}")
+    console.line("  llmctl <comando> [argumentos] [opciones]")
+    console.line("  llmctl -i | --interactive")
+    console.line("")
+
+    for group_title, items in HELP_GROUPS:
+        console.line(console.bold(console.cyan(group_title)))
+        for cmd_col, desc in items:
+            console.line(f"  {console.bold(f'{cmd_col:<20}')}  {desc}")
+        console.line("")
+
+    console.line(console.bold(console.cyan("Opciones globales")))
+    global_opts = [
+        ("-i, --interactive", "Abrir menú interactivo con flechas"),
+        ("--json", "Salida estructurada en JSON"),
+        ("-y, --yes", "Confirmar automáticamente sin preguntar"),
+        ("-q, --quiet", "Reducir salida informativa (ideal para scripts)"),
+        ("-v, --verbose", "Mostrar trazas de depuración"),
+        ("--profile <nombre>", "Usar un perfil de config.toml"),
+        ("--api-url / --api-key", "Sobrescribir endpoint y Bearer token"),
+        ("--backend <modo>", "auto | systemd | launchd | process | remote"),
+        ("--no-color", "Desactivar colores ANSI"),
+        ("-V, --version", "Mostrar versión"),
+    ]
+    for opt_col, desc in global_opts:
+        console.line(f"  {opt_col:<22}  {console.dim(desc)}")
+
+    console.line("")
+    console.line(console.bold(console.cyan("Ejemplos")))
+    console.line(console.dim("  llmctl init                     # configuración guiada inicial"))
+    console.line(console.dim("  llmctl add -i                   # buscar y añadir GGUF de HF"))
+    console.line(console.dim('  llmctl chat qwen "explica este error"'))
+    console.line(console.dim("  llmctl top                      # monitor en vivo (q/r/f)"))
+    console.line(console.dim("  llmctl <comando> --help         # ayuda detallada por comando"))
 
 
 def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: bool = False) -> None:
@@ -62,6 +224,20 @@ def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         action="store_true",
         default=default_bool,
         help="Confirmar automáticamente",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        default=default_bool,
+        help="Modo silencioso (oculta mensajes informativos)",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=default_bool,
+        help="Mostrar detalles de depuración",
     )
     parser.add_argument(
         "--no-color",
@@ -95,20 +271,22 @@ def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = FriendlyArgumentParser(
         prog="llmctl",
+        add_help=False,
         description=(
             "Gestor CLI multiplataforma para presets de llama-server (modo router), "
             "modelos GGUF de Hugging Face, hardware y skills."
         ),
     )
+    parser.add_argument("-h", "--help", dest="show_help", action="store_true", help="Mostrar ayuda")
     parser.add_argument("-V", "--version", action="version", version=f"llmctl {__version__}")
     parser.add_argument(
         "-i", "--interactive", action="store_true", help="Abrir el menú interactivo principal"
     )
     _add_global_flags(parser, suppress_defaults=False)
 
-    shared = argparse.ArgumentParser(add_help=False)
+    shared = FriendlyArgumentParser(add_help=False)
     _add_global_flags(shared, suppress_defaults=True)
 
     sub = parser.add_subparsers(dest="command", metavar="<comando>")
@@ -196,7 +374,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat = sub.add_parser(
         "chat", parents=[shared], help="Chatear en terminal (streaming SSE + soporte de pipes)"
     )
-    p_chat.add_argument("alias", help="Alias del modelo configurado")
+    p_chat.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
     p_chat.add_argument("prompt", nargs="*", help="Prompt opcional (modo one-shot si se indica)")
     p_chat.add_argument("-s", "--system", default="", help="Prompt de sistema opcional")
     p_chat.add_argument("--temp", type=float, default=0.7, help="Temperatura (default: 0.7)")
@@ -220,7 +398,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pull = sub.add_parser(
         "pull", parents=[shared], help="Pre-descargar y cargar un modelo vía llama-server"
     )
-    p_pull.add_argument("alias", help="Alias del modelo configurado en models.ini")
+    p_pull.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
 
     # clean
     p_clean = sub.add_parser(
@@ -232,7 +410,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_test = sub.add_parser(
         "test", parents=[shared], help="Probar capacidades, rendimiento y VRAM de un modelo"
     )
-    p_test.add_argument("alias", help="Alias del modelo a probar")
+    p_test.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
     mode_grp = p_test.add_mutually_exclusive_group()
     mode_grp.add_argument("--text", action="store_const", dest="mode", const="text")
     mode_grp.add_argument("--vision", action="store_const", dest="mode", const="vision")
@@ -433,6 +611,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sk_run.add_argument("-f", "--file", dest="file_ctx", help="Archivo de contexto a adjuntar")
     p_sk_run.add_argument("extra_prompt", nargs="*", help="Texto adicional para el prompt")
 
+    # init
+    sub.add_parser("init", parents=[shared], help="Asistente interactivo de inicio rápido")
+
+    # help
+    sub.add_parser("help", parents=[shared], help="Mostrar ayuda agrupada de comandos")
+
     # completion
     p_comp = sub.add_parser(
         "completion", parents=[shared], help="Generar script de autocompletado de shell"
@@ -446,7 +630,7 @@ def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) ->
     presets = list_presets(config.models_ini)
     if names_only:
         for p in presets:
-            console.line(p.name)
+            console.raw_line(p.name)
         return 0
 
     cache_bytes = dir_size_bytes(config.hf_cache)
@@ -483,6 +667,40 @@ def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) ->
     return 0
 
 
+def _pick_alias_if_missing(
+    config: AppConfig,
+    console: Console,
+    alias: str | None,
+    *,
+    title: str,
+) -> str | None:
+    """Return alias if given, otherwise open an interactive preset selector."""
+    if alias:
+        return alias
+    presets = list_presets(config.models_ini)
+    if not presets:
+        console.error(f"No hay presets configurados en {config.models_ini}.")
+        console.hint("Añade uno con 'llmctl add -i' o ejecuta 'llmctl init'.")
+        return None
+    if console.json_mode:
+        console.error("En modo --json debes indicar el alias del modelo explícitamente.")
+        return None
+    options = [
+        SelectOption(
+            value=p.name,
+            label=p.name,
+            description=p.hf_repo or p.model_path or "sin origen",
+            badge=console.badge("visión", "magenta") if p.has_vision_config else "",
+        )
+        for p in presets
+    ]
+    picked = console.select(title, options, default_index=0)
+    if picked is None:
+        console.line("Cancelado.")
+        return None
+    return str(picked)
+
+
 def _cmd_rm(
     config: AppConfig,
     console: Console,
@@ -501,17 +719,24 @@ def _cmd_rm(
         console.warn("No hay presets configurados para borrar.")
         return 0
 
+    if not interactive and not alias and console.is_interactive():
+        interactive = True
+
     ask_cache = False
     if interactive:
-        console.header(f"Presets en {config.models_ini}")
-        for idx, p in enumerate(presets, 1):
-            console.line(f"  [{idx}] {p.name}  ({p.hf_repo or 'sin hf-repo'})")
-        try:
-            choice = int(console.prompt("\n¿Qué modelo quieres borrar? (número)")) - 1
-            target = presets[choice]
-        except (ValueError, IndexError, KeyboardInterrupt):
+        options = [
+            SelectOption(
+                value=p.name,
+                label=p.name,
+                description=p.hf_repo or p.model_path or "sin hf-repo",
+            )
+            for p in presets
+        ]
+        picked = console.select(f"¿Qué modelo quieres borrar? ({config.models_ini})", options)
+        if picked is None:
             console.line("Cancelado.")
             return 0
+        target = next(p for p in presets if p.name == picked)
         ask_cache = True
     else:
         if not alias:
@@ -519,8 +744,13 @@ def _cmd_rm(
             return 1
         match = next((p for p in presets if p.name == alias), None)
         if not match:
-            available = ", ".join(p.name for p in presets)
+            names = [p.name for p in presets]
+            available = ", ".join(names)
             console.error(f"No existe el alias [{alias}] en {config.models_ini}.")
+            close = suggest_closest(alias, names)
+            if close:
+                joined = ", ".join(f"'{c}'" for c in close)
+                console.hint(f"¿Quisiste decir {joined}?")
             console.info(f"Alias disponibles: {available}")
             return 1
         target = match
@@ -593,8 +823,7 @@ def _cmd_rm(
 
 def _cmd_pull(config: AppConfig, console: Console, *, alias: str) -> int:
     if not console.json_mode:
-        console.line(f"Descargando/cargando [{alias}] vía {config.api_root}...")
-        console.info("Detalle completo en tiempo real disponible en: llmctl logs")
+        console.info(f"Endpoint: {config.api_root} (detalle en vivo: llmctl logs)")
 
     payload = {
         "model": alias,
@@ -602,10 +831,8 @@ def _cmd_pull(config: AppConfig, console: Console, *, alias: str) -> int:
         "max_tokens": 1,
     }
     t0 = time.monotonic()
-    err_box: list[HttpError] = []
-
-    def _worker() -> None:
-        try:
+    try:
+        with console.spinner(f"Descargando/cargando [{alias}]..."):
             request_json(
                 config.chat_completions_url,
                 method="POST",
@@ -613,33 +840,11 @@ def _cmd_pull(config: AppConfig, console: Console, *, alias: str) -> int:
                 token=config.api_key,
                 timeout=None,
             )
-        except HttpError as exc:
-            err_box.append(exc)
-
-    thread = threading.Thread(target=_worker, daemon=True)
-    thread.start()
-
-    frames = ("|", "/", "-", "\\")
-    frame_idx = 0
-    show_spinner = (not console.json_mode) and console.is_interactive()
-    while thread.is_alive():
-        thread.join(timeout=0.2)
-        if show_spinner and thread.is_alive():
-            elapsed_live = time.monotonic() - t0
-            ch = frames[frame_idx % len(frames)]
-            frame_idx += 1
-            console.stdout.write(f"\r  [{ch}] Cargando [{alias}]... {elapsed_live:.1f}s")
-            console.stdout.flush()
-
-    if show_spinner and frame_idx > 0:
-        console.stdout.write("\r" + " " * 60 + "\r")
-        console.stdout.flush()
-
-    elapsed = round(time.monotonic() - t0, 2)
-    if err_box:
-        console.error(str(err_box[0]))
+    except HttpError as exc:
+        console.error(str(exc))
         return 1
 
+    elapsed = round(time.monotonic() - t0, 2)
     if console.json_mode:
         console.emit_json(
             {"ok": True, "alias": alias, "api_root": config.api_root, "elapsed_s": elapsed}
@@ -774,8 +979,16 @@ def _cmd_set(
 
     try:
         preset = set_preset_options(config.models_ini, alias, updates)
-    except (FileNotFoundError, KeyError) as exc:
+    except FileNotFoundError as exc:
         console.error(str(exc))
+        return 1
+    except KeyError as exc:
+        console.error(str(exc))
+        presets = list_presets(config.models_ini)
+        close = suggest_closest(alias, [p.name for p in presets])
+        if close:
+            joined = ", ".join(f"'{c}'" for c in close)
+            console.hint(f"¿Quisiste decir {joined}?")
         return 1
 
     restarted = False
@@ -1038,7 +1251,7 @@ def _cmd_skill(config: AppConfig, console: Console, args: argparse.Namespace) ->
         entries = list_skills(config.skills_dir)
         if getattr(args, "names_only", False):
             for entry in entries:
-                console.line(entry.name)
+                console.raw_line(entry.name)
             return 0
         if console.json_mode:
             console.emit_json(
@@ -1078,39 +1291,71 @@ def _cmd_skill(config: AppConfig, console: Console, args: argparse.Namespace) ->
 
 
 def _run_interactive_menu(config: AppConfig, console: Console) -> int:
-    console.header("Gestor IA Local (llama-server)")
-    console.line("  [1] Buscar / añadir modelos (llmctl add -i)")
-    console.line("  [2] Borrar un modelo (llmctl rm -i)")
-    console.line("  [3] Listar modelos y espacio en disco (llmctl ls)")
-    console.line("  [4] Ver uso de VRAM y RAM (llmctl gpu)")
-    console.line("  [5] Limpiar caché huérfana (llmctl clean)")
-    console.line("  [6] Vaciar VRAM sin apagar el router (llmctl free)")
-    console.line("  [7] Encender / Apagar servidor (llmctl on / llmctl off)")
-    console.line("  [8] Ver logs en directo (llmctl logs)")
-    console.line("  [9] Diagnóstico del entorno (llmctl doctor)")
-    console.line("")
-    opt = console.prompt("Opción")
+    options = [
+        SelectOption(label="Buscar / añadir modelos", value="add", description="llmctl add -i"),
+        SelectOption(label="Borrar un modelo", value="rm", description="llmctl rm -i"),
+        SelectOption(
+            label="Listar modelos y espacio en disco", value="ls", description="llmctl ls"
+        ),
+        SelectOption(label="Ver uso de VRAM, CPU y RAM", value="gpu", description="llmctl gpu"),
+        SelectOption(label="Limpiar caché huérfana", value="clean", description="llmctl clean"),
+        SelectOption(
+            label="Vaciar VRAM sin apagar el router", value="free", description="llmctl free"
+        ),
+        SelectOption(
+            label="Encender / Apagar servidor", value="toggle", description="llmctl on / off"
+        ),
+        SelectOption(label="Ver logs en directo", value="logs", description="llmctl logs"),
+        SelectOption(label="Diagnóstico del entorno", value="doctor", description="llmctl doctor"),
+        SelectOption(label="Chatear con un modelo", value="chat", description="llmctl chat"),
+        SelectOption(
+            label="Monitor en vivo (pantalla completa)", value="top", description="llmctl top"
+        ),
+        SelectOption(label="Modelos cargados en el router", value="ps", description="llmctl ps"),
+        SelectOption(
+            label="Importar modelos desde Ollama",
+            value="import_ollama",
+            description="llmctl import ollama",
+        ),
+        SelectOption(
+            label="Asistente de configuración inicial", value="init", description="llmctl init"
+        ),
+    ]
+    choice = console.select("Gestor IA Local (llama-server)", options, default_index=0)
 
-    if opt == "1":
+    if choice == "add":
         return run_interactive_add(config, console)
-    if opt == "2":
+    if choice == "rm":
         return _cmd_rm(config, console, alias=None, interactive=True, purge=False, no_restart=False)
-    if opt == "3":
+    if choice == "ls":
         return _cmd_ls(config, console)
-    if opt == "4":
+    if choice == "gpu":
         return _cmd_gpu(config, console)
-    if opt == "5":
+    if choice == "clean":
         return _cmd_clean(config, console)
-    if opt == "6":
+    if choice == "free":
         return _cmd_service_action(config, console, "free_vram")
-    if opt == "7":
+    if choice == "toggle":
         backend = select_backend(config)
         st = backend.status()
         return _cmd_service_action(config, console, "stop" if st.running else "start")
-    if opt == "8":
+    if choice == "logs":
         return select_backend(config).logs(follow=True, lines=50)
-    if opt == "9":
+    if choice == "doctor":
         return run_doctor(config, console)
+    if choice == "chat":
+        picked = _pick_alias_if_missing(config, console, None, title="Elige modelo para chatear")
+        if not picked:
+            return 1
+        return run_chat(picked, config, console)
+    if choice == "top":
+        return run_top(config, console)
+    if choice == "ps":
+        return _cmd_ps(config, console)
+    if choice == "import_ollama":
+        return run_import_ollama(config, console)
+    if choice == "init":
+        return run_init_wizard(config, console)
 
     console.line("Cancelado.")
     return 0
@@ -1121,7 +1366,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if not raw_args:
-        parser.print_help()
+        render_grouped_help(Console(color_mode="auto"))
         return 0
 
     args = parser.parse_args(raw_args)
@@ -1138,16 +1383,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         json_mode=args.json_mode,
         color_mode=config.color,
         assume_yes=args.assume_yes,
+        quiet=args.quiet,
+        verbose=args.verbose,
+    )
+    console.debug(
+        f"profile={config.profile or 'default'} api={config.api_root} "
+        f"backend={config.backend} ini={config.models_ini}"
     )
 
     try:
+        if args.show_help or args.command == "help":
+            render_grouped_help(console)
+            return 0
+
         if args.interactive and not args.command:
             return _run_interactive_menu(config, console)
 
         cmd = args.command
         if not cmd:
-            parser.print_help()
+            render_grouped_help(console)
             return 0
+
+        if cmd == "init":
+            return run_init_wizard(config, console)
 
         if cmd in {"add", "buscar"}:
             if args.interactive:
@@ -1212,8 +1470,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_ps(config, console)
 
         if cmd == "chat":
+            alias = _pick_alias_if_missing(
+                config, console, args.alias, title="Elige modelo para chatear"
+            )
+            if not alias:
+                return 1
             return run_chat(
-                args.alias,
+                alias,
                 config,
                 console,
                 prompt=" ".join(args.prompt).strip(),
@@ -1234,13 +1497,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if cmd == "pull":
-            return _cmd_pull(config, console, alias=args.alias)
+            alias = _pick_alias_if_missing(
+                config, console, args.alias, title="Elige modelo para pre-cargar"
+            )
+            if not alias:
+                return 1
+            return _cmd_pull(config, console, alias=alias)
 
         if cmd == "clean":
             return _cmd_clean(config, console, dry_run=args.dry_run)
 
         if cmd == "test":
-            return run_test_suite(args.alias, config, console, mode=args.mode)
+            alias = _pick_alias_if_missing(
+                config, console, args.alias, title="Elige modelo para probar"
+            )
+            if not alias:
+                return 1
+            return run_test_suite(alias, config, console, mode=args.mode)
 
         if cmd in {"gpu", "vram"}:
             return _cmd_gpu(config, console)
@@ -1315,10 +1588,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_skill(config, console, args)
 
         if cmd == "completion":
-            console.line(generate_completion(args.shell).rstrip("\n"))
+            console.raw_line(generate_completion(args.shell).rstrip("\n"))
             return 0
 
-        parser.print_help()
+        render_grouped_help(console)
         return 1
     except KeyboardInterrupt:
         console.line("\nCancelado.")
