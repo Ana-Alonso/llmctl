@@ -36,8 +36,8 @@ jobs:
       - name: Generate Homebrew formula and Scoop manifest
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          SDIST_SHA="$(sha256sum "release-artifacts/llmctl-${VER}.tar.gz" | awk '{print $1}')"
-          WHL_SHA="$(sha256sum "release-artifacts/llmctl-${VER}-py3-none-any.whl" | awk '{print $1}')"
+          SDIST_SHA="$(sha256sum "release-artifacts/llmctl_cli-${VER}.tar.gz" | awk '{print $1}')"
+          WHL_SHA="$(sha256sum "release-artifacts/llmctl_cli-${VER}-py3-none-any.whl" | awk '{print $1}')"
           sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${SDIST_SHA}/g" \
             packaging/homebrew/llmctl.rb.in > release-artifacts/llmctl.rb
           sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${WHL_SHA}/g" \
@@ -108,10 +108,9 @@ jobs:
     name: Publish to PyPI (Trusted Publishing)
     runs-on: ubuntu-latest
     needs: [build-python, publish-github-release]
-    continue-on-error: true
     environment:
       name: pypi
-      url: https://pypi.org/p/llmctl
+      url: https://pypi.org/p/llmctl-cli
     permissions:
       id-token: write
     steps:

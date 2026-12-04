@@ -33,12 +33,14 @@ esac
 if [[ "$MODE" == "uninstall" ]]; then
   echo "Desinstalando llmctl..."
   if command -v uv >/dev/null 2>&1; then
+    uv tool uninstall llmctl-cli 2>/dev/null || true
     uv tool uninstall llmctl 2>/dev/null || true
   fi
   if command -v pipx >/dev/null 2>&1; then
+    pipx uninstall llmctl-cli 2>/dev/null || true
     pipx uninstall llmctl 2>/dev/null || true
   fi
-  python3 -m pip uninstall -y llmctl 2>/dev/null || true
+  python3 -m pip uninstall -y llmctl-cli llmctl 2>/dev/null || true
   echo "llmctl desinstalado (models.ini, config.toml y caché intactos)."
   exit 0
 fi
@@ -46,7 +48,7 @@ fi
 if [[ -n "$REPO_DIR" ]]; then
   TARGET="$REPO_DIR"
 else
-  TARGET="git+${REPO_URL}"
+  TARGET="${LLMCTL_PACKAGE:-llmctl-cli}"
   if [[ "$MODE" == "editable" ]]; then
     echo "Error: --link requiere ejecutar install.sh desde un repositorio clonado." >&2
     exit 1

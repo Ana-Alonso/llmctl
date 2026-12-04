@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml)
 [![Release](https://github.com/Ana-Alonso/llmctl/actions/workflows/release.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/release.yml)
+[![PyPI](https://img.shields.io/pypi/v/llmctl-cli.svg)](https://pypi.org/project/llmctl-cli/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![Zero Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-brightgreen.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -20,26 +21,28 @@ CLI multiplataforma (**Linux, macOS y Windows**) en Python puro (sin dependencia
 
 ## Instalación en 1 comando (sin descargar ni clonar el repo)
 
-### Linux y macOS
+### Universal desde PyPI (Linux, macOS y Windows)
+```bash
+uv tool install llmctl-cli
+# o con pipx / pip:
+pipx install llmctl-cli
+pip install --user llmctl-cli
+```
+*(El paquete en PyPI se llama `llmctl-cli`, pero el comando instalado en tu terminal sigue siendo **`llmctl`**).*
+
+### Script directo Linux y macOS
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.sh | bash
 ```
 
-### Windows (PowerShell)
+### Script directo Windows (PowerShell)
 ```powershell
 irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
-### Universal con `uv` o `pipx` (Linux, macOS y Windows)
-```bash
-uv tool install git+https://github.com/Ana-Alonso/llmctl.git
-# o con pipx:
-pipx install git+https://github.com/Ana-Alonso/llmctl.git
-```
-
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.4.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.4.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.4.1-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.4.1_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 

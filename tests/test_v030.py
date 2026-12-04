@@ -506,6 +506,24 @@ def test_local_gguf_add_and_auto_mmproj(
     assert cli.main(["ls", "--ini", str(ini)]) == 0
     assert "(local)" in capsys.readouterr().out
 
+    # explicit --mmproj + human output
+    gguf2 = models_dir / "Mini-3B-Q4.gguf"
+    gguf2.write_bytes(b"GGUF")
+    assert (
+        cli.main(
+            [
+                "add",
+                str(gguf2),
+                "--mmproj",
+                str(mmproj_file),
+                "--no-restart",
+                "--ini",
+                str(ini),
+            ]
+        )
+        == 0
+    )
+
     # missing local .gguf returns error
     assert (
         cli.main(["add", str(models_dir / "missing.gguf"), "--no-restart", "--ini", str(ini)]) == 1

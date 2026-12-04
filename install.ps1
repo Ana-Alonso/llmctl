@@ -13,21 +13,23 @@ $ErrorActionPreference = "Stop"
 if ($Uninstall) {
     Write-Host "Desinstalando llmctl..."
     if (Get-Command uv -ErrorAction SilentlyContinue) {
+        uv tool uninstall llmctl-cli 2>$null
         uv tool uninstall llmctl 2>$null
     }
     if (Get-Command pipx -ErrorAction SilentlyContinue) {
+        pipx uninstall llmctl-cli 2>$null
         pipx uninstall llmctl 2>$null
     }
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        py -3 -m pip uninstall -y llmctl 2>$null
+        py -3 -m pip uninstall -y llmctl-cli llmctl 2>$null
     } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-        python -m pip uninstall -y llmctl 2>$null
+        python -m pip uninstall -y llmctl-cli llmctl 2>$null
     }
     Write-Host "llmctl desinstalado (models.ini, config.toml y cache intactos)."
     exit 0
 }
 
-$Target = "git+$RepoUrl"
+$Target = "llmctl-cli"
 if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "pyproject.toml"))) {
     $Target = $PSScriptRoot
 }

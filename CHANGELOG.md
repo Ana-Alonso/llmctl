@@ -2,6 +2,13 @@
 
 Todos los cambios relevantes de `llmctl` se documentan en este archivo.
 
+## [0.4.1] - 2026-12-04
+
+### Changed
+- Publicación oficial en PyPI bajo el nombre de distribución `llmctl-cli` (`uv tool install llmctl-cli`, `pipx install llmctl-cli`), manteniendo el comando `llmctl` y el módulo `llmctl`.
+- `install.sh` y `install.ps1` instalan directamente desde PyPI sin requerir `git`.
+- Añadido badge de PyPI en `README.md`.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
