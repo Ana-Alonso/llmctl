@@ -1,0 +1,1850 @@
+"""Self-contained dark studio SPA frontend & SVG favicon for `llmctl web` (zero build / zero deps)."""
+
+from __future__ import annotations
+
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    "<defs>"
+    '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#172038"/>'
+    '<stop offset="100%" stop-color="#09090d"/>'
+    "</linearGradient>"
+    '<linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#93c5fd"/>'
+    '<stop offset="100%" stop-color="#3b82f6"/>'
+    "</linearGradient>"
+    "</defs>"
+    '<rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)" '
+    'stroke="#60a5fa" stroke-opacity="0.45" stroke-width="2.5"/>'
+    '<path d="M35 12L17 35h13l-2 17 19-24H34l1-16z" fill="url(#bolt)"/>'
+    "</svg>"
+)
+
+SPA_HTML = r"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>llmctl · Deep Research</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<style>
+  :root {
+    --bg: #09090b;
+    --bg-elev: #111114;
+    --bg-surface: #16161b;
+    --bg-hover: #1e1e26;
+    --bg-active: #252530;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #f4f4f6;
+    --text-soft: #b8b8c4;
+    --muted: #7b7b8a;
+    --accent: #6ea8fe;
+    --accent-solid: #3b82f6;
+    --accent-bg: rgba(59, 130, 246, 0.14);
+    --ok: #34d399;
+    --ok-bg: rgba(52, 211, 153, 0.12);
+    --warn: #fbbf24;
+    --warn-bg: rgba(251, 191, 36, 0.12);
+    --err: #f87171;
+    --err-bg: rgba(248, 113, 113, 0.12);
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    --radius-lg: 20px;
+    --radius-md: 12px;
+    --font-sans: "Plus Jakarta Sans", "SF Pro Display", "Segoe UI Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--font-sans);
+    color: var(--text);
+    background:
+      radial-gradient(62% 45% at 58% -8%, rgba(59, 130, 246, 0.11), transparent 72%),
+      radial-gradient(40% 35% at 15% 105%, rgba(99, 102, 241, 0.06), transparent 70%),
+      var(--bg);
+    display: flex;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  svg.ic { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  svg.ic-sm { width: 13px; height: 13px; }
+  button { font-family: inherit; }
+  button:active:not(:disabled) { transform: scale(0.975); }
+
+  /* Sidebar */
+  aside {
+    width: 286px;
+    flex-shrink: 0;
+    background: var(--bg-elev);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    transition: width .28s var(--ease), opacity .22s ease;
+    overflow: hidden;
+  }
+  aside.collapsed { width: 0; border-right: none; opacity: 0; pointer-events: none; }
+
+  .sb-top { padding: 15px 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
+  .brand-mark {
+    width: 26px; height: 26px; border-radius: 8px;
+    background: linear-gradient(145deg, #1d2742, #111118);
+    border: 1px solid rgba(110,168,254,0.35);
+    display: grid; place-items: center; color: var(--accent);
+  }
+  .icon-btn {
+    width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center;
+    transition: background .16s ease, color .16s ease, border-color .16s ease, transform .14s var(--ease);
+  }
+  .icon-btn:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border); }
+
+  .sb-nav { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 3px; }
+  .nav-btn {
+    width: 100%; padding: 8.5px 11px; border-radius: 10px; border: 1px solid transparent;
+    background: transparent; color: var(--text-soft); font-size: 13px; font-weight: 500;
+    cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    transition: background .16s ease, color .16s ease, border-color .16s ease, transform .14s var(--ease);
+  }
+  .nav-btn-left { display: flex; align-items: center; gap: 9px; }
+  .nav-btn:hover { background: var(--bg-surface); color: var(--text); }
+  .nav-btn.active { background: var(--bg-surface); color: var(--text); border-color: var(--border-strong); }
+
+  .sb-scroll { flex: 1; overflow-y: auto; padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 16px; }
+  .sb-scroll::-webkit-scrollbar, .feed::-webkit-scrollbar, .view-scroll::-webkit-scrollbar { width: 6px; }
+  .sb-scroll::-webkit-scrollbar-thumb, .feed::-webkit-scrollbar-thumb, .view-scroll::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,0.1); border-radius: 99px;
+  }
+
+  .sb-section-title {
+    font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--muted); padding: 0 6px; margin-bottom: 6px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .count-pill {
+    font-family: var(--font-mono); font-size: 10px; padding: 1px 6px; border-radius: 99px;
+    background: rgba(255,255,255,0.06); color: var(--text-soft);
+  }
+  .count-pill.ok { background: var(--ok-bg); color: var(--ok); }
+
+  .model-list { display: flex; flex-direction: column; gap: 4px; }
+  .model-row {
+    width: 100%; text-align: left; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid transparent; background: transparent; color: var(--text);
+    cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+    transition: background .16s ease, border-color .16s ease, opacity .16s ease, transform .14s var(--ease);
+  }
+  .model-row:hover { background: var(--bg-surface); border-color: var(--border); }
+  .model-row.active { background: var(--bg-surface); border-color: rgba(110, 168, 254, 0.38); }
+  .model-row.locked { opacity: 0.42; }
+  .model-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .model-name-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: #52525b; transition: background .25s ease, box-shadow .25s ease; }
+  .status-dot.loaded { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.6); }
+  .status-dot.err { background: var(--err); box-shadow: 0 0 8px rgba(248, 113, 113, 0.5); }
+  .status-dot.pulse { animation: pulseDot 1.6s ease-in-out infinite; }
+  .model-alias { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ctx-tag { font-family: var(--font-mono); font-size: 10px; color: var(--muted); flex-shrink: 0; }
+  .model-caps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .cap-mini {
+    display: inline-flex; align-items: center; gap: 3px; font-size: 10px; padding: 1.5px 6px;
+    border-radius: 6px; background: rgba(255,255,255,0.045); color: var(--text-soft);
+    border: 1px solid rgba(255,255,255,0.05);
+  }
+  .cap-mini.off { color: #52525c; background: transparent; border-color: transparent; text-decoration: line-through; }
+  .cap-mini.meta { color: var(--accent); background: rgba(110,168,254,0.08); border-color: rgba(110,168,254,0.18); font-family: var(--font-mono); }
+  .cap-mini.code { color: #c4b5fd; background: rgba(167,139,250,0.1); border-color: rgba(167,139,250,0.2); }
+
+  .search-wrap { position: relative; margin-bottom: 6px; }
+  .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+  .search-box {
+    width: 100%; background: var(--bg-surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 9px; padding: 7px 10px 7px 30px; font-size: 12px; outline: none; transition: border-color .16s ease;
+  }
+  .search-box:focus { border-color: var(--border-strong); }
+
+  .history-list { display: flex; flex-direction: column; gap: 4px; }
+  .history-item { padding: 8px 10px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; transition: background .15s ease, border-color .15s ease; }
+  .history-item:hover { background: var(--bg-surface); border-color: var(--border); }
+  .history-title { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .history-meta { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  .sb-footer {
+    border-top: 1px solid var(--border); padding: 11px 14px; font-size: 11.5px; color: var(--muted);
+    display: flex; flex-direction: column; gap: 5px; background: rgba(0,0,0,0.18);
+  }
+  .sb-server-line { display: flex; align-items: center; gap: 7px; }
+  .sb-server-line code { font-family: var(--font-mono); font-size: 11px; color: var(--text-soft); }
+  .sb-footer a { color: var(--muted); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; transition: color .14s ease; }
+  .sb-footer a:hover { color: var(--accent); }
+
+  /* Main Stage & Views */
+  main { flex: 1; display: flex; flex-direction: column; height: 100vh; min-width: 0; position: relative; }
+  .topbar {
+    height: 52px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid transparent; flex-shrink: 0; transition: border-color .2s ease, background .2s ease;
+  }
+  main:not(.empty-state) .topbar, main.subview .topbar {
+    border-bottom-color: var(--border); background: rgba(9,9,11,0.74); backdrop-filter: blur(10px);
+  }
+  .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; }
+  .mode-indicator {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500;
+    color: var(--text-soft); padding: 4px 10px; border-radius: 99px;
+    background: var(--bg-surface); border: 1px solid var(--border);
+    transition: background .2s ease, color .2s ease, border-color .2s ease;
+  }
+  .mode-indicator.dr-on { color: var(--accent); background: var(--accent-bg); border-color: rgba(110,168,254,0.34); }
+
+  .view-panel { display: none; flex: 1; flex-direction: column; min-height: 0; animation: viewIn .28s var(--ease); }
+  .view-panel.active { display: flex; }
+
+  main.empty-state #chatView { justify-content: center; padding-bottom: 6vh; }
+
+  .feed { flex: 1; overflow-y: auto; padding: 24px 24px 12px; width: 100%; max-width: 860px; margin: 0 auto; scroll-behavior: smooth; }
+  main.empty-state .feed { flex: 0 0 auto; overflow: visible; padding: 0 24px 18px; }
+
+  .hero { text-align: center; animation: fadeUp .42s var(--ease); }
+  .hero h1 { font-size: clamp(28px, 3.2vw, 38px); font-weight: 500; letter-spacing: -0.03em; margin: 0 0 8px; }
+  .hero p { color: var(--muted); margin: 0 auto; font-size: 14px; max-width: 560px; line-height: 1.5; }
+  .hero-models { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .hero-model-chip {
+    display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 99px;
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-soft); font-size: 12px;
+    cursor: pointer; transition: border-color .16s ease, background .16s ease, color .16s ease, transform .15s var(--ease);
+  }
+  .hero-model-chip:hover { border-color: var(--border-strong); color: var(--text); background: var(--bg-surface); transform: translateY(-1px); }
+  .hero-model-chip.active { border-color: rgba(110,168,254,0.48); background: rgba(59,130,246,0.1); color: var(--text); }
+  .hero-model-chip.locked { opacity: .45; }
+
+  /* Messages & Streaming continuity */
+  .msg { margin-bottom: 18px; line-height: 1.66; animation: fadeUp .24s var(--ease); }
+  .msg.user {
+    background: var(--bg-surface); border: 1px solid var(--border);
+    padding: 12px 16px; border-radius: 16px; max-width: 78%; margin-left: auto;
+    font-size: 14.5px; white-space: pre-wrap;
+  }
+  .msg.assistant { padding: 4px 4px 12px; font-size: 14.5px; }
+  .msg-role-bar { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .typing-dots { display: inline-flex; align-items: center; gap: 4px; padding: 4px 2px; }
+  .typing-dots span {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.35;
+    animation: bounceDot 1.2s infinite ease-in-out;
+  }
+  .typing-dots span:nth-child(2) { animation-delay: .16s; }
+  .typing-dots span:nth-child(3) { animation-delay: .32s; }
+  .streaming-md::after {
+    content: ""; display: inline-block; width: 7px; height: 15px; margin-left: 3px;
+    vertical-align: -2px; border-radius: 2px; background: var(--accent);
+    animation: caretBlink .9s steps(1) infinite;
+  }
+  .mcp-activity { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .mcp-pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px;
+    padding: 4px 10px; border-radius: 99px; background: var(--accent-bg);
+    border: 1px solid rgba(110,168,254,0.3); color: var(--accent);
+    animation: fadeUp .2s var(--ease);
+  }
+  .mcp-pill.done { background: var(--ok-bg); border-color: rgba(52,211,153,0.28); color: var(--ok); }
+  .spin { animation: spin 1s linear infinite; }
+
+  /* Composer */
+  .composer-wrap { width: 100%; max-width: 860px; margin: 0 auto; padding: 10px 24px 20px; position: relative; transition: padding .28s var(--ease); }
+  main.empty-state .composer-wrap { padding-top: 8px; padding-bottom: 16px; }
+
+  .dr-controls {
+    background: var(--bg-elev); border: 1px solid rgba(110, 168, 254, 0.25); border-radius: 16px;
+    padding: 14px 16px; margin-bottom: 10px; display: none; flex-direction: column; gap: 12px;
+    animation: springPop .24s var(--ease);
+  }
+  .dr-controls.active { display: flex; }
+  .dr-cap-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 12px; border-radius: 10px; font-size: 12.5px; background: var(--bg-surface); border: 1px solid var(--border);
+  }
+  .dr-cap-bar.err { background: var(--err-bg); border-color: rgba(248,113,113,0.35); color: #fecaca; }
+  .dr-cap-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .cap-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); }
+  .cap-pill.ok { color: var(--ok); background: var(--ok-bg); border-color: rgba(52,211,153,0.28); }
+  .cap-pill.miss { color: var(--err); background: var(--err-bg); border-color: rgba(248,113,113,0.35); }
+
+  .rigor-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .rigor-desc { color: var(--muted); font-size: 11.5px; }
+  .rigor-segmented {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; background: var(--bg-surface);
+    padding: 4px; border-radius: 11px; border: 1px solid var(--border);
+  }
+  .rigor-step {
+    border: none; background: transparent; color: var(--muted); padding: 6px; border-radius: 8px;
+    font-size: 11.5px; font-weight: 500; cursor: pointer; transition: .15s var(--ease);
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+  }
+  .rigor-step span.num { font-family: var(--font-mono); font-size: 10px; opacity: .7; }
+  .rigor-step:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .rigor-step.active { background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(110,168,254,0.35); }
+
+  .dr-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-soft); }
+  .dr-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg-mini { display: inline-flex; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg-mini button { border: none; background: transparent; color: var(--muted); font-size: 11.5px; padding: 4px 9px; border-radius: 6px; cursor: pointer; font-weight: 500; transition: .15s ease; }
+  .seg-mini button.active { background: var(--bg-active); color: var(--text); }
+
+  select.clean-select, input.clean-input, textarea.clean-textarea {
+    background: var(--bg-surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 7px 10px; font-size: 13px; font-family: inherit; outline: none;
+    transition: border-color .16s ease, box-shadow .16s ease;
+  }
+  select.clean-select:focus, input.clean-input:focus, textarea.clean-textarea:focus {
+    border-color: rgba(110,168,254,0.48); box-shadow: 0 0 0 3px rgba(59,130,246,0.09);
+  }
+  .chk-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--text-soft); }
+  .chk-label input { accent-color: var(--accent-solid); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 8px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 12px; background: var(--bg-surface);
+    border: 1px solid var(--border); border-radius: 10px; padding: 5px 9px; color: var(--text-soft);
+    animation: springPop .2s var(--ease);
+  }
+  .chip img { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; }
+  .chip .warn-dot { color: var(--warn); font-weight: 700; }
+  .chip button { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0 2px; display: grid; place-items: center; }
+
+  .composer {
+    background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+    padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
+    transition: border-color .18s ease, box-shadow .2s ease, background .18s ease;
+  }
+  .composer:focus-within { border-color: rgba(110, 168, 254, 0.45); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.52), 0 0 0 3px rgba(59, 130, 246, 0.08); }
+  .composer.dragover { border-color: var(--accent); background: #191d28; }
+
+  textarea#promptInput {
+    width: 100%; background: transparent; border: none; color: var(--text); resize: none;
+    font-family: inherit; font-size: 15px; line-height: 1.5; min-height: 28px; max-height: 180px; outline: none; padding: 2px 4px;
+  }
+  textarea#promptInput::placeholder { color: var(--muted); }
+  .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 6px; }
+
+  .tool-pill {
+    height: 32px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.03); color: var(--text-soft); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: .16s var(--ease);
+  }
+  .tool-pill:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border-strong); }
+  .tool-pill.icon-only { width: 32px; padding: 0; justify-content: center; }
+  .tool-pill.active { background: var(--accent-bg); color: var(--accent); border-color: rgba(110, 168, 254, 0.42); }
+
+  .model-trigger {
+    height: 32px; padding: 0 11px; border-radius: 99px; border: 1px solid var(--border);
+    background: var(--bg-elev); color: var(--text); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 7px; max-width: 250px; transition: .16s var(--ease);
+  }
+  .model-trigger:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .model-trigger .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .send-btn {
+    width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--text); color: #09090b;
+    cursor: pointer; display: grid; place-items: center; transition: transform .16s var(--ease), background .16s ease; flex-shrink: 0;
+  }
+  .send-btn:hover { background: #fff; transform: translateY(-1px); }
+  .send-btn:disabled { opacity: .35; cursor: not-allowed; transform: none; }
+
+  .popover {
+    position: absolute; bottom: 74px; z-index: 40; background: #141419;
+    border: 1px solid var(--border-strong); border-radius: 14px; padding: 6px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65); display: none; transform-origin: bottom center;
+    animation: springPop .18s var(--ease);
+  }
+  .popover.open { display: block; }
+  .tools-popover { left: 24px; width: 268px; }
+  .models-popover { right: 24px; width: 350px; max-height: 360px; overflow-y: auto; }
+
+  .pop-item {
+    width: 100%; background: none; border: none; color: var(--text); text-align: left;
+    padding: 9px 10px; border-radius: 9px; cursor: pointer; font-size: 13px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; transition: background .12s ease;
+  }
+  .pop-item:hover { background: var(--bg-hover); }
+  .pop-item.soon { opacity: .45; cursor: default; }
+  .pop-item.soon:hover { background: none; }
+  .pop-item-left { display: flex; align-items: center; gap: 9px; }
+  .pop-sep { height: 1px; background: var(--border); margin: 5px 4px; }
+  .tag-soft { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: rgba(255,255,255,0.06); color: var(--muted); }
+  .tag-soft.on { background: var(--accent-bg); color: var(--accent); }
+  .tag-soft.ok { background: var(--ok-bg); color: var(--ok); }
+  .tag-soft.err { background: var(--err-bg); color: var(--err); }
+
+  /* Scheduled & MCP Views */
+  .view-scroll { flex: 1; overflow-y: auto; padding: 28px 28px 40px; width: 100%; max-width: 880px; margin: 0 auto; }
+  .view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+  .view-head h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.03em; margin: 0 0 6px; }
+  .view-head p { margin: 0; font-size: 13.5px; color: var(--muted); max-width: 600px; line-height: 1.5; }
+
+  .card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px;
+    padding: 16px 18px; margin-bottom: 16px; transition: border-color .18s ease, transform .18s var(--ease);
+  }
+  .card:hover { border-color: var(--border-strong); }
+  .card-title { font-size: 13.5px; font-weight: 600; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  .sug-list { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; margin-bottom: 22px; }
+  .sug-row {
+    width: 100%; text-align: left; background: transparent; border: none; border-bottom: 1px solid var(--border);
+    padding: 14px 18px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    transition: background .15s ease, padding-left .18s var(--ease);
+  }
+  .sug-row:last-child { border-bottom: none; }
+  .sug-row:hover { background: var(--bg-surface); padding-left: 22px; }
+  .sug-row h4 { margin: 0 0 3px; font-size: 14px; font-weight: 500; color: var(--text); }
+  .sug-row p { margin: 0; font-size: 12.5px; color: var(--muted); }
+
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+
+  .item-card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+    padding: 14px 16px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 10px;
+    animation: fadeUp .22s var(--ease); transition: border-color .16s ease;
+  }
+  .item-card:hover { border-color: var(--border-strong); }
+  .item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tool-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .tool-badge {
+    font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: 7px;
+    background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-soft);
+  }
+
+  /* Switch */
+  .switch { position: relative; display: inline-block; width: 34px; height: 19px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer; background: var(--bg-active);
+    border-radius: 99px; transition: background .2s ease; border: 1px solid var(--border);
+  }
+  .slider::before {
+    content: ""; position: absolute; height: 13px; width: 13px; left: 2px; top: 2px;
+    background: var(--text); border-radius: 50%; transition: transform .2s var(--ease);
+  }
+  .switch input:checked + .slider { background: var(--accent-solid); border-color: transparent; }
+  .switch input:checked + .slider::before { transform: translateX(15px); }
+
+  /* Buttons, Plan, Report */
+  .plan-card, .report-card {
+    background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 16px;
+    padding: 18px 20px; margin-bottom: 18px; animation: fadeUp .24s var(--ease);
+  }
+  .plan-card label { font-size: 11.5px; color: var(--muted); display: block; margin-top: 10px; font-weight: 500; }
+  .plan-card input, .plan-card textarea {
+    width: 100%; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 9px;
+    padding: 8px 10px; color: var(--text); font-family: inherit; font-size: 13px; margin-top: 4px; outline: none;
+  }
+
+  .btn {
+    border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text);
+    border-radius: 9px; padding: 7px 13px; cursor: pointer; font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; transition: background .15s ease, border-color .15s ease, transform .14s var(--ease);
+  }
+  .btn:hover { background: var(--bg-hover); }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+  .btn-primary { background: var(--accent-solid); border-color: transparent; color: #fff; }
+  .btn-primary:hover { background: #2563eb; }
+  .btn-danger { color: var(--err); border-color: rgba(248,113,113,0.28); }
+  .btn-danger:hover { background: var(--err-bg); }
+
+  .timeline { font-size: 12.5px; color: var(--text-soft); display: flex; flex-direction: column; gap: 5px; margin: 10px 0; }
+  .timeline-row { display: flex; align-items: center; gap: 8px; animation: fadeUp .2s var(--ease); }
+  .progress-bar { height: 5px; border-radius: 99px; background: rgba(255,255,255,0.07); overflow: hidden; margin: 10px 0 12px; position: relative; }
+  .progress-fill {
+    height: 100%; width: 0%; transition: width .35s var(--ease);
+    background: linear-gradient(90deg, var(--accent-solid), #60a5fa, var(--ok));
+    background-size: 200% 100%; animation: shimmerBar 2s linear infinite;
+  }
+
+  .report-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+  .report-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+
+  /* Markdown */
+  .md h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 12px; }
+  .md h2 { font-size: 17.5px; font-weight: 600; margin: 20px 0 8px; color: #dbeafe; }
+  .md h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; color: var(--text); }
+  .md p { margin: 0 0 10px; color: #e4e4ea; }
+  .md ul { margin: 6px 0 12px; padding-left: 20px; }
+  .md li { margin-bottom: 4px; color: #e4e4ea; }
+  .md pre { background: #0c0c10; padding: 13px 14px; border-radius: 10px; overflow-x: auto; border: 1px solid var(--border); margin: 12px 0; }
+  .md code { font-family: var(--font-mono); font-size: 12.5px; background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 5px; }
+  .md pre code { background: none; padding: 0; }
+  .md table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
+  .md th, .md td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; }
+  .md th { background: rgba(255,255,255,0.04); font-weight: 600; }
+  .md a { color: var(--accent); text-decoration: none; }
+  .md a:hover { text-decoration: underline; }
+  .cite-pill {
+    display: inline-block; font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+    padding: 0.5px 5px; margin: 0 1.5px; border-radius: 5px; background: var(--accent-bg); color: var(--accent);
+    vertical-align: super; text-decoration: none !important; transition: background .15s ease, color .15s ease;
+  }
+  .cite-pill:hover { background: var(--accent-solid); color: #fff; }
+  details.thinking { margin-bottom: 10px; background: var(--bg-elev); border: 1px solid var(--border); padding: 8px 12px; border-radius: 10px; font-size: 12px; color: var(--muted); }
+  details.thinking summary { cursor: pointer; font-weight: 500; }
+  details.thinking pre { white-space: pre-wrap; margin: 8px 0 0; font-family: var(--font-mono); font-size: 11.5px; }
+
+  /* Toast Stack */
+  .toast-stack { position: fixed; right: 20px; bottom: 20px; z-index: 90; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  .toast {
+    pointer-events: auto; background: #181820; border: 1px solid var(--border-strong); color: var(--text);
+    padding: 10px 14px; border-radius: 11px; font-size: 13px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    display: flex; align-items: center; gap: 8px; animation: toastIn .24s var(--ease);
+  }
+  .toast.ok { border-color: rgba(52,211,153,0.4); }
+  .toast.err { border-color: rgba(248,113,113,0.45); color: #fecaca; }
+
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes springPop { from { opacity: 0; transform: scale(0.96) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  @keyframes toastIn { from { opacity: 0; transform: translateX(18px) scale(0.96); } to { opacity: 1; transform: translateX(0) scale(1); } }
+  @keyframes pulseDot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+  @keyframes bounceDot { 0%, 80%, 100% { opacity: 0.3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-4px); } }
+  @keyframes caretBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+  @keyframes shimmerBar { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
+  @media (max-width: 820px) {
+    aside { position: fixed; left: 0; top: 0; z-index: 50; box-shadow: 20px 0 40px rgba(0,0,0,0.6); }
+  }
+</style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="sb-top">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        </span>
+        <span>llmctl</span>
+      </div>
+      <button class="icon-btn" id="collapseBtn" title="Ocultar panel">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+    </div>
+
+    <nav class="sb-nav">
+      <button class="nav-btn active" id="navChat" data-view="chat">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Nueva conversación</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="navScheduled" data-view="scheduled">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>Programado</span>
+        </span>
+        <span class="count-pill" id="schedCount">0</span>
+      </button>
+      <button class="nav-btn" id="navMcps" data-view="mcps">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg>
+          <span>Conectores MCP</span>
+        </span>
+        <span class="count-pill" id="mcpCount">0</span>
+      </button>
+    </nav>
+
+    <div class="sb-scroll">
+      <div>
+        <div class="sb-section-title">
+          <span>Modelos</span>
+          <span class="count-pill" id="modelCount">0</span>
+        </div>
+        <div class="model-list" id="sidebarModels"></div>
+      </div>
+
+      <div>
+        <div class="sb-section-title">
+          <span>Informes Deep Research</span>
+          <span class="count-pill" id="reportCount">0</span>
+        </div>
+        <div class="search-wrap">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input class="search-box" id="historyFilter" placeholder="Filtrar informes..." />
+        </div>
+        <div class="history-list" id="historyList"></div>
+      </div>
+    </div>
+
+    <div class="sb-footer" id="sidebarFooter"></div>
+  </aside>
+
+  <main id="mainEl" class="empty-state">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" id="openSidebarBtn" title="Mostrar panel" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <div class="mode-indicator" id="modeIndicator">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat local</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button class="icon-btn" id="refreshBtn" title="Actualizar estado">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: CHAT & DEEP RESEARCH -->
+    <section class="view-panel active" id="chatView">
+      <div class="feed" id="feed">
+        <div class="hero" id="hero">
+          <h1>¿Por dónde empezamos?</h1>
+          <p>Chatea con tus modelos locales y conectores MCP, o activa <strong>Deep Research</strong> con baremo académico, adjuntos multiformato y exportación a Word (.docx) y Markdown.</p>
+          <div class="hero-models" id="heroModels"></div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="dr-controls" id="drControls">
+          <div class="dr-cap-bar" id="capBanner"></div>
+
+          <div>
+            <div class="rigor-header">
+              <strong>Baremo académico</strong>
+              <span class="rigor-desc" id="rigorDesc"></span>
+            </div>
+            <div class="rigor-segmented" id="rigorSegmented" style="margin-top:6px;">
+              <button type="button" class="rigor-step" data-level="1"><span class="num">1</span><span>Divulgativo</span></button>
+              <button type="button" class="rigor-step" data-level="2"><span class="num">2</span><span>Equilibrado</span></button>
+              <button type="button" class="rigor-step active" data-level="3"><span class="num">3</span><span>Técnico</span></button>
+              <button type="button" class="rigor-step" data-level="4"><span class="num">4</span><span>Académico</span></button>
+              <button type="button" class="rigor-step" data-level="5"><span class="num">5</span><span>Estricto</span></button>
+            </div>
+          </div>
+
+          <div class="dr-meta-row">
+            <div class="dr-group">
+              <span>Profundidad:</span>
+              <div class="seg-mini" id="depthSeg">
+                <button type="button" data-depth="quick">Quick</button>
+                <button type="button" data-depth="standard" class="active">Standard</button>
+                <button type="button" data-depth="deep">Deep</button>
+              </div>
+              <select class="clean-select" id="providerSelect" title="Motor de búsqueda">
+                <option value="duckduckgo">DuckDuckGo</option>
+                <option value="searxng">SearXNG</option>
+                <option value="brave">Brave Search</option>
+                <option value="tavily">Tavily</option>
+              </select>
+            </div>
+            <label class="chk-label">
+              <input type="checkbox" id="localOnlyChk" />
+              <span>Solo adjuntos (sin web)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="chips" id="chips"></div>
+
+        <div class="popover tools-popover" id="toolsMenu">
+          <button class="pop-item" id="uploadTrigger">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              <span>Subir archivos o imágenes</span>
+            </span>
+          </button>
+          <div class="pop-sep"></div>
+          <button class="pop-item" id="drToggleItem">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+              <span>Deep Research</span>
+            </span>
+            <span class="tag-soft" id="drStateTag">OFF</span>
+          </button>
+          <button class="pop-item" id="openSchedFromMenu">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              <span>Programar tarea</span>
+            </span>
+          </button>
+          <button class="pop-item" id="openMcpFromMenu">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg>
+              <span>Conectores MCP</span>
+            </span>
+          </button>
+          <div class="pop-sep"></div>
+          <div class="pop-item soon">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+              <span>Aprendizaje guiado</span>
+            </span>
+            <span class="tag-soft">Fase 2</span>
+          </div>
+          <div class="pop-item soon">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+              <span>Canvas</span>
+            </span>
+            <span class="tag-soft">Fase 2</span>
+          </div>
+        </div>
+
+        <div class="popover models-popover" id="modelsMenu"></div>
+
+        <div class="composer" id="composer">
+          <input type="file" id="fileInput" multiple style="display:none" />
+          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje o arrastra PDF, DOCX, MD, imágenes..."></textarea>
+          <div class="composer-toolbar">
+            <div class="toolbar-left">
+              <button class="tool-pill icon-only" id="plusBtn" title="Herramientas">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <button class="tool-pill" id="drQuickBtn" title="Activar Deep Research">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+                <span>Deep Research</span>
+              </button>
+              <button class="tool-pill icon-only" id="attachQuickBtn" title="Adjuntar archivos o imágenes">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
+            </div>
+            <div class="toolbar-right">
+              <button class="model-trigger" id="modelPickerBtn" type="button">
+                <span class="status-dot" id="activeModelDot"></span>
+                <span class="lbl" id="activeModelLabel">Seleccionar modelo</span>
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <button class="send-btn" id="sendBtn" title="Enviar">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: PROGRAMADO (SCHEDULED TASKS) -->
+    <section class="view-panel" id="scheduledView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Programado</h1>
+            <p>Deja que llmctl ejecute rutinas automáticas de Chat o Deep Research según horario (cron) y guarde los resultados listos para leer o exportar a .docx / .md.</p>
+          </div>
+          <div class="seg-mini" id="schedFilterSeg">
+            <button type="button" data-filter="all" class="active">Todas</button>
+            <button type="button" data-filter="active">Activas</button>
+            <button type="button" data-filter="paused">Pausadas</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Nueva tarea programada</span></div>
+          <input class="clean-input" id="schedTitle" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
+          <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea..." style="width:100%;"></textarea>
+          <div class="form-grid">
+            <div class="field">
+              <label>Frecuencia</label>
+              <select class="clean-select" id="schedPreset">
+                <option value="daily">Diario</option>
+                <option value="hourly">Cada hora</option>
+                <option value="weekly">Semanal</option>
+                <option value="custom">Cron personalizado</option>
+              </select>
+            </div>
+            <div class="field" id="schedTimeField">
+              <label>Hora</label>
+              <input class="clean-input" type="time" id="schedTime" value="09:00" />
+            </div>
+            <div class="field" id="schedDayField" style="display:none">
+              <label>Día de la semana</label>
+              <select class="clean-select" id="schedWeekday">
+                <option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option>
+                <option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option>
+              </select>
+            </div>
+            <div class="field" id="schedCronField" style="display:none">
+              <label>Expresión cron (5 campos)</label>
+              <input class="clean-input" id="schedCron" placeholder="0 9 * * 1-5" />
+            </div>
+            <div class="field">
+              <label>Modo</label>
+              <select class="clean-select" id="schedMode">
+                <option value="chat">Chat / Rutina</option>
+                <option value="research">Deep Research</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Modelo</label>
+              <select class="clean-select" id="schedModel"></select>
+            </div>
+            <div class="field">
+              <label>Baremo (Deep Research)</label>
+              <select class="clean-select" id="schedRigor">
+                <option value="1">1 · Divulgativo</option>
+                <option value="2">2 · Equilibrado</option>
+                <option value="3" selected>3 · Técnico</option>
+                <option value="4">4 · Académico</option>
+                <option value="5">5 · Estricto</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+            <button class="btn btn-primary" id="saveSchedBtn">Guardar tarea programada</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Sugerencias</span></div>
+        <div class="sug-list" id="schedSuggestions"></div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Mis tareas programadas</span></div>
+        <div id="schedList"></div>
+        <div id="schedRunsArea"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: CONECTORES MCP -->
+    <section class="view-panel" id="mcpsView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Conectores MCP</h1>
+            <p>Añade y conecta servidores <strong>Model Context Protocol</strong> (Stdio locales o HTTP remotos). Sus herramientas descubiertas quedan disponibles automáticamente en el chat con tus modelos locales.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Añadir servidor MCP</span>
+            <div class="seg-mini" id="mcpTransportSeg">
+              <button type="button" data-transport="stdio" class="active">Stdio (local)</button>
+              <button type="button" data-transport="http">HTTP / Streamable</button>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Nombre</label>
+              <input class="clean-input" id="mcpName" placeholder="ej: filesystem, obsidian, github" />
+            </div>
+            <div class="field" id="mcpCmdField">
+              <label>Comando</label>
+              <input class="clean-input" id="mcpCommand" placeholder="ej: npx, uvx, python3" />
+            </div>
+            <div class="field" id="mcpArgsField">
+              <label>Argumentos</label>
+              <input class="clean-input" id="mcpArgs" placeholder="ej: -y @modelcontextprotocol/server-filesystem /ruta" />
+            </div>
+            <div class="field" id="mcpUrlField" style="display:none">
+              <label>URL del servidor MCP</label>
+              <input class="clean-input" id="mcpUrl" placeholder="http://127.0.0.1:3001/mcp" />
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label id="mcpExtraLabel">Variables de entorno opcionales (una por línea: CLAVE=valor)</label>
+            <textarea class="clean-textarea" id="mcpExtra" rows="2" placeholder="TOKEN=..."></textarea>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button class="btn btn-primary" id="saveMcpBtn">Añadir y conectar</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Servidores configurados</span></div>
+        <div id="mcpList"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-stack" id="toastStack"></div>
+
+<script>
+const ICONS = {
+  eye: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+  wrench: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+  spark: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>',
+  code: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>',
+  audio: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>',
+  layers: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m12 2 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 17.5 9 4.5 9-4.5"/></svg>',
+  file: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
+  download: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>',
+  copy: '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  x: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  ext: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>',
+  check: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
+  play: '<svg class="ic ic-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  trash: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>',
+  loader: '<svg class="ic ic-sm spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
+  chevRight: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>',
+};
+
+const state = {
+  cfg: null,
+  activeView: 'chat',
+  drMode: false,
+  selectedModel: '',
+  rigorLevel: 3,
+  depth: 'standard',
+  attachments: [],
+  messages: [],
+  allReports: [],
+  rigorProfiles: {},
+  schedTasks: [],
+  schedSuggestions: [],
+  schedFilter: 'all',
+  mcpServers: [],
+  mcpTransport: 'stdio',
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function safeUrl(u) { return /^https?:\/\//i.test(u) ? escHtml(u) : '#'; }
+function fmtCtx(n) { if (!n || n <= 0) return ''; return n >= 1024 ? `${Math.round(n / 1024)}k ctx` : `${n} ctx`; }
+
+function showToast(msg, type = 'ok') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `${type === 'err' ? ICONS.x : ICONS.check}<span>${escHtml(msg)}</span>`;
+  $('toastStack').appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(14px)';
+    el.style.transition = 'opacity .2s ease, transform .2s ease';
+    setTimeout(() => el.remove(), 220);
+  }, 3000);
+}
+
+function switchView(view) {
+  state.activeView = view;
+  for (const b of document.querySelectorAll('.nav-btn')) b.classList.toggle('active', b.dataset.view === view);
+  $('chatView').classList.toggle('active', view === 'chat');
+  $('scheduledView').classList.toggle('active', view === 'scheduled');
+  $('mcpsView').classList.toggle('active', view === 'mcps');
+  $('mainEl').classList.toggle('subview', view !== 'chat');
+  updateTopModeIndicator();
+  if (view === 'scheduled') loadSchedules();
+  if (view === 'mcps') loadMcps();
+}
+
+function exitEmptyState() { $('mainEl').classList.remove('empty-state'); $('hero')?.remove(); }
+
+function resetToEmptyState() {
+  state.messages = [];
+  switchView('chat');
+  $('mainEl').classList.add('empty-state');
+  $('feed').innerHTML = `
+    <div class="hero" id="hero">
+      <h1>¿Por dónde empezamos?</h1>
+      <p>Chatea con tus modelos locales y conectores MCP, o activa <strong>Deep Research</strong> con baremo académico, adjuntos multiformato y exportación a Word (.docx) y Markdown.</p>
+      <div class="hero-models" id="heroModels"></div>
+    </div>`;
+  renderModelsUI();
+}
+
+function renderInline(text) {
+  let out = escHtml(text);
+  out = out.replace(/\[\[(\d+|D\d+|I\d+)\]\]\((https?:\/\/[^\s)]+)\)/g,
+    (_, n, u) => `<a class="cite-pill" href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">[${n}]</a>`);
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_, lbl, u) => `<a href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`);
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  return out;
+}
+
+function renderMarkdown(md) {
+  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+  let html = ''; let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i], st = ln.trim();
+    if (!st) { i++; continue; }
+    if (st.startsWith('```')) {
+      const buf = []; i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++; }
+      i++;
+      html += `<pre><code>${escHtml(buf.join('\n'))}</code></pre>`;
+      continue;
+    }
+    const hm = st.match(/^(#{1,4})\s+(.*)$/);
+    if (hm) { const lvl = hm[1].length; html += `<h${lvl}>${renderInline(hm[2])}</h${lvl}>`; i++; continue; }
+    if (st.includes('|') && i + 1 < lines.length && /^\|?(\s*:?-{3,}:?\s*\|)+/.test(lines[i+1].trim())) {
+      const splitRow = (r) => r.trim().replace(/^\||\|$/g,'').split('|').map(c => c.trim());
+      const head = splitRow(st); i += 2;
+      let t = '<table><thead><tr>' + head.map(c => `<th>${renderInline(c)}</th>`).join('') + '</tr></thead><tbody>';
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        const row = splitRow(lines[i]);
+        t += '<tr>' + row.map(c => `<td>${renderInline(c)}</td>`).join('') + '</tr>';
+        i++;
+      }
+      html += t + '</tbody></table>';
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(ln)) {
+      html += '<ul>';
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        html += `<li>${renderInline(lines[i].replace(/^\s*[-*]\s+/, ''))}</li>`; i++;
+      }
+      html += '</ul>'; continue;
+    }
+    html += `<p>${renderInline(st)}</p>`; i++;
+  }
+  return html;
+}
+
+function getSelectedModelObj() {
+  return ((state.cfg && state.cfg.models) || []).find(m => m.alias === state.selectedModel) || null;
+}
+function selectModel(alias) {
+  const target = ((state.cfg && state.cfg.models) || []).find(m => m.alias === alias);
+  if (!target || (state.drMode && !target.deep_research_eligible)) return;
+  state.selectedModel = alias;
+  $('modelsMenu').classList.remove('open');
+  renderModelsUI();
+}
+function capChipsHtml(m) {
+  const chips = [
+    `<span class="cap-mini ${m.vision ? '' : 'off'}">${ICONS.eye}Vision</span>`,
+    `<span class="cap-mini ${m.tools ? '' : 'off'}">${ICONS.wrench}Tools</span>`,
+    `<span class="cap-mini ${m.thinking ? '' : 'off'}">${ICONS.spark}Thinking</span>`,
+  ];
+  if (m.code) chips.push(`<span class="cap-mini code">${ICONS.code}Code</span>`);
+  if (m.audio) chips.push(`<span class="cap-mini">${ICONS.audio}Audio</span>`);
+  if (m.embed) chips.push(`<span class="cap-mini">${ICONS.layers}Embed</span>`);
+  if (m.is_moe) chips.push(`<span class="cap-mini meta">MoE</span>`);
+  if (m.quant) chips.push(`<span class="cap-mini meta">${escHtml(m.quant)}</span>`);
+  return chips.join('');
+}
+
+function renderModelsUI() {
+  const models = (state.cfg && state.cfg.models) || [];
+  $('modelCount').textContent = String(models.length);
+  let current = getSelectedModelObj();
+  if (state.drMode && (!current || !current.deep_research_eligible)) {
+    const ok = models.find(m => m.deep_research_eligible);
+    if (ok) state.selectedModel = ok.alias;
+  } else if (!current && models.length) {
+    state.selectedModel = models.some(m => m.alias === state.cfg.default_model) ? state.cfg.default_model : models[0].alias;
+  }
+  current = getSelectedModelObj();
+
+  $('activeModelLabel').textContent = current ? current.alias : 'Sin modelos';
+  $('activeModelDot').className = `status-dot ${current && current.router_status === 'loaded' ? 'loaded' : ''}`;
+
+  // Populate Scheduled model selector
+  const schedSel = $('schedModel');
+  const prevS = schedSel.value;
+  schedSel.innerHTML = models.map(m => `<option value="${escHtml(m.alias)}">${escHtml(m.alias)}</option>`).join('');
+  if (prevS && models.some(m => m.alias === prevS)) schedSel.value = prevS;
+  else if (current) schedSel.value = current.alias;
+
+  const sbList = $('sidebarModels');
+  const pop = $('modelsMenu');
+  sbList.innerHTML = ''; pop.innerHTML = '';
+  for (const m of models) {
+    const locked = state.drMode && !m.deep_research_eligible;
+    const ctx = fmtCtx(m.ctx_size);
+    const makeRow = (forPop) => {
+      const btn = document.createElement('button');
+      btn.className = `model-row ${m.alias === state.selectedModel ? 'active' : ''} ${locked ? 'locked' : ''}`;
+      btn.title = locked ? `Falta: ${m.missing.join(', ')}` : m.alias;
+      const rightTag = forPop
+        ? (m.router_status === 'loaded' ? '<span class="tag-soft ok">Cargado</span>' : (locked ? `<span class="tag-soft">Falta ${escHtml(m.missing.join(', '))}</span>` : (ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : '')))
+        : (ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : '');
+      btn.innerHTML = `
+        <div class="model-row-top">
+          <span class="model-name-wrap">
+            <span class="status-dot ${m.router_status === 'loaded' ? 'loaded' : ''}"></span>
+            <span class="model-alias">${escHtml(m.alias)}</span>
+          </span>
+          ${rightTag}
+        </div>
+        <div class="model-caps">${capChipsHtml(m)}</div>`;
+      btn.onclick = () => selectModel(m.alias);
+      return btn;
+    };
+    sbList.appendChild(makeRow(false));
+    pop.appendChild(makeRow(true));
+  }
+
+  const heroBox = $('heroModels');
+  if (heroBox) {
+    heroBox.innerHTML = '';
+    for (const m of models) {
+      const locked = state.drMode && !m.deep_research_eligible;
+      const chip = document.createElement('button');
+      chip.className = `hero-model-chip ${m.alias === state.selectedModel ? 'active' : ''} ${locked ? 'locked' : ''}`;
+      const ctx = fmtCtx(m.ctx_size);
+      chip.innerHTML = `<span class="status-dot ${m.router_status === 'loaded' ? 'loaded' : ''}"></span><span>${escHtml(m.alias)}</span>${ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : ''}`;
+      chip.onclick = () => selectModel(m.alias);
+      heroBox.appendChild(chip);
+    }
+  }
+  updateCapabilityBanner();
+}
+
+function updateCapabilityBanner() {
+  const banner = $('capBanner');
+  const models = (state.cfg && state.cfg.models) || [];
+  const selected = getSelectedModelObj();
+  const eligibleCount = models.filter(m => m.deep_research_eligible).length;
+  if (!selected || !selected.deep_research_eligible) {
+    banner.className = 'dr-cap-bar err';
+    const miss = selected ? selected.missing.join(', ') : 'vision, tools, thinking';
+    banner.innerHTML = `<span><strong>Deep Research requiere Vision + Tools + Thinking.</strong> ` +
+      (eligibleCount === 0 ? 'Ningún modelo cumple las 3 capacidades.' : `Falta (${escHtml(miss)}).`) + `</span>`;
+    $('sendBtn').disabled = state.drMode;
+    return;
+  }
+  const lowCtx = (selected.ctx_size && selected.ctx_size < 16384)
+    ? `<span class="cap-pill miss">Ctx ${fmtCtx(selected.ctx_size)} (&lt;16k)</span>`
+    : (selected.ctx_size ? `<span class="cap-pill ok">${fmtCtx(selected.ctx_size)}</span>` : '');
+  banner.className = 'dr-cap-bar';
+  banner.innerHTML = `
+    <span>Modelo listo para Deep Research: <strong>${escHtml(selected.alias)}</strong></span>
+    <span class="dr-cap-pills">
+      <span class="cap-pill ok">${ICONS.eye}Vision</span>
+      <span class="cap-pill ok">${ICONS.wrench}Tools</span>
+      <span class="cap-pill ok">${ICONS.spark}Thinking</span>
+      ${lowCtx}
+    </span>`;
+  $('sendBtn').disabled = false;
+}
+
+function updateRigorUI() {
+  const prof = state.rigorProfiles[state.rigorLevel];
+  for (const btn of $('rigorSegmented').querySelectorAll('.rigor-step')) {
+    btn.classList.toggle('active', Number(btn.dataset.level) === state.rigorLevel);
+  }
+  if (prof) $('rigorDesc').textContent = prof.description + (prof.use_scholarly_apis ? ' · + OpenAlex y arXiv' : '');
+  updateTopModeIndicator();
+}
+
+function updateTopModeIndicator() {
+  const el = $('modeIndicator');
+  if (state.activeView === 'scheduled') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Tareas programadas</span>`;
+    return;
+  }
+  if (state.activeView === 'mcps') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg><span>Conectores MCP</span>`;
+    return;
+  }
+  if (state.drMode) {
+    const prof = state.rigorProfiles[state.rigorLevel];
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg><span>Deep Research · Rigor ${state.rigorLevel}/5${prof ? ' (' + escHtml(prof.label) + ')' : ''}</span>`;
+  } else {
+    el.className = 'mode-indicator';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Chat local</span>`;
+  }
+}
+
+function setDrMode(enabled) {
+  state.drMode = enabled;
+  $('drControls').classList.toggle('active', enabled);
+  $('drQuickBtn').classList.toggle('active', enabled);
+  $('drStateTag').textContent = enabled ? 'ON' : 'OFF';
+  $('drStateTag').classList.toggle('on', enabled);
+  $('promptInput').placeholder = enabled
+    ? 'Tema de investigación profunda y/o adjunta PDF, DOCX, MD, imágenes...'
+    : 'Escribe un mensaje o arrastra PDF, DOCX, MD, imágenes...';
+  renderModelsUI();
+  updateTopModeIndicator();
+}
+
+function renderChips() {
+  const box = $('chips');
+  box.innerHTML = '';
+  for (const a of state.attachments) {
+    const div = document.createElement('div');
+    div.className = 'chip';
+    const warnTitle = a.warnings && a.warnings.length ? ` title="${escHtml(a.warnings.join(' | '))}"` : '';
+    const thumb = a.thumbnail_url ? `<img src="${a.thumbnail_url}" alt="" />` : ICONS.file;
+    div.innerHTML = `${thumb}<span${warnTitle}>${escHtml(a.name)}</span>${a.warnings && a.warnings.length ? `<span class="warn-dot"${warnTitle}>!</span>` : ''}`;
+    const btn = document.createElement('button');
+    btn.innerHTML = ICONS.x;
+    btn.onclick = async () => {
+      await fetch(`/api/attachments/${a.id}`, { method: 'DELETE' });
+      state.attachments = state.attachments.filter(x => x.id !== a.id);
+      renderChips();
+    };
+    div.appendChild(btn);
+    box.appendChild(div);
+  }
+}
+
+async function uploadFiles(fileList) {
+  for (const file of fileList) {
+    const b64 = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = reject;
+      fr.readAsDataURL(file);
+    });
+    const res = await fetch('/api/attachments/extract', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(`Error en ${file.name}: ${data.error || res.statusText}`, 'err'); continue; }
+    state.attachments.push(...(data.attachments || []));
+    renderChips();
+    showToast(`Adjuntado: ${file.name}`);
+  }
+}
+
+async function downloadExport(markdown, title, fmt) {
+  const res = await fetch('/api/export', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown, title, format: fmt }),
+  });
+  if (!res.ok) return showToast('Error exportando documento', 'err');
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${(title || 'deep-research').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0,50)}.${fmt}`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast(`Exportado .${fmt}`);
+}
+
+function appendReportCard(report) {
+  switchView('chat');
+  exitEmptyState();
+  const card = document.createElement('div');
+  card.className = 'report-card';
+  const header = document.createElement('div');
+  header.className = 'report-header';
+  const meta = document.createElement('div');
+  meta.style.cssText = 'font-size:12px;color:var(--muted);';
+  meta.textContent = `${report.alias || state.selectedModel} · Rigor ${report.rigor_level || state.rigorLevel}/5`;
+  const actions = document.createElement('div');
+  actions.className = 'report-actions';
+
+  const btnDocx = document.createElement('button');
+  btnDocx.className = 'btn btn-primary';
+  btnDocx.innerHTML = `${ICONS.download}<span>Exportar .docx</span>`;
+  btnDocx.onclick = () => downloadExport(report.markdown || report.report_md, report.topic, 'docx');
+
+  const btnMd = document.createElement('button');
+  btnMd.className = 'btn';
+  btnMd.innerHTML = `${ICONS.download}<span>Exportar .md</span>`;
+  btnMd.onclick = () => downloadExport(report.markdown || report.report_md, report.topic, 'md');
+
+  const btnCopy = document.createElement('button');
+  btnCopy.className = 'btn';
+  btnCopy.innerHTML = `${ICONS.copy}<span>Copiar</span>`;
+  btnCopy.onclick = () => {
+    navigator.clipboard?.writeText(report.markdown || report.report_md || '');
+    showToast('Markdown copiado al portapapeles');
+  };
+
+  actions.append(btnDocx, btnMd, btnCopy);
+  header.append(meta, actions);
+  const body = document.createElement('div');
+  body.className = 'md';
+  body.innerHTML = renderMarkdown(report.markdown || report.report_md || '');
+  card.append(header, body);
+  $('feed').appendChild(card);
+  $('feed').scrollTop = $('feed').scrollHeight;
+}
+
+async function startDeepResearchFlow(topic) {
+  exitEmptyState();
+  const model = state.selectedModel, depth = state.depth, rigor_level = state.rigorLevel;
+  const provider = $('providerSelect').value, local_only = $('localOnlyChk').checked;
+  const attachment_ids = state.attachments.map(a => a.id);
+
+  const userDiv = document.createElement('div');
+  userDiv.className = 'msg user';
+  userDiv.textContent = (topic || '[Investigación sobre adjuntos]') +
+    (state.attachments.length ? `\nAdjuntos: ${state.attachments.map(a => a.name).join(', ')}` : '');
+  $('feed').appendChild(userDiv);
+
+  const planCard = document.createElement('div');
+  planCard.className = 'plan-card';
+  planCard.innerHTML = `<div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-soft);">${ICONS.loader}<span>Diseñando plan de investigación...</span></div>`;
+  $('feed').appendChild(planCard);
+  $('feed').scrollTop = $('feed').scrollHeight;
+
+  const planRes = await fetch('/api/research/plan', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, topic, depth, rigor_level, local_only, attachment_ids }),
+  });
+  const planData = await planRes.json();
+  if (!planRes.ok) {
+    planCard.innerHTML = `<div class="dr-cap-bar err">${escHtml(planData.message || planData.error)}</div>`;
+    return;
+  }
+  const p = planData.plan;
+  planCard.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+      <strong style="font-size:14px;">Plan de Deep Research (editable)</strong>
+      <span class="tag-soft on">Rigor ${rigor_level}/5 · ${escHtml(depth)}</span>
+    </div>
+    <label>Título<input id="plTitle" value="${escHtml(p.title)}" /></label>
+    <label>Secciones (una por línea)<textarea id="plSections" rows="4">${escHtml((p.sections || []).join('\n'))}</textarea></label>
+    <label>Consultas iniciales (una por línea)<textarea id="plQueries" rows="3">${escHtml((p.queries || []).join('\n'))}</textarea></label>
+    <div style="margin-top:14px;display:flex;gap:8px;">
+      <button class="btn btn-primary" id="startResearchBtn">${ICONS.play}<span>Iniciar investigación</span></button>
+      <button class="btn" id="cancelResearchBtn">Cancelar</button>
+    </div>`;
+
+  planCard.querySelector('#cancelResearchBtn').onclick = () => planCard.remove();
+  planCard.querySelector('#startResearchBtn').onclick = async () => {
+    const editedPlan = {
+      ...p,
+      title: planCard.querySelector('#plTitle').value.trim() || p.title,
+      sections: planCard.querySelector('#plSections').value.split('\n').map(s => s.trim()).filter(Boolean),
+      queries: planCard.querySelector('#plQueries').value.split('\n').map(s => s.trim()).filter(Boolean),
+      local_only,
+    };
+    planCard.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;"><span class="status-dot loaded pulse"></span><strong style="font-size:14px;">Investigando: ${escHtml(editedPlan.title)}</strong></div>
+      <div class="progress-bar"><div class="progress-fill" id="pFill"></div></div>
+      <div class="timeline" id="pTimeline"></div>
+      <div class="md streaming-md" id="pLive"></div>`;
+
+    const startRes = await fetch('/api/research/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan_id: planData.plan_id, model, plan: editedPlan, depth, rigor_level, provider, local_only, attachment_ids }),
+    });
+    const startData = await startRes.json();
+    if (!startRes.ok) {
+      planCard.innerHTML = `<div class="dr-cap-bar err">${escHtml(startData.message || startData.error)}</div>`;
+      return;
+    }
+    state.attachments = []; renderChips();
+    const fill = planCard.querySelector('#pFill'), timeline = planCard.querySelector('#pTimeline'), live = planCard.querySelector('#pLive');
+    let rawDraft = '';
+    const es = new EventSource(`/api/research/${startData.job_id}/events`);
+    es.addEventListener('progress', (ev) => {
+      const d = JSON.parse(ev.data);
+      fill.style.width = `${Math.max(6, Math.round((d.progress || 0) * 100))}%`;
+      const row = document.createElement('div'); row.className = 'timeline-row';
+      row.innerHTML = `<span class="status-dot loaded"></span><span>${escHtml(d.message)}</span>`;
+      timeline.appendChild(row);
+      $('feed').scrollTop = $('feed').scrollHeight;
+    });
+    es.addEventListener('token', (ev) => {
+      const d = JSON.parse(ev.data);
+      rawDraft += d.text || '';
+      live.innerHTML = renderMarkdown(rawDraft);
+      $('feed').scrollTop = $('feed').scrollHeight;
+    });
+    es.addEventListener('done', (ev) => {
+      es.close();
+      const report = JSON.parse(ev.data);
+      planCard.remove();
+      appendReportCard(report);
+      loadHistory();
+      showToast('Investigación completada');
+    });
+    es.addEventListener('error', (ev) => {
+      es.close();
+      live.classList.remove('streaming-md');
+      const msg = ev.data ? (JSON.parse(ev.data).message || 'Error') : 'Conexión SSE cerrada';
+      const errDiv = document.createElement('div'); errDiv.className = 'dr-cap-bar err'; errDiv.textContent = msg;
+      planCard.appendChild(errDiv);
+    });
+  };
+}
+
+async function sendChat(text) {
+  exitEmptyState();
+  const model = state.selectedModel;
+  const attachment_ids = state.attachments.map(a => a.id);
+  state.messages.push({ role: 'user', content: text });
+
+  const uDiv = document.createElement('div');
+  uDiv.className = 'msg user';
+  uDiv.textContent = text + (state.attachments.length ? `\nAdjuntos: ${state.attachments.map(a => a.name).join(', ')}` : '');
+  $('feed').appendChild(uDiv);
+
+  const aDiv = document.createElement('div');
+  aDiv.className = 'msg assistant';
+  aDiv.innerHTML = `
+    <div class="msg-role-bar"><span class="status-dot loaded pulse"></span><span>${escHtml(model)}</span></div>
+    <div class="mcp-activity"></div>
+    <details class="thinking" style="display:none"><summary>Razonamiento</summary><pre class="th-body"></pre></details>
+    <div class="typing-dots"><span></span><span></span><span></span></div>
+    <div class="md"></div>`;
+  $('feed').appendChild(aDiv);
+  const roleDot = aDiv.querySelector('.status-dot');
+  const mcpAct = aDiv.querySelector('.mcp-activity');
+  const thBox = aDiv.querySelector('.thinking');
+  const thPre = aDiv.querySelector('.th-body');
+  const dots = aDiv.querySelector('.typing-dots');
+  const mdDiv = aDiv.querySelector('.md');
+  $('feed').scrollTop = $('feed').scrollHeight;
+
+  state.attachments = []; renderChips();
+
+  const res = await fetch('/api/chat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, messages: state.messages, attachment_ids }),
+  });
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', full = '', thinking = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split('\n\n'); buf = parts.pop() || '';
+    for (const blk of parts) {
+      const evLine = blk.split('\n').find(l => l.startsWith('event:'));
+      const dtLine = blk.split('\n').find(l => l.startsWith('data:'));
+      if (!evLine || !dtLine) continue;
+      const evName = evLine.slice(6).trim(), data = JSON.parse(dtLine.slice(5).trim());
+      if (evName === 'tool') {
+        dots.style.display = 'none';
+        const pillId = `mcp_${data.server}_${data.tool}`.replace(/[^a-zA-Z0-9_]/g, '_');
+        let pill = mcpAct.querySelector(`#${pillId}`);
+        if (!pill) { pill = document.createElement('span'); pill.id = pillId; mcpAct.appendChild(pill); }
+        pill.className = `mcp-pill ${data.status === 'done' ? 'done' : ''}`;
+        pill.innerHTML = `${data.status === 'done' ? ICONS.check : ICONS.loader}<span>MCP ${escHtml(data.server)} · ${escHtml(data.tool)}</span>`;
+      } else if (evName === 'thinking') {
+        dots.style.display = 'none';
+        thBox.style.display = 'block';
+        thinking += data.text || '';
+        thPre.textContent = thinking;
+      } else if (evName === 'token') {
+        dots.style.display = 'none';
+        mdDiv.classList.add('streaming-md');
+        full += data.text || '';
+        mdDiv.innerHTML = renderMarkdown(full);
+      } else if (evName === 'error') {
+        dots.style.display = 'none';
+        mdDiv.innerHTML = `<div class="dr-cap-bar err">${escHtml(data.message)}</div>`;
+      }
+      $('feed').scrollTop = $('feed').scrollHeight;
+    }
+  }
+  dots.style.display = 'none';
+  mdDiv.classList.remove('streaming-md');
+  roleDot.classList.remove('pulse');
+  if (full) state.messages.push({ role: 'assistant', content: full });
+}
+
+async function handleSubmit() {
+  const txt = $('promptInput').value.trim();
+  if (!txt && state.attachments.length === 0) return;
+  $('promptInput').value = ''; $('promptInput').style.height = 'auto';
+  if (state.drMode) await startDeepResearchFlow(txt);
+  else await sendChat(txt);
+}
+
+/* Scheduled Tasks View */
+async function loadSchedules() {
+  const res = await fetch('/api/schedules');
+  const data = await res.json();
+  state.schedTasks = data.tasks || [];
+  state.schedSuggestions = data.suggestions || [];
+  const activeCount = state.schedTasks.filter(t => t.enabled).length;
+  $('schedCount').textContent = String(activeCount);
+  $('schedCount').classList.toggle('ok', activeCount > 0);
+  renderSchedules();
+}
+
+function renderSchedules() {
+  const sugBox = $('schedSuggestions');
+  sugBox.innerHTML = '';
+  for (const s of state.schedSuggestions) {
+    const row = document.createElement('button');
+    row.className = 'sug-row';
+    row.innerHTML = `<div><h4>${escHtml(s.title)}</h4><p>${escHtml(s.subtitle)}</p></div><span style="color:var(--muted)">${ICONS.chevRight}</span>`;
+    row.onclick = () => {
+      $('schedTitle').value = s.title;
+      $('schedPrompt').value = s.prompt;
+      $('schedPreset').value = s.preset || 'daily';
+      $('schedTime').value = s.time || '09:00';
+      $('schedMode').value = s.mode || 'chat';
+      $('schedRigor').value = String(s.rigor_level || 3);
+      updateSchedPresetFields();
+      $('schedPrompt').focus();
+      showToast('Plantilla cargada — ajusta y pulsa Guardar');
+    };
+    sugBox.appendChild(row);
+  }
+
+  const list = $('schedList');
+  list.innerHTML = '';
+  const filtered = state.schedTasks.filter(t =>
+    state.schedFilter === 'all' ? true : (state.schedFilter === 'active' ? t.enabled : !t.enabled)
+  );
+  if (!filtered.length) {
+    list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay tareas programadas en este filtro. Elige una sugerencia o crea una arriba.</div>';
+    return;
+  }
+  for (const t of filtered) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
+      : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
+      : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>'));
+    card.innerHTML = `
+      <div class="item-top">
+        <div>
+          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>${escHtml(t.title)}</span>
+            <span class="tag-soft on">${escHtml(t.schedule_label)}</span>
+            <span class="tag-soft">${t.mode === 'research' ? `Deep Research · R${t.rigor_level}` : 'Chat'}</span>
+            ${stBadge}
+          </div>
+          <div style="font-size:12.5px;color:var(--text-soft);margin-top:5px;">${escHtml(t.prompt)}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:5px;">Modelo: ${escHtml(t.model || '-')} ${t.last_run_at ? `· Última ejecución: ${escHtml(t.last_run_at)}` : ''}</div>
+        </div>
+        <div class="item-actions">
+          <label class="switch" title="Activar / Pausar"><input type="checkbox" ${t.enabled ? 'checked' : ''} class="tog-chk" /><span class="slider"></span></label>
+          <button class="btn btn-sm run-btn">${ICONS.play}<span>Ejecutar ahora</span></button>
+          <button class="btn btn-sm runs-btn">Historial</button>
+          <button class="btn btn-sm btn-danger del-btn">${ICONS.trash}</button>
+        </div>
+      </div>`;
+    card.querySelector('.tog-chk').onchange = async (e) => {
+      await fetch(`/api/schedules/${t.id}/toggle`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: e.target.checked }),
+      });
+      showToast(e.target.checked ? 'Tarea activada' : 'Tarea pausada');
+      loadSchedules();
+    };
+    card.querySelector('.run-btn').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Ejecutando...</span>`;
+      const r = await fetch(`/api/schedules/${t.id}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      btn.disabled = false; btn.innerHTML = `${ICONS.play}<span>Ejecutar ahora</span>`;
+      if (r.ok && d.run) {
+        showToast(d.run.status === 'ok' ? 'Tarea ejecutada con éxito' : 'Tarea finalizada con error', d.run.status === 'ok' ? 'ok' : 'err');
+        loadSchedules();
+        showScheduleRuns(t);
+      }
+    };
+    card.querySelector('.runs-btn').onclick = () => showScheduleRuns(t);
+    card.querySelector('.del-btn').onclick = async () => {
+      await fetch(`/api/schedules/${t.id}`, { method: 'DELETE' });
+      showToast('Tarea eliminada');
+      loadSchedules();
+    };
+    list.appendChild(card);
+  }
+}
+
+async function showScheduleRuns(task) {
+  const res = await fetch(`/api/schedules/${task.id}/runs`);
+  const data = await res.json();
+  const runs = data.runs || [];
+  const area = $('schedRunsArea');
+  if (!runs.length) {
+    area.innerHTML = `<div class="card" style="color:var(--muted);font-size:13px;">Aún no hay ejecuciones para "${escHtml(task.title)}".</div>`;
+    return;
+  }
+  area.innerHTML = `<div class="sb-section-title" style="padding:0;margin:16px 0 8px;"><span>Ejecuciones: ${escHtml(task.title)}</span></div>`;
+  for (const r of runs) {
+    const c = document.createElement('div');
+    c.className = 'report-card';
+    c.innerHTML = `
+      <div class="report-header">
+        <div style="font-size:12px;color:var(--muted);">${escHtml(r.ran_at)} · ${r.elapsed_s}s · ${escHtml(r.status.toUpperCase())}</div>
+        <div class="report-actions">
+          <button class="btn btn-sm btn-primary exp-docx">${ICONS.download}<span>.docx</span></button>
+          <button class="btn btn-sm exp-md">${ICONS.download}<span>.md</span></button>
+        </div>
+      </div>
+      <div class="md">${renderMarkdown(r.output_md)}</div>`;
+    c.querySelector('.exp-docx').onclick = () => downloadExport(r.output_md, task.title, 'docx');
+    c.querySelector('.exp-md').onclick = () => downloadExport(r.output_md, task.title, 'md');
+    area.appendChild(c);
+  }
+  area.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function updateSchedPresetFields() {
+  const p = $('schedPreset').value;
+  $('schedTimeField').style.display = (p === 'custom') ? 'none' : 'flex';
+  $('schedDayField').style.display = (p === 'weekly') ? 'flex' : 'none';
+  $('schedCronField').style.display = (p === 'custom') ? 'flex' : 'none';
+}
+
+/* MCP Connectors View */
+function parseKeyValLines(raw) {
+  const out = {};
+  for (const line of String(raw || '').split('\n')) {
+    const st = line.trim();
+    if (!st || !st.includes('=')) continue;
+    const idx = st.indexOf('=');
+    const k = st.slice(0, idx).trim(), v = st.slice(idx + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+async function loadMcps() {
+  const res = await fetch('/api/mcps');
+  const data = await res.json();
+  state.mcpServers = data.servers || [];
+  const connCount = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected').length;
+  $('mcpCount').textContent = String(state.mcpServers.length);
+  $('mcpCount').classList.toggle('ok', connCount > 0);
+  renderMcps();
+}
+
+function renderMcps() {
+  const box = $('mcpList');
+  box.innerHTML = '';
+  if (!state.mcpServers.length) {
+    box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Todavía no hay servidores MCP configurados. Añade un servidor Stdio local o HTTP arriba para darle herramientas extra a tus modelos.</div>';
+    return;
+  }
+  for (const s of state.mcpServers) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    const dotCls = s.last_status === 'connected' ? 'loaded' : (s.last_status === 'error' ? 'err' : '');
+    const stTxt = s.last_status === 'connected'
+      ? `<span class="tag-soft ok">Conectado · ${s.tool_count} herramientas</span>`
+      : (s.last_status === 'error' ? `<span class="tag-soft err">Error</span>` : '<span class="tag-soft">Sin probar</span>');
+    const endpoint = s.transport === 'http' ? s.url : `${s.command} ${(s.args || []).join(' ')}`;
+    const toolsHtml = (s.tools || []).map(t => `<span class="tool-badge" title="${escHtml(t.description)}">${escHtml(t.name)}</span>`).join('');
+    card.innerHTML = `
+      <div class="item-top">
+        <div>
+          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="status-dot ${dotCls}"></span>
+            <span>${escHtml(s.name)}</span>
+            <span class="tag-soft">${escHtml(s.transport.toUpperCase())}</span>
+            ${stTxt}
+          </div>
+          <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-top:5px;">${escHtml(endpoint)}</div>
+          ${s.last_error ? `<div style="font-size:12px;color:var(--err);margin-top:4px;">${escHtml(s.last_error)}</div>` : ''}
+          ${toolsHtml ? `<div class="tool-badges">${toolsHtml}</div>` : ''}
+        </div>
+        <div class="item-actions">
+          <label class="switch" title="Activar en chat"><input type="checkbox" ${s.enabled ? 'checked' : ''} class="mcp-tog" /><span class="slider"></span></label>
+          <button class="btn btn-sm mcp-test">Conectar / Probar</button>
+          <button class="btn btn-sm btn-danger mcp-del">${ICONS.trash}</button>
+        </div>
+      </div>`;
+    card.querySelector('.mcp-tog').onchange = async (e) => {
+      await fetch(`/api/mcps/${s.id}/toggle`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: e.target.checked }),
+      });
+      showToast(e.target.checked ? `MCP ${s.name} activado` : `MCP ${s.name} desactivado`);
+      loadMcps();
+    };
+    card.querySelector('.mcp-test').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
+      const r = await fetch(`/api/mcps/${s.id}/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      btn.disabled = false; btn.textContent = 'Conectar / Probar';
+      if (r.ok && d.server) {
+        showToast(
+          d.server.last_status === 'connected' ? `MCP ${s.name}: ${d.server.tool_count} herramientas` : `Error en ${s.name}`,
+          d.server.last_status === 'connected' ? 'ok' : 'err'
+        );
+        loadMcps();
+      }
+    };
+    card.querySelector('.mcp-del').onclick = async () => {
+      await fetch(`/api/mcps/${s.id}`, { method: 'DELETE' });
+      showToast(`MCP ${s.name} eliminado`);
+      loadMcps();
+    };
+    box.appendChild(card);
+  }
+}
+
+async function loadHistory() {
+  const res = await fetch('/api/research/history');
+  const data = await res.json();
+  state.allReports = data.reports || [];
+  $('reportCount').textContent = String(state.allReports.length);
+  renderHistoryList();
+}
+
+function renderHistoryList() {
+  const q = ($('historyFilter')?.value || '').trim().toLowerCase();
+  const list = $('historyList');
+  list.innerHTML = '';
+  const items = state.allReports.filter(r => !q || (r.topic || '').toLowerCase().includes(q));
+  if (!items.length) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:6px 8px;">Sin informes todavía</div>';
+    return;
+  }
+  for (const r of items) {
+    const item = document.createElement('div');
+    item.className = 'history-item';
+    item.innerHTML = `<div class="history-title">${escHtml(r.topic)}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
+    item.onclick = async () => {
+      const fullRes = await fetch(`/api/research/history/${r.id}`);
+      const full = await fullRes.json();
+      $('feed').innerHTML = '';
+      appendReportCard(full);
+    };
+    list.appendChild(item);
+  }
+}
+
+async function init() {
+  const res = await fetch('/api/config');
+  state.cfg = await res.json();
+  for (const p of (state.cfg.rigor_profiles || [])) state.rigorProfiles[p.level] = p;
+  state.rigorLevel = state.cfg.research_rigor || 3;
+  state.depth = state.cfg.research_depth || 'standard';
+  $('providerSelect').value = state.cfg.search_provider || 'duckduckgo';
+  for (const b of $('depthSeg').querySelectorAll('button')) b.classList.toggle('active', b.dataset.depth === state.depth);
+  const up = state.cfg.upstream_url || state.cfg.api_root || '';
+  $('sidebarFooter').innerHTML = `
+    <div class="sb-server-line">
+      <span class="status-dot ${state.cfg.server_reachable ? 'loaded' : ''}"></span>
+      <span>llama-server</span>
+      <code>${escHtml(up.replace(/^https?:\/\//, ''))}</code>
+    </div>
+    ${up ? `<a href="${safeUrl(up)}" target="_blank" rel="noopener noreferrer"><span>WebUI nativa de llama-server</span>${ICONS.ext}</a>` : ''}`;
+  updateRigorUI();
+  renderModelsUI();
+  loadHistory();
+  loadSchedules();
+  loadMcps();
+}
+
+// Event bindings
+$('navChat').onclick = resetToEmptyState;
+$('navScheduled').onclick = () => switchView('scheduled');
+$('navMcps').onclick = () => switchView('mcps');
+$('openSchedFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('scheduled'); };
+$('openMcpFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('mcps'); };
+
+$('plusBtn').onclick = (e) => { e.stopPropagation(); $('modelsMenu').classList.remove('open'); $('toolsMenu').classList.toggle('open'); };
+$('modelPickerBtn').onclick = (e) => { e.stopPropagation(); $('toolsMenu').classList.remove('open'); $('modelsMenu').classList.toggle('open'); };
+$('uploadTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); $('fileInput').click(); };
+$('attachQuickBtn').onclick = () => $('fileInput').click();
+$('drToggleItem').onclick = () => { $('toolsMenu').classList.remove('open'); setDrMode(!state.drMode); };
+$('drQuickBtn').onclick = () => setDrMode(!state.drMode);
+$('fileInput').onchange = (e) => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ''; };
+$('sendBtn').onclick = handleSubmit;
+$('refreshBtn').onclick = () => { init(); showToast('Estado actualizado'); };
+$('historyFilter').oninput = renderHistoryList;
+$('schedPreset').onchange = updateSchedPresetFields;
+
+$('collapseBtn').onclick = () => { $('sidebar').classList.add('collapsed'); $('openSidebarBtn').style.display = 'grid'; };
+$('openSidebarBtn').onclick = () => { $('sidebar').classList.remove('collapsed'); $('openSidebarBtn').style.display = 'none'; };
+
+for (const btn of $('rigorSegmented').querySelectorAll('.rigor-step')) {
+  btn.onclick = () => { state.rigorLevel = Number(btn.dataset.level); updateRigorUI(); };
+}
+for (const btn of $('depthSeg').querySelectorAll('button')) {
+  btn.onclick = () => {
+    state.depth = btn.dataset.depth;
+    for (const b of $('depthSeg').querySelectorAll('button')) b.classList.toggle('active', b === btn);
+  };
+}
+for (const btn of $('schedFilterSeg').querySelectorAll('button')) {
+  btn.onclick = () => {
+    state.schedFilter = btn.dataset.filter;
+    for (const b of $('schedFilterSeg').querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    renderSchedules();
+  };
+}
+for (const btn of $('mcpTransportSeg').querySelectorAll('button')) {
+  btn.onclick = () => {
+    state.mcpTransport = btn.dataset.transport;
+    for (const b of $('mcpTransportSeg').querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    const isHttp = state.mcpTransport === 'http';
+    $('mcpCmdField').style.display = isHttp ? 'none' : 'flex';
+    $('mcpArgsField').style.display = isHttp ? 'none' : 'flex';
+    $('mcpUrlField').style.display = isHttp ? 'flex' : 'none';
+    $('mcpExtraLabel').textContent = isHttp
+      ? 'Cabeceras HTTP opcionales (una por línea: Authorization=Bearer ...)'
+      : 'Variables de entorno opcionales (una por línea: CLAVE=valor)';
+  };
+}
+
+$('saveSchedBtn').onclick = async () => {
+  const payload = {
+    title: $('schedTitle').value.trim(),
+    prompt: $('schedPrompt').value.trim(),
+    preset: $('schedPreset').value,
+    time: $('schedTime').value,
+    weekday: Number($('schedWeekday').value),
+    custom_cron: $('schedCron').value.trim(),
+    mode: $('schedMode').value,
+    model: $('schedModel').value || state.selectedModel,
+    rigor_level: Number($('schedRigor').value),
+  };
+  const r = await fetch('/api/schedules', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.error || 'Error guardando tarea', 'err');
+  $('schedTitle').value = ''; $('schedPrompt').value = '';
+  showToast('Tarea programada guardada');
+  loadSchedules();
+};
+
+$('saveMcpBtn').onclick = async () => {
+  const btn = $('saveMcpBtn');
+  const isHttp = state.mcpTransport === 'http';
+  const extra = parseKeyValLines($('mcpExtra').value);
+  const payload = {
+    name: $('mcpName').value.trim(),
+    transport: state.mcpTransport,
+    command: isHttp ? '' : $('mcpCommand').value.trim(),
+    args: isHttp ? [] : $('mcpArgs').value.trim(),
+    url: isHttp ? $('mcpUrl').value.trim() : '',
+    env: isHttp ? {} : extra,
+    headers: isHttp ? extra : {},
+    auto_connect: true,
+  };
+  btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
+  const r = await fetch('/api/mcps', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  btn.disabled = false; btn.textContent = 'Añadir y conectar';
+  if (!r.ok) return showToast(d.error || 'Error añadiendo MCP', 'err');
+  $('mcpName').value = ''; $('mcpCommand').value = ''; $('mcpArgs').value = ''; $('mcpUrl').value = ''; $('mcpExtra').value = '';
+  const ok = d.server && d.server.last_status === 'connected';
+  showToast(ok ? `MCP ${d.server.name} conectado (${d.server.tool_count} herramientas)` : `Guardado (sin conexión: ${d.server?.last_error || ''})`, ok ? 'ok' : 'err');
+  loadMcps();
+};
+
+$('promptInput').addEventListener('input', () => {
+  const ta = $('promptInput'); ta.style.height = 'auto'; ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+});
+$('promptInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); } });
+$('promptInput').addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
+  if (files.length) uploadFiles(files);
+});
+const comp = $('composer');
+comp.addEventListener('dragover', (e) => { e.preventDefault(); comp.classList.add('dragover'); });
+comp.addEventListener('dragleave', () => comp.classList.remove('dragover'));
+comp.addEventListener('drop', (e) => { e.preventDefault(); comp.classList.remove('dragover'); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+document.addEventListener('click', (e) => {
+  if (!$('toolsMenu').contains(e.target) && e.target !== $('plusBtn')) $('toolsMenu').classList.remove('open');
+  if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target)) $('modelsMenu').classList.remove('open');
+});
+
+init();
+</script>
+</body>
+</html>
+"""

@@ -18,6 +18,8 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("pull", "Pre-descargar y cargar un modelo vía llama-server"),
     ("clean", "Detectar y limpiar modelos huérfanos en caché"),
     ("chat", "Chatear en terminal con streaming SSE y soporte de pipes"),
+    ("research", "Deep Research multimodal con baremo académico y export .md/.docx"),
+    ("web", "Abrir Web UI local estilo Gemini para Chat y Deep Research"),
     ("bench", "Comparar rendimiento (TTFT y tok/s) entre modelos"),
     ("test", "Probar capacidades y velocidad de un modelo"),
     ("gpu", "Mostrar uso de VRAM/Metal/Vulkan, CPU y RAM"),
@@ -81,7 +83,7 @@ _llmctl_complete() {{
     fi
 
     case "$cmd" in
-        rm|borrar|pull|set|show|clone|inspect|tune|chat|bench)
+        rm|borrar|pull|set|show|clone|inspect|tune|chat|research|bench)
             COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
             ;;
         test)
@@ -153,7 +155,7 @@ _llmctl() {{
       ;;
     args)
       case "$line[1]" in
-        rm|borrar|pull|set|show|clone|inspect|tune|chat|bench)
+        rm|borrar|pull|set|show|clone|inspect|tune|chat|research|bench)
           (( CURRENT == 2 )) && _llmctl_aliases
           ;;
         test)
@@ -238,7 +240,7 @@ def generate_fish() -> str:
         lines.append(f"complete -c llmctl -n '__fish_use_subcommand' -a '{name}' -d '{escaped}'")
     lines.extend(
         [
-            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull test set chat bench' -a '(llmctl ls --names-only 2>/dev/null)'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull test set chat research bench' -a '(llmctl ls --names-only 2>/dev/null)'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l text -d 'Test de texto'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l vision -d 'Test de visión'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l tools -d 'Test de tools'",
@@ -279,7 +281,7 @@ Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
 
     $cmd = $tokens[1]
     switch ($cmd) {{
-        {{ $_ -in 'rm', 'pull', 'test', 'set', 'chat', 'bench' }} {{
+        {{ $_ -in 'rm', 'pull', 'test', 'set', 'chat', 'research', 'bench' }} {{
             if ($count -le 3) {{
                 $aliases = @(llmctl ls --names-only 2>$null)
                 $aliases | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{

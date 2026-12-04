@@ -17,11 +17,13 @@ from llmctl.service.base import (
     ServiceBackend,
     ServiceStatus,
     build_server_argv,
+    build_web_proxy_argv,
     probe_api_status,
     tail_file,
 )
 
 LAUNCHD_LABEL = "io.github.ana-alonso.llmctl.llama-server"
+LAUNCHD_WEB_LABEL = "io.github.ana-alonso.llmctl.web"
 
 
 def is_launchd_available() -> bool:
@@ -45,6 +47,10 @@ class LaunchdBackend(ServiceBackend):
         return self.agents_dir / f"{LAUNCHD_LABEL}.plist"
 
     @property
+    def web_plist_path(self) -> Path:
+        return self.agents_dir / f"{LAUNCHD_WEB_LABEL}.plist"
+
+    @property
     def log_path(self) -> Path:
         return self.config.log_dir / "llama-server.log"
 
@@ -57,12 +63,31 @@ class LaunchdBackend(ServiceBackend):
     def service_target(self) -> str:
         return f"{self.domain_target}/{LAUNCHD_LABEL}"
 
+    @property
+    def web_service_target(self) -> str:
+        return f"{self.domain_target}/{LAUNCHD_WEB_LABEL}"
+
     def build_plist_dict(self) -> dict[str, object]:
-        argv = build_server_argv(self.config)
+        argv = (
+            build_server_argv(self.config, port_override=self.config.web_upstream_port)
+            if self.config.web_proxy
+            else build_server_argv(self.config)
+        )
         return {
             "Label": LAUNCHD_LABEL,
             "ProgramArguments": argv,
-            "RunAtLoad": False,
+            "RunAtLoad": self.config.web_proxy,
+            "KeepAlive": {"SuccessfulExit": False},
+            "StandardOutPath": str(self.log_path),
+            "StandardErrorPath": str(self.log_path),
+            "WorkingDirectory": str(Path.home()),
+        }
+
+    def build_web_plist_dict(self) -> dict[str, object]:
+        return {
+            "Label": LAUNCHD_WEB_LABEL,
+            "ProgramArguments": build_web_proxy_argv(self.config),
+            "RunAtLoad": True,
             "KeepAlive": {"SuccessfulExit": False},
             "StandardOutPath": str(self.log_path),
             "StandardErrorPath": str(self.log_path),
@@ -87,6 +112,21 @@ class LaunchdBackend(ServiceBackend):
         self.agents_dir.mkdir(parents=True, exist_ok=True)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.plist_path.write_bytes(plistlib.dumps(payload, fmt=plistlib.FMT_XML))
+        if self.config.web_proxy:
+            self.web_plist_path.write_bytes(
+                plistlib.dumps(self.build_web_plist_dict(), fmt=plistlib.FMT_XML)
+            )
+            return ServiceActionResult(
+                ok=True,
+                message=(
+                    f"LaunchAgents instalados: {self.plist_path} + {self.web_plist_path} "
+                    f"(Web UI + proxy en :{self.config.port})."
+                ),
+                backend=self.name,
+            )
+        elif self.web_plist_path.exists():
+            self._run_launchctl("bootout", self.web_service_target)
+            self.web_plist_path.unlink(missing_ok=True)
         return ServiceActionResult(
             ok=True,
             message=f"LaunchAgent instalado en {self.plist_path}.",
@@ -94,9 +134,16 @@ class LaunchdBackend(ServiceBackend):
         )
 
     def uninstall(self) -> ServiceActionResult:
+        self._run_launchctl("bootout", self.web_service_target)
         self._run_launchctl("bootout", self.service_target)
+        removed = False
+        if self.web_plist_path.exists():
+            self.web_plist_path.unlink()
+            removed = True
         if self.plist_path.exists():
             self.plist_path.unlink()
+            removed = True
+        if removed:
             return ServiceActionResult(
                 ok=True,
                 message=f"LaunchAgent eliminado ({self.plist_path}).",
@@ -109,14 +156,15 @@ class LaunchdBackend(ServiceBackend):
         )
 
     def start(self) -> ServiceActionResult:
-        if not self.plist_path.exists():
+        if not self.plist_path.exists() or (
+            self.config.web_proxy and not self.web_plist_path.exists()
+        ):
             installed = self.install()
             if not installed.ok:
                 return installed
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         proc = self._run_launchctl("bootstrap", self.domain_target, str(self.plist_path))
         if proc.returncode != 0:
-            # Already bootstrapped: kickstart it instead
             kick = self._run_launchctl("kickstart", "-k", self.service_target)
             if kick.returncode != 0:
                 return ServiceActionResult(
@@ -124,6 +172,15 @@ class LaunchdBackend(ServiceBackend):
                     message=kick.stderr.strip() or proc.stderr.strip() or "Falló launchctl start.",
                     backend=self.name,
                 )
+        if self.config.web_proxy:
+            wproc = self._run_launchctl("bootstrap", self.domain_target, str(self.web_plist_path))
+            if wproc.returncode != 0:
+                self._run_launchctl("kickstart", "-k", self.web_service_target)
+            return ServiceActionResult(
+                ok=True,
+                message=f"Web UI + proxy activo en {self.config.api_root} (launchd).",
+                backend=self.name,
+            )
         return ServiceActionResult(
             ok=True,
             message=f"llama-server activo en {self.config.api_root} (launchd).",
@@ -131,6 +188,8 @@ class LaunchdBackend(ServiceBackend):
         )
 
     def stop(self) -> ServiceActionResult:
+        if self.config.web_proxy or self.web_plist_path.exists():
+            self._run_launchctl("bootout", self.web_service_target)
         proc = self._run_launchctl("bootout", self.service_target)
         if proc.returncode != 0 and "Could not find service" not in proc.stderr:
             return ServiceActionResult(

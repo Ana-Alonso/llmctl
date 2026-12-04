@@ -38,6 +38,21 @@ CREATE TABLE IF NOT EXISTS bench_history (
     gen_tps REAL NOT NULL,
     vram_used_gb REAL
 );
+
+CREATE TABLE IF NOT EXISTS research_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    depth TEXT NOT NULL,
+    rigor_level INTEGER NOT NULL DEFAULT 3,
+    provider TEXT NOT NULL,
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    plan_json TEXT NOT NULL,
+    sources_json TEXT NOT NULL,
+    report_md TEXT NOT NULL,
+    elapsed_s REAL NOT NULL DEFAULT 0.0
+);
 """
 
 
@@ -75,6 +90,30 @@ class BenchHistoryEntry:
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+@dataclass
+class ResearchHistoryEntry:
+    """One recorded Deep Research report stored in SQLite."""
+
+    id: int
+    created_at: str
+    alias: str
+    topic: str
+    depth: str
+    rigor_level: int
+    provider: str
+    attachments_json: str
+    plan_json: str
+    sources_json: str
+    report_md: str
+    elapsed_s: float
+
+    def to_dict(self, *, include_report: bool = True) -> dict[str, object]:
+        data = asdict(self)
+        if not include_report:
+            data["report_md"] = self.report_md[:240]
+        return data
 
 
 def history_db_path(config: AppConfig) -> Path:
@@ -241,6 +280,108 @@ def query_bench_history(
     except (sqlite3.Error, OSError):
         return []
     return [BenchHistoryEntry(*r) for r in rows]
+
+
+def record_research_report(
+    config: AppConfig,
+    *,
+    alias: str,
+    topic: str,
+    depth: str,
+    rigor_level: int,
+    provider: str,
+    attachments_json: str,
+    plan_json: str,
+    sources_json: str,
+    report_md: str,
+    elapsed_s: float = 0.0,
+) -> int | None:
+    """Persist one Deep Research report in history.db and return its row id."""
+    if not history_enabled():
+        return None
+    try:
+        with _connect(history_db_path(config)) as conn:
+            cur = conn.execute(
+                "INSERT INTO research_history "
+                "(created_at, alias, topic, depth, rigor_level, provider, "
+                "attachments_json, plan_json, sources_json, report_md, elapsed_s) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _utc_now(),
+                    alias,
+                    topic,
+                    depth,
+                    int(rigor_level),
+                    provider,
+                    attachments_json,
+                    plan_json,
+                    sources_json,
+                    report_md,
+                    float(elapsed_s),
+                ),
+            )
+            return int(cur.lastrowid) if cur.lastrowid is not None else None
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def list_research_reports(
+    config: AppConfig,
+    *,
+    limit: int = 25,
+    alias: str | None = None,
+    search: str | None = None,
+) -> list[ResearchHistoryEntry]:
+    """Query saved Deep Research reports ordered newest first."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return []
+    like = f"%{search}%" if search else None
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, alias, topic, depth, rigor_level, provider, "
+                "attachments_json, plan_json, sources_json, report_md, elapsed_s "
+                "FROM research_history "
+                "WHERE (? IS NULL OR alias = ?) "
+                "AND (? IS NULL OR topic LIKE ? OR report_md LIKE ?) "
+                "ORDER BY id DESC LIMIT ?",
+                (alias, alias, like, like, like, max(1, int(limit))),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return []
+    return [ResearchHistoryEntry(*r) for r in rows]
+
+
+def get_research_report(config: AppConfig, report_id: int) -> ResearchHistoryEntry | None:
+    """Fetch a single saved Deep Research report by numeric id."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT id, created_at, alias, topic, depth, rigor_level, provider, "
+                "attachments_json, plan_json, sources_json, report_md, elapsed_s "
+                "FROM research_history WHERE id = ?",
+                (int(report_id),),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    return ResearchHistoryEntry(*row) if row else None
+
+
+def delete_research_report(config: AppConfig, report_id: int) -> bool:
+    """Delete a saved Deep Research report by id."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return False
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute("DELETE FROM research_history WHERE id = ?", (int(report_id),))
+            return cur.rowcount > 0
+    except (sqlite3.Error, OSError):
+        return False
 
 
 def clear_history(config: AppConfig) -> bool:

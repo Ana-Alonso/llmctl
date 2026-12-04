@@ -15,8 +15,53 @@ from urllib.parse import urlparse
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
+DEFAULT_WEB_UPSTREAM_PORT = 8081
 DEFAULT_MODELS_MAX = 1
+DEFAULT_SEARCH_PROVIDER = "duckduckgo"
+DEFAULT_RESEARCH_DEPTH = "standard"
+DEFAULT_RESEARCH_RIGOR = 3
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}  # noqa: S104
+
+_RIGOR_ALIASES: dict[str, int] = {
+    "1": 1,
+    "general": 1,
+    "open": 1,
+    "divulgativo": 1,
+    "2": 2,
+    "balanced": 2,
+    "equilibrado": 2,
+    "3": 3,
+    "technical": 3,
+    "tecnico": 3,
+    "técnico": 3,
+    "professional": 3,
+    "4": 4,
+    "academic": 4,
+    "academico": 4,
+    "académico": 4,
+    "5": 5,
+    "strict-academic": 5,
+    "strict": 5,
+    "estricto": 5,
+    "peer-reviewed": 5,
+}
+
+
+def parse_rigor_level(raw: str | int | None, *, default: int = DEFAULT_RESEARCH_RIGOR) -> int:
+    """Parse a Deep Research rigor level ('1'..'5' or named preset) into an integer 1..5."""
+    if raw is None:
+        return default
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(1, min(5, raw))
+    key = str(raw).strip().lower()
+    if not key:
+        return default
+    if key in _RIGOR_ALIASES:
+        return _RIGOR_ALIASES[key]
+    try:
+        return max(1, min(5, int(key)))
+    except ValueError:
+        return default
 
 
 def _env_map(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -232,10 +277,6 @@ def find_llama_server(
             return Path(found_explicit)
 
     exe_name = "llama-server.exe" if plat == "win32" else "llama-server"
-    in_path = shutil.which(exe_name) or shutil.which("llama-server")
-    if in_path:
-        return Path(in_path)
-
     managed = (
         platform_state_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
         / "bin"
@@ -243,12 +284,21 @@ def find_llama_server(
         / "current"
         / exe_name
     )
-    candidates = [
+    user_candidates = [
         managed,
         user_home / "llama.cpp" / "build" / "bin" / exe_name,
         user_home / "llama.cpp" / "build" / "bin" / "Release" / exe_name,
         user_home / ".local" / "bin" / exe_name,
     ]
+    for candidate in user_candidates:
+        if candidate.is_file():
+            return candidate
+
+    in_path = shutil.which(exe_name) or shutil.which("llama-server")
+    if in_path:
+        return Path(in_path)
+
+    candidates: list[Path] = []
     if plat == "darwin":
         candidates.extend(
             [
@@ -297,6 +347,13 @@ class AppConfig:
     color: str = "auto"
     lang: str = "auto"
     hf_token: str | None = None
+    search_provider: str = DEFAULT_SEARCH_PROVIDER
+    searxng_url: str = ""
+    search_api_key: str | None = None
+    research_depth: str = DEFAULT_RESEARCH_DEPTH
+    research_rigor: int = DEFAULT_RESEARCH_RIGOR
+    web_proxy: bool = False
+    web_upstream_port: int = DEFAULT_WEB_UPSTREAM_PORT
     sys_platform: str = field(default_factory=lambda: sys.platform)
 
     @property
@@ -348,6 +405,13 @@ class AppConfig:
             "color": self.color,
             "lang": self.lang,
             "has_hf_token": bool(self.hf_token),
+            "search_provider": self.search_provider,
+            "searxng_url": self.searxng_url,
+            "has_search_api_key": bool(self.search_api_key),
+            "research_depth": self.research_depth,
+            "research_rigor": self.research_rigor,
+            "web_proxy": self.web_proxy,
+            "web_upstream_port": self.web_upstream_port,
             "is_remote": self.is_remote,
         }
 
@@ -384,6 +448,24 @@ lang = "auto"
 [profiles]
 # Active profile name (empty = default [server] settings)
 active = ""
+
+[search]
+# Web search provider for Deep Research: duckduckgo | searxng | brave | tavily
+provider = "duckduckgo"
+# Self-hosted SearXNG base URL (used when provider = "searxng")
+searxng_url = ""
+# API key for brave or tavily (or set LLMCTL_SEARCH_API_KEY)
+api_key = ""
+# Default Deep Research depth: quick | standard | deep
+research_depth = "standard"
+# Default academic rigor scale (1=general .. 5=strict-academic)
+research_rigor = 3
+
+[web]
+# Auto-mount llmctl Web UI + Deep Research proxy on [server].port (e.g. 8080)
+# while llama-server runs internally on upstream_port (e.g. 8081)
+proxy = false
+upstream_port = 8081
 """
 
 
@@ -582,6 +664,22 @@ def set_config_server_binary(config_file: Path, binary_path: Path) -> None:
     _save_toml_file(config_file, raw)
 
 
+def set_config_web_proxy(
+    config_file: Path,
+    *,
+    enabled: bool,
+    upstream_port: int | None = None,
+) -> None:
+    """Persist [web].proxy and optional [web].upstream_port in config.toml."""
+    raw = _load_toml_file(config_file)
+    web_sec = dict(_toml_section(raw, "web"))
+    web_sec["proxy"] = bool(enabled)
+    if upstream_port is not None:
+        web_sec["upstream_port"] = int(upstream_port)
+    raw["web"] = web_sec
+    _save_toml_file(config_file, raw)
+
+
 def load_config(
     *,
     config_path: str | Path | None = None,
@@ -617,6 +715,8 @@ def load_config(
     paths_sec = _toml_section(raw, "paths")
     ui_sec = _toml_section(raw, "ui")
     profiles_sec = _toml_section(raw, "profiles")
+    search_sec = _toml_section(raw, "search")
+    web_sec = _toml_section(raw, "web")
 
     active_profile = str(
         profile_override
@@ -739,6 +839,69 @@ def load_config(
         env=environ,
     )
 
+    search_provider = (
+        str(
+            environ.get("LLMCTL_SEARCH_PROVIDER")
+            or search_sec.get("provider")
+            or DEFAULT_SEARCH_PROVIDER
+        )
+        .strip()
+        .lower()
+    )
+    searxng_url = str(
+        environ.get("LLMCTL_SEARXNG_URL")
+        or environ.get("SEARXNG_URL")
+        or search_sec.get("searxng_url")
+        or ""
+    ).strip()
+    provider_env_key = ""
+    if search_provider == "brave":
+        provider_env_key = environ.get("BRAVE_API_KEY", "").strip()
+    elif search_provider == "tavily":
+        provider_env_key = environ.get("TAVILY_API_KEY", "").strip()
+    raw_search_key = (
+        environ.get("LLMCTL_SEARCH_API_KEY")
+        or provider_env_key
+        or str(search_sec.get("api_key") or "")
+    ).strip()
+    search_api_key = raw_search_key or None
+
+    research_depth = (
+        str(
+            environ.get("LLMCTL_RESEARCH_DEPTH")
+            or search_sec.get("research_depth")
+            or DEFAULT_RESEARCH_DEPTH
+        )
+        .strip()
+        .lower()
+    )
+    if research_depth not in {"quick", "standard", "deep"}:
+        research_depth = DEFAULT_RESEARCH_DEPTH
+    research_rigor = parse_rigor_level(
+        environ.get("LLMCTL_RESEARCH_RIGOR") or search_sec.get("research_rigor"),
+        default=DEFAULT_RESEARCH_RIGOR,
+    )
+
+    web_proxy_env = environ.get("LLMCTL_WEB_PROXY", "").strip().lower()
+    if web_proxy_env in {"1", "true", "yes", "on"}:
+        web_proxy = True
+    elif web_proxy_env in {"0", "false", "no", "off"}:
+        web_proxy = False
+    else:
+        web_proxy = bool(web_sec.get("proxy", False))
+
+    web_up_raw = (
+        environ.get("LLMCTL_WEB_UPSTREAM_PORT")
+        or web_sec.get("upstream_port")
+        or (port + 1 if port < 65535 else DEFAULT_WEB_UPSTREAM_PORT)
+    )
+    try:
+        web_upstream_port = int(web_up_raw)
+    except (TypeError, ValueError):
+        web_upstream_port = DEFAULT_WEB_UPSTREAM_PORT
+    if web_upstream_port == port:
+        web_upstream_port = port + 1 if port < 65535 else DEFAULT_WEB_UPSTREAM_PORT
+
     return AppConfig(
         config_file=cfg_file,
         models_ini=models_ini,
@@ -759,5 +922,12 @@ def load_config(
         color=color_setting,
         lang=lang_setting,
         hf_token=resolve_hf_token(env=environ, home=user_home),
+        search_provider=search_provider,
+        searxng_url=searxng_url,
+        search_api_key=search_api_key,
+        research_depth=research_depth,
+        research_rigor=research_rigor,
+        web_proxy=web_proxy,
+        web_upstream_port=web_upstream_port,
         sys_platform=plat,
     )

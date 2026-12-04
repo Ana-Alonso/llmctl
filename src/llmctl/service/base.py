@@ -57,13 +57,14 @@ def is_in_container() -> bool:
     return False
 
 
-def build_server_argv(config: AppConfig) -> list[str]:
+def build_server_argv(config: AppConfig, *, port_override: int | None = None) -> list[str]:
     """Construct the argv list to launch llama-server in router mode."""
     if not config.server_binary:
         raise FileNotFoundError(
             "No se encontró el binario 'llama-server'. Configúralo en PATH, "
             "LLMCTL_SERVER_BIN o [server].binary en config.toml."
         )
+    target_port = port_override if port_override is not None else config.port
     argv = [
         str(config.server_binary),
         "--models-preset",
@@ -73,12 +74,36 @@ def build_server_argv(config: AppConfig) -> list[str]:
         "--host",
         config.host,
         "--port",
-        str(config.port),
+        str(target_port),
     ]
     if config.api_key:
         argv.extend(["--api-key", config.api_key])
     argv.extend(config.extra_args)
     return argv
+
+
+def build_web_proxy_argv(config: AppConfig) -> list[str]:
+    """Construct the argv list to run `llmctl web --proxy` in front of llama-server."""
+    upstream_host = "127.0.0.1" if config.host in {"0.0.0.0", "::", ""} else config.host  # noqa: S104
+    upstream = f"http://{upstream_host}:{config.web_upstream_port}"
+    return [
+        sys.executable,
+        "-m",
+        "llmctl",
+        "--config",
+        str(config.config_file),
+        "--ini",
+        str(config.models_ini),
+        "web",
+        "--proxy",
+        "--no-open",
+        "--host",
+        config.host,
+        "--port",
+        str(config.port),
+        "--upstream",
+        upstream,
+    ]
 
 
 def list_router_models(

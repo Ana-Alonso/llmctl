@@ -2,6 +2,29 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.8.0] - 2026-12-04
+
+### Added
+- **Multimodal & Multi-Format Deep Research (`llmctl research`, `/research`, and Web UI)**:
+  - Zero-dependency extraction for **PDF** (`pdftotext` + pure-Python fallback + Vision PNG rendering via `pdftoppm`), **DOCX, XLSX, PPTX, ODT/ODS/ODP, EPUB, HTML, Markdown, TXT, code, folders, and images** (with ZIP-bomb guard).
+  - Editable multi-step research plans, agentic OpenAI `tools` web search & page reading (DuckDuckGo, SearXNG, Brave, Tavily, plus **OpenAlex & arXiv** scholarly APIs), **5-level academic rigor scale** (`--rigor 1..5`), `--local-only` offline research mode, and verified clickable inline citations.
+  - Strict capability gate requiring **Vision + Tools + Thinking** (`--ignore-capabilities` override on CLI, or explicit `capabilities = vision,tools,thinking` in `models.ini`), plus automatic model badges (`Vision`, `Tools`, `Thinking`, `Code`, `Audio`, `Embed`, `MoE`, `Quant`, and live `ctx-size` / loaded status).
+  - Native pure-Python **`.md` and valid OOXML `.docx` export** (`--out`, `--export`, `/export`, and 1-click Web UI download) with headings, tables, code blocks, lists, blockquotes, and clickable superscript `<w:hyperlink>` citations.
+  - Persistent SQLite Deep Research report archive (`llmctl research --list | --show <id> | --export <id>`).
+- **Local Web UI + Automatic Transparent Reverse Proxy (`llmctl web` & `llmctl service install --web-proxy`)**:
+  - Clean dark-studio Web UI with fluid animations, custom SVG favicon, live streaming caret/typing dots, drag-and-drop multimodal uploads, model inspector popover, and inline citation previews.
+  - Transparent reverse proxy mode (`http://localhost:8080` -> `llama-server` on `:8081`) forwarding `/v1/*`, `/models*`, `/slots`, `/health`, `/infill`, and `/props` (including SSE streaming) so **Cline, OpenCode, Continue, Aider, `llmctl top`, and `llmctl chat` keep working on `:8080` with zero reconfiguration**.
+  - Automatic login/boot startup across `systemd --user` (`llmctl-web.service` + `llama-server.service`), `launchd`, and `process` backends via `llmctl service install --web-proxy`.
+- **Scheduled Tasks (`Programado` view & background cron daemon)**:
+  - Create recurring **Chat** or **Deep Research** tasks with hourly, daily, weekly, or 5-field custom cron schedules, ready-made suggestions, active/paused filter, run-now trigger, and run history with `.docx`/`.md` export.
+- **MCP Connectors (`Conectores MCP` view & zero-dependency JSON-RPC 2.0 client)**:
+  - Add, test, toggle, and delete **Stdio** and **HTTP (JSON & Streamable SSE)** MCP servers (`0600` `mcps.json` with redacted API output), discover tools automatically, and invoke enabled MCP tools live during Web UI chat with streaming tool status pills.
+- **Upgraded `llmctl chat`**: multi-format `-f/--file` extraction, `/attach <path>`, `/research <topic>`, `/export [path.docx|md]`, and `.docx` export in `/save`.
+
+### Fixed
+- `find_llama_server` now prioritizes managed/user-compiled binaries (`~/llama.cpp/build/bin/llama-server`, `~/.local/bin/llama-server`) over outdated system packages (e.g. `/usr/bin/llama-server` lacking `--models-preset`).
+- `llmctl web --proxy --start-server` captures and surfaces `llama-server` stderr on startup failure and adds `Cache-Control: no-store` on `GET /` to prevent stale browser SPA caching.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

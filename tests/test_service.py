@@ -215,3 +215,80 @@ def test_process_install_uninstall_and_probe_api(
     ok_r, router_rows = svc_base.list_router_models(tmp_config)
     assert ok_r is True
     assert [r["id"] for r in router_rows] == ["m1", "m2"]
+
+
+def test_systemd_and_launchd_auto_web_proxy(
+    tmp_config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from llmctl.config import load_config, set_config_web_proxy
+
+    custom_bin = tmp_path / "custom-cuda-llama-server"
+    custom_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Persist [web] proxy = true in config.toml and verify reload
+    set_config_web_proxy(tmp_config.config_file, enabled=True, upstream_port=8081)
+    reloaded = load_config(
+        config_path=tmp_config.config_file,
+        ini_override=tmp_config.models_ini,
+        home=tmp_path,
+        env={},
+    )
+    assert reloaded.web_proxy is True
+    assert reloaded.web_upstream_port == 8081
+
+    reloaded.server_binary = custom_bin
+    unit_dir = tmp_path / "systemd"
+    unit_dir.mkdir(parents=True)
+    # Pre-existing unit pointing to custom binary on 8080 must be preserved and shifted to 8081
+    (unit_dir / "llama-server.service").write_text(
+        f"[Service]\nExecStart={custom_bin} --models-preset {reloaded.models_ini} "
+        "--port 8080 --jinja\n",
+        encoding="utf-8",
+    )
+
+    class _FakeProc:
+        def __init__(self, rc: int = 0, out: str = "") -> None:
+            self.returncode = rc
+            self.stdout = out
+            self.stderr = ""
+
+    calls: list[tuple[str, ...]] = []
+    sysd = SystemdBackend(reloaded, unit_dir=unit_dir)
+    monkeypatch.setattr(
+        sysd,
+        "_run_systemctl",
+        lambda *args: calls.append(args) or _FakeProc(0, "999" if "show" in args else "active"),
+    )
+    monkeypatch.setattr("llmctl.service.systemd.probe_api_status", lambda cfg: (True, ["gemma-4"]))
+
+    inst = sysd.install()
+    assert inst.ok is True
+    assert sysd.unit_path.is_file()
+    assert sysd.web_unit_path.is_file()
+    llama_unit = sysd.unit_path.read_text(encoding="utf-8")
+    web_unit = sysd.web_unit_path.read_text(encoding="utf-8")
+    assert str(custom_bin) in llama_unit
+    assert "--port 8081" in llama_unit
+    assert "--jinja" in llama_unit
+    assert "Requires=llama-server.service" in web_unit
+    assert "--port 8080" in web_unit
+    assert "--upstream http://127.0.0.1:8081" in web_unit
+
+    assert sysd.start().ok is True
+    assert sysd.restart().ok is True
+    st = sysd.status()
+    assert st.running is True
+    assert "Web UI+proxy ON" in st.detail
+    assert sysd.stop().ok is True
+    assert sysd.uninstall().ok is True
+    assert not sysd.web_unit_path.exists()
+
+    # Launchd companion plist
+    ld = LaunchdBackend(reloaded, agents_dir=tmp_path / "LaunchAgents")
+    monkeypatch.setattr(ld, "_run_launchctl", lambda *args: _FakeProc(0, ""))
+    assert ld.install().ok is True
+    assert ld.web_plist_path.is_file()
+    web_plist = plistlib.loads(ld.web_plist_path.read_bytes())
+    assert "--proxy" in web_plist["ProgramArguments"]
+    assert "8080" in web_plist["ProgramArguments"]
+    assert ld.uninstall().ok is True

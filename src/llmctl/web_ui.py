@@ -1,0 +1,1370 @@
+"""Zero-dependency local Gemini-style Web UI server (`llmctl web`) for Chat & Deep Research."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import queue
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import webbrowser
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from llmctl.attachments import (
+    SUPPORTED_EXTENSIONS_DISPLAY,
+    Attachment,
+    AttachmentError,
+    extract_attachments_from_bytes,
+)
+from llmctl.config import LOOPBACK_HOSTS, AppConfig, normalize_api_root, parse_rigor_level
+from llmctl.exporter import build_docx_bytes
+from llmctl.history import get_research_report, list_research_reports
+from llmctl.http_client import (
+    HttpError,
+    check_json_endpoint,
+    request_json,
+    stream_sse_json,
+    validate_http_url,
+)
+from llmctl.i18n import tr
+from llmctl.mcp_client import (
+    McpError,
+    McpServerConfig,
+    build_openai_tools_from_mcps,
+    call_mcp_tool,
+    delete_mcp_server,
+    load_mcp_servers,
+    save_mcp_server,
+    test_and_discover_mcp,
+    toggle_mcp_server,
+)
+from llmctl.presets import ensure_ini
+from llmctl.research import (
+    CapabilityGateError,
+    ResearchPlan,
+    ResearchReport,
+    ResearchSource,
+    ensure_deep_research_eligible,
+    generate_research_plan,
+    run_deep_research,
+)
+from llmctl.scheduler import (
+    SUGGESTED_TASK_TEMPLATES,
+    TaskSchedulerDaemon,
+    build_schedule_expr,
+    create_scheduled_task,
+    delete_scheduled_task,
+    execute_scheduled_task,
+    list_scheduled_runs,
+    list_scheduled_tasks,
+    toggle_scheduled_task,
+)
+from llmctl.service.base import build_server_argv
+from llmctl.service.systemd import SystemdBackend
+from llmctl.tester import list_deep_research_models
+from llmctl.ui import Console
+from llmctl.web_search import RIGOR_PROFILES
+from llmctl.web_spa import FAVICON_SVG, SPA_HTML
+
+MAX_HTTP_BODY_BYTES = 26 * 1024 * 1024
+MAX_STORED_ATTACHMENTS = 50
+MAX_STORED_JOBS = 30
+
+_LLAMA_PROXY_EXACT = frozenset(
+    {
+        "/health",
+        "/slots",
+        "/props",
+        "/metrics",
+        "/infill",
+        "/tokenize",
+        "/detokenize",
+        "/completion",
+        "/embedding",
+        "/lora-adapters",
+        "/apply-template",
+        "/models",
+    }
+)
+_LLAMA_PROXY_PREFIXES = ("/v1/", "/models/")
+
+
+def is_llama_proxy_path(path: str) -> bool:
+    """Return True when *path* belongs to llama-server's OpenAI/router API surface."""
+    return path in _LLAMA_PROXY_EXACT or path.startswith(_LLAMA_PROXY_PREFIXES)
+
+
+def _same_listen_endpoint(host: str, port: int, upstream_url: str) -> bool:
+    parsed = urllib.parse.urlparse(upstream_url)
+    up_host = (parsed.hostname or "").strip().lower()
+    up_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    listen_host = host.strip().lower()
+    if up_port != port:
+        return False
+    if up_host == listen_host:
+        return True
+    return up_host in LOOPBACK_HOSTS and listen_host in LOOPBACK_HOSTS
+
+
+def _safe_download_filename(stem: str, ext: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "-", stem.strip()).strip("-.")[:64]
+    return f"{clean or 'llmctl-research'}.{ext.lstrip('.')}"
+
+
+@dataclass
+class _ResearchJob:
+    job_id: str
+    events: queue.Queue[dict[str, Any] | None] = field(default_factory=queue.Queue)
+    history_events: list[dict[str, Any]] = field(default_factory=list)
+    done: bool = False
+    report: ResearchReport | None = None
+    error: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def push(self, event_name: str, payload: dict[str, Any]) -> None:
+        item = {"event": event_name, "data": payload}
+        with self.lock:
+            self.history_events.append(item)
+        self.events.put(item)
+
+    def finish(self) -> None:
+        with self.lock:
+            self.done = True
+        self.events.put(None)
+
+
+class WebUIState:
+    """Thread-safe in-memory state for a running `llmctl web` server instance."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        default_model: str = "",
+        upstream_url: str = "",
+        proxy_enabled: bool = True,
+    ) -> None:
+        resolved_upstream = (
+            normalize_api_root(upstream_url) if upstream_url.strip() else config.api_root
+        )
+        self.upstream_url = resolved_upstream.rstrip("/")
+        self.proxy_enabled = proxy_enabled
+        self.config = (
+            replace(config, api_root=self.upstream_url)
+            if self.upstream_url != config.api_root
+            else config
+        )
+        self.default_model = default_model
+        self._lock = threading.Lock()
+        self._attachments: OrderedDict[str, Attachment] = OrderedDict()
+        self._plans: OrderedDict[
+            str, tuple[ResearchPlan, list[ResearchSource], list[Attachment]]
+        ] = OrderedDict()
+        self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
+
+    def store_attachment(self, att: Attachment) -> str:
+        att_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._attachments[att_id] = att
+            while len(self._attachments) > MAX_STORED_ATTACHMENTS:
+                self._attachments.popitem(last=False)
+        return att_id
+
+    def get_attachments(self, ids: list[str]) -> list[Attachment]:
+        with self._lock:
+            return [self._attachments[aid] for aid in ids if aid in self._attachments]
+
+    def delete_attachment(self, att_id: str) -> bool:
+        with self._lock:
+            return self._attachments.pop(att_id, None) is not None
+
+    def store_plan(
+        self,
+        plan: ResearchPlan,
+        local_sources: list[ResearchSource],
+        attachments: list[Attachment],
+    ) -> str:
+        plan_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._plans[plan_id] = (plan, local_sources, attachments)
+            while len(self._plans) > MAX_STORED_JOBS:
+                self._plans.popitem(last=False)
+        return plan_id
+
+    def get_plan(
+        self, plan_id: str
+    ) -> tuple[ResearchPlan, list[ResearchSource], list[Attachment]] | None:
+        with self._lock:
+            return self._plans.get(plan_id)
+
+    def create_job(self) -> _ResearchJob:
+        job_id = uuid.uuid4().hex[:12]
+        job = _ResearchJob(job_id=job_id)
+        with self._lock:
+            self._jobs[job_id] = job
+            while len(self._jobs) > MAX_STORED_JOBS:
+                self._jobs.popitem(last=False)
+        return job
+
+    def get_job(self, job_id: str) -> _ResearchJob | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+
+def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
+    class LlmctlWebHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send_bytes(
+            self,
+            status: int,
+            data: bytes,
+            content_type: str,
+            *,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(self, status: int, payload: Any) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(status, raw, "application/json; charset=utf-8")
+
+        def _read_json_body(self) -> dict[str, Any] | None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                return None
+            if length < 0 or length > MAX_HTTP_BODY_BYTES:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload too large"})
+                return None
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
+                return None
+            if not isinstance(parsed, dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected JSON object"})
+                return None
+            return parsed
+
+        def _send_sse_headers(self) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+
+        def _write_sse(self, event_name: str, payload: dict[str, Any]) -> bool:
+            chunk = (
+                f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            ).encode()
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return False
+
+        def _proxy_to_upstream(self, method: str) -> None:
+            """Transparently forward llama-server OpenAI/router requests (including SSE streams)."""
+            raw_body: bytes | None = None
+            if method in {"POST", "PUT", "PATCH"}:
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                    return
+                if length < 0 or length > MAX_HTTP_BODY_BYTES:
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload too large"}
+                    )
+                    return
+                raw_body = self.rfile.read(length) if length > 0 else b""
+
+            target_url = validate_http_url(f"{state.upstream_url}{self.path}")
+            fwd_headers: dict[str, str] = {}
+            for hdr in ("Content-Type", "Accept", "Authorization", "Accept-Language"):
+                val = self.headers.get(hdr)
+                if val:
+                    fwd_headers[hdr] = val
+
+            req = urllib.request.Request(
+                target_url, data=raw_body, headers=fwd_headers, method=method
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300.0) as resp:
+                    status = getattr(resp, "status", 200)
+                    ctype = (
+                        str(resp.headers.get("Content-Type") or "application/json")
+                        if hasattr(resp, "headers")
+                        else "application/json"
+                    )
+                    if "text/event-stream" in ctype.lower():
+                        self.send_response(status)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        for line in resp:
+                            try:
+                                self.wfile.write(line)
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, OSError):
+                                break
+                        return
+                    payload = resp.read()
+                    self._send_bytes(status, payload, ctype)
+            except urllib.error.HTTPError as exc:
+                err_body = b""
+                with contextlib.suppress(Exception):
+                    err_body = exc.read()
+                ctype = (
+                    str(exc.headers.get("Content-Type") or "application/json")
+                    if getattr(exc, "headers", None)
+                    else "application/json"
+                )
+                self._send_bytes(exc.code, err_body, ctype)
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_GATEWAY,
+                    {
+                        "error": {
+                            "message": (
+                                f"Upstream llama-server ({state.upstream_url}) unreachable: {exc}"
+                            ),
+                            "type": "proxy_error",
+                        }
+                    },
+                )
+
+        def do_OPTIONS(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if state.proxy_enabled and is_llama_proxy_path(parsed.path):
+                self._proxy_to_upstream("OPTIONS")
+                return
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.end_headers()
+
+        def do_PUT(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if state.proxy_enabled and is_llama_proxy_path(parsed.path):
+                self._proxy_to_upstream("PUT")
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if state.proxy_enabled and is_llama_proxy_path(path):
+                self._proxy_to_upstream("GET")
+                return
+
+            if path in {"/favicon.svg", "/favicon.ico"}:
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    FAVICON_SVG.encode("utf-8"),
+                    "image/svg+xml; charset=utf-8",
+                    extra_headers={"Cache-Control": "public, max-age=86400"},
+                )
+                return
+
+            if path in {"/", "/index.html"}:
+                html_bytes = SPA_HTML.encode("utf-8")
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    html_bytes,
+                    "text/html; charset=utf-8",
+                    extra_headers={
+                        "Cache-Control": "no-store, no-cache, must-revalidate",
+                        "Content-Security-Policy": (
+                            "default-src 'self'; "
+                            "script-src 'unsafe-inline'; "
+                            "style-src 'unsafe-inline'; "
+                            "img-src 'self' data:;"
+                        ),
+                    },
+                )
+                return
+
+            if path == "/api/config":
+                reachable, _ = check_json_endpoint(
+                    state.config.health_url, token=state.config.api_key, timeout=1.5
+                )
+                models = list_deep_research_models(
+                    state.config, check_hf=False, check_router=reachable
+                )
+                default_alias = state.default_model or (models[0].alias if models else "")
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "models": [m.to_dict() for m in models],
+                        "default_model": default_alias,
+                        "search_provider": state.config.search_provider,
+                        "research_depth": state.config.research_depth,
+                        "research_rigor": state.config.research_rigor,
+                        "rigor_profiles": [RIGOR_PROFILES[i].to_dict() for i in range(1, 6)],
+                        "lang": state.config.lang,
+                        "api_root": state.config.api_root,
+                        "upstream_url": state.upstream_url,
+                        "proxy_enabled": state.proxy_enabled,
+                        "server_reachable": reachable,
+                        "has_search_api_key": bool(state.config.search_api_key),
+                        "supported_extensions": SUPPORTED_EXTENSIONS_DISPLAY,
+                    },
+                )
+                return
+
+            if path == "/api/schedules":
+                tasks = list_scheduled_tasks(state.config)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "tasks": [t.to_dict() for t in tasks],
+                        "suggestions": SUGGESTED_TASK_TEMPLATES,
+                    },
+                )
+                return
+
+            m_sruns = re.match(r"^/api/schedules/(\d+)/runs$", path)
+            if m_sruns:
+                runs = list_scheduled_runs(state.config, int(m_sruns.group(1)))
+                self._send_json(HTTPStatus.OK, {"runs": [r.to_dict() for r in runs]})
+                return
+
+            if path == "/api/mcps":
+                servers = load_mcp_servers(state.config)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"servers": [s.to_public_dict() for s in servers]},
+                )
+                return
+
+            if path == "/api/research/history":
+                entries = list_research_reports(state.config, limit=30)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"reports": [e.to_dict(include_report=False) for e in entries]},
+                )
+                return
+
+            m_hist = re.match(r"^/api/research/history/(\d+)$", path)
+            if m_hist:
+                entry = get_research_report(state.config, int(m_hist.group(1)))
+                if entry is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Report not found"})
+                    return
+                self._send_json(HTTPStatus.OK, entry.to_dict(include_report=True))
+                return
+
+            m_exp = re.match(r"^/api/research/export/(\d+)$", path)
+            if m_exp:
+                entry = get_research_report(state.config, int(m_exp.group(1)))
+                if entry is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Report not found"})
+                    return
+                fmt = (qs.get("format", ["md"])[0] or "md").strip().lower()
+                self._send_report_download(
+                    entry.report_md,
+                    title=entry.topic,
+                    subtitle=f"Model: {entry.alias} | Rigor: {entry.rigor_level}/5",
+                    fmt=fmt,
+                )
+                return
+
+            m_ev = re.match(r"^/api/research/([a-f0-9]+)/events$", path)
+            if m_ev:
+                job = state.get_job(m_ev.group(1))
+                if job is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Research job not found"})
+                    return
+                self._send_sse_headers()
+                # Replay already buffered events if client connected slightly after start
+                sent_count = 0
+                with job.lock:
+                    snapshot = list(job.history_events)
+                    already_done = job.done
+                for item in snapshot:
+                    if not self._write_sse(item["event"], item["data"]):
+                        return
+                    sent_count += 1
+                if already_done:
+                    return
+                # Drain live queue
+                while True:
+                    try:
+                        nxt = job.events.get(timeout=15.0)
+                    except queue.Empty:
+                        if not self._write_sse("ping", {"ts": int(time.time())}):
+                            return
+                        continue
+                    if nxt is None:
+                        break
+                    with job.lock:
+                        total_seen = len(job.history_events)
+                    if total_seen <= sent_count:
+                        continue
+                    sent_count += 1
+                    if not self._write_sse(nxt["event"], nxt["data"]):
+                        return
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def do_DELETE(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if state.proxy_enabled and is_llama_proxy_path(parsed.path):
+                self._proxy_to_upstream("DELETE")
+                return
+            m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
+            if m_att:
+                removed = state.delete_attachment(m_att.group(1))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_sched = re.match(r"^/api/schedules/(\d+)$", parsed.path)
+            if m_sched:
+                removed = delete_scheduled_task(state.config, int(m_sched.group(1)))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_mcp:
+                removed = delete_mcp_server(state.config, m_mcp.group(1))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            if state.proxy_enabled and is_llama_proxy_path(path):
+                self._proxy_to_upstream("POST")
+                return
+            body = self._read_json_body()
+            if body is None:
+                return
+
+            if path == "/api/attachments/extract":
+                filename = str(body.get("filename") or "").strip()
+                content_b64 = str(body.get("content_b64") or "").strip()
+                if not filename or not content_b64:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Missing filename or content_b64"}
+                    )
+                    return
+                if "," in content_b64 and content_b64.startswith("data:"):
+                    content_b64 = content_b64.split(",", 1)[1]
+                try:
+                    raw_bytes = base64.b64decode(content_b64, validate=True)
+                    extracted = extract_attachments_from_bytes(filename, raw_bytes)
+                except (ValueError, AttachmentError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+
+                items: list[dict[str, object]] = []
+                for att in extracted:
+                    aid = state.store_attachment(att)
+                    summary = att.to_summary_dict()
+                    summary["id"] = aid
+                    if att.kind == "image" and att.data_url:
+                        summary["thumbnail_url"] = att.data_url
+                    items.append(summary)
+                self._send_json(HTTPStatus.OK, {"attachments": items})
+                return
+
+            if path == "/api/export":
+                md = str(body.get("markdown") or "")
+                fmt = str(body.get("format") or "md").strip().lower()
+                title = str(body.get("title") or "llmctl-research").strip()
+                subtitle = str(body.get("subtitle") or "").strip()
+                if not md.strip():
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Empty markdown"})
+                    return
+                self._send_report_download(md, title=title, subtitle=subtitle, fmt=fmt)
+                return
+
+            if path == "/api/chat":
+                self._handle_chat_stream(body)
+                return
+
+            if path == "/api/research/plan":
+                self._handle_research_plan(body)
+                return
+
+            if path == "/api/research/start":
+                self._handle_research_start(body)
+                return
+
+            if path == "/api/schedules":
+                self._handle_schedule_create(body)
+                return
+
+            m_stog = re.match(r"^/api/schedules/(\d+)/toggle$", path)
+            if m_stog:
+                updated = toggle_scheduled_task(
+                    state.config, int(m_stog.group(1)), bool(body.get("enabled", True))
+                )
+                if updated is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Task not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"task": updated.to_dict()})
+                return
+
+            m_srun = re.match(r"^/api/schedules/(\d+)/run$", path)
+            if m_srun:
+                try:
+                    run_res = execute_scheduled_task(state.config, int(m_srun.group(1)))
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"run": run_res.to_dict()})
+                return
+
+            if path == "/api/mcps":
+                self._handle_mcp_save(body)
+                return
+
+            m_mtest = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)/test$", path)
+            if m_mtest:
+                try:
+                    srv_res = test_and_discover_mcp(state.config, m_mtest.group(1))
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"server": srv_res.to_public_dict()})
+                return
+
+            m_mtog = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)/toggle$", path)
+            if m_mtog:
+                srv_t = toggle_mcp_server(
+                    state.config, m_mtog.group(1), bool(body.get("enabled", True))
+                )
+                if srv_t is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "MCP server not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"server": srv_t.to_public_dict()})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def _send_report_download(
+            self,
+            markdown_text: str,
+            *,
+            title: str,
+            subtitle: str,
+            fmt: str,
+        ) -> None:
+            if fmt == "docx":
+                payload = build_docx_bytes(markdown_text, title=title, subtitle=subtitle)
+                fname = _safe_download_filename(title, "docx")
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    payload,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+                )
+                return
+            payload = (markdown_text.rstrip() + "\n").encode("utf-8")
+            fname = _safe_download_filename(title, "md")
+            self._send_bytes(
+                HTTPStatus.OK,
+                payload,
+                "text/markdown; charset=utf-8",
+                extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            )
+
+        def _handle_chat_stream(self, body: dict[str, Any]) -> None:
+            model = str(body.get("model") or state.default_model).strip()
+            raw_messages = body.get("messages")
+            att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
+            if not model or not isinstance(raw_messages, list) or not raw_messages:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model or messages"})
+                return
+
+            messages: list[dict[str, Any]] = [
+                {"role": str(m.get("role") or "user"), "content": m.get("content", "")}
+                for m in raw_messages
+                if isinstance(m, dict)
+            ]
+            attachments = state.get_attachments(att_ids)
+            if attachments and messages and messages[-1]["role"] == "user":
+                last_text = str(messages[-1].get("content") or "")
+                text_parts = [last_text] if last_text.strip() else []
+                img_urls: list[str] = []
+                for att in attachments:
+                    if att.kind == "image" and att.data_url:
+                        img_urls.append(att.data_url)
+                    elif att.text:
+                        text_parts.append(f"[{att.name}]\n```\n{att.text[:16_000]}\n```")
+                combined = "\n\n".join(text_parts)
+                if img_urls:
+                    parts: list[dict[str, Any]] = [
+                        {
+                            "type": "text",
+                            "text": combined or tr("Analiza esta imagen.", "Analyze this image."),
+                        }
+                    ]
+                    parts.extend({"type": "image_url", "image_url": {"url": u}} for u in img_urls)
+                    messages[-1]["content"] = parts
+                else:
+                    messages[-1]["content"] = combined
+
+            self._send_sse_headers()
+            use_mcps = bool(body.get("use_mcps", True))
+            mcp_servers = load_mcp_servers(state.config) if use_mcps else []
+            mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(mcp_servers)
+
+            try:
+                if mcp_tools:
+                    for _ in range(4):
+                        probe = request_json(
+                            state.config.chat_completions_url,
+                            method="POST",
+                            payload={
+                                "model": model,
+                                "messages": messages,
+                                "tools": mcp_tools,
+                                "tool_choice": "auto",
+                                "stream": False,
+                            },
+                            token=state.config.api_key,
+                            timeout=300.0,
+                        )
+                        choices = probe.get("choices") if isinstance(probe, dict) else None
+                        msg_obj = (
+                            choices[0].get("message", {})
+                            if isinstance(choices, list) and choices
+                            else {}
+                        )
+                        tcalls = msg_obj.get("tool_calls") or []
+                        if not isinstance(tcalls, list) or not tcalls:
+                            r_txt = str(msg_obj.get("reasoning_content") or "")
+                            c_txt = str(msg_obj.get("content") or "")
+                            if r_txt and not self._write_sse("thinking", {"text": r_txt}):
+                                return
+                            if c_txt and not self._write_sse("token", {"text": c_txt}):
+                                return
+                            self._write_sse("done", {"ok": True})
+                            return
+
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": str(msg_obj.get("content") or ""),
+                                "tool_calls": tcalls,
+                            }
+                        )
+                        for idx_tc, tc in enumerate(tcalls):
+                            if not isinstance(tc, dict):
+                                continue
+                            tc_id = str(tc.get("id") or f"mcp_{idx_tc}")
+                            fn = tc.get("function") or {}
+                            fn_name = str(fn.get("name") or "")
+                            raw_args = fn.get("arguments")
+                            try:
+                                parsed_args = (
+                                    json.loads(raw_args)
+                                    if isinstance(raw_args, str)
+                                    else (raw_args if isinstance(raw_args, dict) else {})
+                                )
+                            except json.JSONDecodeError:
+                                parsed_args = {}
+                            target = mcp_dispatch.get(fn_name)
+                            if target is None:
+                                tool_out = json.dumps({"error": f"Unknown MCP tool: {fn_name}"})
+                            else:
+                                srv_obj, real_name = target
+                                self._write_sse(
+                                    "tool",
+                                    {
+                                        "server": srv_obj.name,
+                                        "tool": real_name,
+                                        "status": "running",
+                                    },
+                                )
+                                try:
+                                    tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
+                                except McpError as mexc:
+                                    tool_out = json.dumps({"error": str(mexc)})
+                                self._write_sse(
+                                    "tool",
+                                    {
+                                        "server": srv_obj.name,
+                                        "tool": real_name,
+                                        "status": "done",
+                                        "preview": tool_out[:160],
+                                    },
+                                )
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tc_id,
+                                    "name": fn_name,
+                                    "content": tool_out[:10_000],
+                                }
+                            )
+
+                for chunk in stream_sse_json(
+                    state.config.chat_completions_url,
+                    payload={"model": model, "messages": messages, "stream": True},
+                    token=state.config.api_key,
+                    timeout=300.0,
+                ):
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta")
+                    if not isinstance(delta, dict):
+                        continue
+                    r_tok = delta.get("reasoning_content")
+                    if (
+                        isinstance(r_tok, str)
+                        and r_tok
+                        and not self._write_sse("thinking", {"text": r_tok})
+                    ):
+                        return
+                    c_tok = delta.get("content")
+                    if (
+                        isinstance(c_tok, str)
+                        and c_tok
+                        and not self._write_sse("token", {"text": c_tok})
+                    ):
+                        return
+                self._write_sse("done", {"ok": True})
+            except HttpError as exc:
+                self._write_sse("error", {"message": str(exc)})
+
+        def _handle_schedule_create(self, body: dict[str, Any]) -> None:
+            preset = str(body.get("preset") or "daily").strip().lower()
+            time_hhmm = str(body.get("time") or "09:00").strip()
+            weekday = int(body.get("weekday", 1))
+            custom_cron = str(body.get("custom_cron") or "").strip()
+            try:
+                expr, label = build_schedule_expr(
+                    preset,
+                    time_hhmm=time_hhmm,
+                    weekday=weekday,
+                    custom_cron=custom_cron,
+                )
+                task = create_scheduled_task(
+                    state.config,
+                    title=str(body.get("title") or ""),
+                    prompt=str(body.get("prompt") or ""),
+                    schedule_expr=expr,
+                    schedule_label=label,
+                    mode=str(body.get("mode") or "chat"),
+                    model=str(body.get("model") or state.default_model),
+                    rigor_level=parse_rigor_level(body.get("rigor_level"), default=3),
+                    depth=str(body.get("depth") or "quick"),
+                )
+            except (ValueError, TypeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.CREATED, {"task": task.to_dict()})
+
+        def _handle_mcp_save(self, body: dict[str, Any]) -> None:
+            raw_args = body.get("args")
+            if isinstance(raw_args, str):
+                try:
+                    parsed_args = shlex.split(raw_args)
+                except ValueError:
+                    parsed_args = raw_args.split()
+            elif isinstance(raw_args, list):
+                parsed_args = [str(a) for a in raw_args]
+            else:
+                parsed_args = []
+
+            raw_env = body.get("env")
+            env_map = (
+                {str(k): str(v) for k, v in raw_env.items() if str(k).strip()}
+                if isinstance(raw_env, dict)
+                else {}
+            )
+            raw_hdrs = body.get("headers")
+            hdr_map = (
+                {str(k): str(v) for k, v in raw_hdrs.items() if str(k).strip()}
+                if isinstance(raw_hdrs, dict)
+                else {}
+            )
+            srv = McpServerConfig.from_dict(
+                {
+                    "id": body.get("id") or uuid.uuid4().hex[:10],
+                    "name": body.get("name") or "",
+                    "transport": body.get("transport") or "stdio",
+                    "command": body.get("command") or "",
+                    "args": parsed_args,
+                    "env": env_map,
+                    "url": body.get("url") or "",
+                    "headers": hdr_map,
+                    "enabled": bool(body.get("enabled", True)),
+                }
+            )
+            try:
+                saved = save_mcp_server(state.config, srv)
+                if body.get("auto_connect", True):
+                    saved = test_and_discover_mcp(state.config, saved.id)
+            except (ValueError, KeyError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.CREATED, {"server": saved.to_public_dict()})
+
+        def _handle_research_plan(self, body: dict[str, Any]) -> None:
+            model = str(body.get("model") or state.default_model).strip()
+            topic = str(body.get("topic") or "").strip()
+            depth = str(body.get("depth") or state.config.research_depth).strip().lower()
+            rigor = parse_rigor_level(body.get("rigor_level"), default=state.config.research_rigor)
+            local_only = bool(body.get("local_only", False))
+            att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
+
+            if not model:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
+                return
+            try:
+                ensure_deep_research_eligible(
+                    model, state.config, ignore_capabilities=False, check_hf=False
+                )
+            except CapabilityGateError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": "capability_gate",
+                        "message": str(exc),
+                        "capabilities": exc.capabilities.to_dict(),
+                        "eligible_models": exc.eligible_models,
+                    },
+                )
+                return
+
+            attachments = state.get_attachments(att_ids)
+            try:
+                plan, local_sources, warnings = generate_research_plan(
+                    model,
+                    topic,
+                    state.config,
+                    attachments=attachments,
+                    depth=depth,
+                    rigor_level=rigor,
+                    local_only=local_only,
+                )
+            except (ValueError, HttpError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            plan_id = state.store_plan(plan, local_sources, attachments)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "plan_id": plan_id,
+                    "plan": plan.to_dict(),
+                    "local_sources": [s.to_dict() for s in local_sources],
+                    "warnings": warnings,
+                },
+            )
+
+        def _handle_research_start(self, body: dict[str, Any]) -> None:
+            model = str(body.get("model") or state.default_model).strip()
+            plan_id = str(body.get("plan_id") or "").strip()
+            plan_raw = body.get("plan")
+            depth = str(body.get("depth") or state.config.research_depth).strip().lower()
+            rigor = parse_rigor_level(body.get("rigor_level"), default=state.config.research_rigor)
+            provider_name = (
+                str(body.get("provider") or state.config.search_provider).strip().lower()
+            )
+            local_only = bool(body.get("local_only", False))
+            att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
+
+            if not model:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
+                return
+            try:
+                ensure_deep_research_eligible(
+                    model, state.config, ignore_capabilities=False, check_hf=False
+                )
+            except CapabilityGateError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "error": "capability_gate",
+                        "message": str(exc),
+                        "capabilities": exc.capabilities.to_dict(),
+                        "eligible_models": exc.eligible_models,
+                    },
+                )
+                return
+
+            stored = state.get_plan(plan_id) if plan_id else None
+            if isinstance(plan_raw, dict):
+                approved_plan = ResearchPlan.from_dict(plan_raw)
+            elif stored is not None:
+                approved_plan = stored[0]
+            else:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing research plan"})
+                return
+
+            prepared_local = stored[1] if stored is not None else None
+            attachments = stored[2] if stored is not None else state.get_attachments(att_ids)
+            job = state.create_job()
+
+            def _worker() -> None:
+                try:
+                    report = run_deep_research(
+                        model,
+                        approved_plan.topic,
+                        state.config,
+                        attachments=attachments,
+                        approved_plan=approved_plan,
+                        prepared_local_sources=prepared_local,
+                        depth=depth,
+                        rigor_level=rigor,
+                        provider_name=provider_name,
+                        local_only=local_only,
+                        ignore_capabilities=False,
+                        check_hf=False,
+                        stream=True,
+                        on_event=lambda ev: job.push("progress", ev.to_dict()),
+                        on_token=lambda tok: job.push("token", {"text": tok}),
+                        on_thinking=lambda th: job.push("thinking", {"text": th}),
+                    )
+                    job.report = report
+                    job.push("done", report.to_dict())
+                except Exception as exc:
+                    job.error = str(exc)
+                    job.push("error", {"message": str(exc)})
+                finally:
+                    job.finish()
+
+            threading.Thread(target=_worker, daemon=True).start()
+            self._send_json(HTTPStatus.ACCEPTED, {"job_id": job.job_id})
+
+    return LlmctlWebHandler
+
+
+def create_web_server(
+    config: AppConfig,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    default_model: str = "",
+    upstream_url: str = "",
+    proxy_enabled: bool = True,
+) -> ThreadingHTTPServer:
+    """Create a configured ThreadingHTTPServer without starting its forever loop."""
+    state = WebUIState(
+        config,
+        default_model=default_model,
+        upstream_url=upstream_url,
+        proxy_enabled=proxy_enabled,
+    )
+    return ThreadingHTTPServer((host, port), _make_handler(state))
+
+
+def _override_host_port_argv(argv: list[str], host: str, port: int) -> list[str]:
+    """Return *argv* with `--host` and `--port` replaced (or appended) for proxy upstream."""
+    out: list[str] = []
+    i = 0
+    seen_host = False
+    seen_port = False
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--host" and i + 1 < len(argv):
+            out.extend(["--host", host])
+            seen_host = True
+            i += 2
+            continue
+        if tok.startswith("--host="):
+            out.extend(["--host", host])
+            seen_host = True
+            i += 1
+            continue
+        if tok == "--port" and i + 1 < len(argv):
+            out.extend(["--port", str(port)])
+            seen_port = True
+            i += 2
+            continue
+        if tok.startswith("--port="):
+            out.extend(["--port", str(port)])
+            seen_port = True
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    if not seen_host:
+        out.extend(["--host", host])
+    if not seen_port:
+        out.extend(["--port", str(port)])
+    return out
+
+
+def _read_systemd_exec_start(unit_path: Path) -> list[str] | None:
+    if not unit_path.is_file():
+        return None
+    try:
+        content = unit_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("ExecStart="):
+            raw_cmd = stripped[len("ExecStart=") :].strip().replace("%%", "%")
+            if not raw_cmd:
+                return None
+            try:
+                parts = shlex.split(raw_cmd)
+            except ValueError:
+                return None
+            if parts and Path(parts[0]).is_file():
+                return parts
+    return None
+
+
+def resolve_managed_server_argv(
+    config: AppConfig,
+    upstream_host: str,
+    upstream_port: int,
+    *,
+    systemd_unit_path: Path | None = None,
+) -> list[str]:
+    """Build argv for managed upstream llama-server, reusing systemd ExecStart when available."""
+    if sys.platform != "win32":
+        unit = (
+            systemd_unit_path if systemd_unit_path is not None else SystemdBackend(config).unit_path
+        )
+        unit_argv = _read_systemd_exec_start(unit)
+        if unit_argv:
+            return _override_host_port_argv(unit_argv, upstream_host, upstream_port)
+
+    upstream_cfg = replace(
+        config,
+        host=upstream_host,
+        port=upstream_port,
+        api_root=f"http://{upstream_host}:{upstream_port}",
+    )
+    return build_server_argv(upstream_cfg)
+
+
+def _spawn_managed_llama_server(
+    config: AppConfig,
+    upstream_host: str,
+    upstream_port: int,
+    console: Console,
+) -> subprocess.Popen[bytes]:
+    ensure_ini(config.models_ini)
+    argv = resolve_managed_server_argv(config, upstream_host, upstream_port)
+    log_path = config.log_dir / "llama-server-proxy.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    console.info(
+        tr(
+            "Iniciando llama-server interno en http://{host}:{port}...",
+            "Starting managed llama-server on http://{host}:{port}...",
+            host=upstream_host,
+            port=upstream_port,
+        )
+    )
+    with log_path.open("wb") as log_fh:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+        )
+
+    health_url = f"http://{upstream_host}:{upstream_port}/health"
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            tail_txt = ""
+            with contextlib.suppress(OSError):
+                lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                tail_txt = "\n".join(lines[-12:]).strip()
+            cmd_str = " ".join(shlex.quote(p) for p in argv)
+            detail = f"\nComando: {cmd_str}"
+            if tail_txt:
+                detail += f"\n--- Salida de llama-server ({log_path}) ---\n{tail_txt}"
+            raise RuntimeError(
+                tr(
+                    "llama-server terminó inesperadamente (código {code}).{detail}",
+                    "llama-server exited unexpectedly (code {code}).{detail}",
+                    code=proc.returncode,
+                    detail=detail,
+                )
+            )
+        ok, _ = check_json_endpoint(health_url, token=config.api_key, timeout=1.0)
+        if ok:
+            break
+        time.sleep(0.35)
+    return proc
+
+
+def run_web_server(
+    config: AppConfig,
+    console: Console,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    default_model: str = "",
+    upstream_url: str = "",
+    proxy_mode: bool = False,
+    start_server: bool = False,
+    open_browser: bool = True,
+) -> int:
+    """Start the local Web UI + transparent llama-server reverse proxy (`llmctl web`)."""
+    if host.strip().lower() not in LOOPBACK_HOSTS:
+        console.warn(
+            tr(
+                "AVISO: llmctl web está escuchando fuera de localhost ({host}). "
+                "Asegúrate de estar en una red privada segura.",
+                "WARNING: llmctl web is binding outside localhost ({host}). "
+                "Make sure you are on a trusted private network.",
+                host=host,
+            )
+        )
+
+    resolved_upstream = (
+        normalize_api_root(upstream_url) if upstream_url.strip() else config.api_root
+    )
+    managed_proc: subprocess.Popen[bytes] | None = None
+
+    if start_server:
+        if _same_listen_endpoint(host, port, resolved_upstream):
+            up_port = port + 1 if port < 65535 else 8081
+            resolved_upstream = f"http://127.0.0.1:{up_port}"
+        parsed_up = urllib.parse.urlparse(resolved_upstream)
+        up_host = parsed_up.hostname or "127.0.0.1"
+        up_port = parsed_up.port or 8081
+        try:
+            managed_proc = _spawn_managed_llama_server(config, up_host, up_port, console)
+        except (FileNotFoundError, RuntimeError, OSError) as exc:
+            console.error(str(exc))
+            return 1
+    elif _same_listen_endpoint(host, port, resolved_upstream):
+        alt_port = port + 1 if port < 65535 else 8081
+        console.error(
+            tr(
+                "Conflicto de puerto: `llmctl web` y el upstream `llama-server` apuntan ambos a "
+                "{host}:{port}.\n"
+                "  Opción 1 (1 comando): `llmctl web --proxy --start-server` "
+                "(levanta llama-server en :{alt} y la Web UI + proxy en :{port}).\n"
+                "  Opción 2 (servicio existente): mueve llama-server al puerto {alt} en "
+                "config.toml y ejecuta `llmctl web --port {port} "
+                "--upstream http://127.0.0.1:{alt}`.",
+                "Port conflict: both `llmctl web` and upstream `llama-server` target "
+                "{host}:{port}.\n"
+                "  Option 1 (1 command): `llmctl web --proxy --start-server` "
+                "(starts llama-server on :{alt} and Web UI + proxy on :{port}).\n"
+                "  Option 2 (existing service): move llama-server to port {alt} in config.toml "
+                "and run `llmctl web --port {port} --upstream http://127.0.0.1:{alt}`.",
+                host=host,
+                port=port,
+                alt=alt_port,
+            )
+        )
+        return 1
+
+    try:
+        server = create_web_server(
+            config,
+            host=host,
+            port=port,
+            default_model=default_model,
+            upstream_url=resolved_upstream,
+            proxy_enabled=True,
+        )
+    except OSError as exc:
+        if managed_proc is not None:
+            managed_proc.terminate()
+        console.error(
+            tr(
+                "No se pudo iniciar el servidor web en {host}:{port}: {err}",
+                "Could not bind web server on {host}:{port}: {err}",
+                host=host,
+                port=port,
+                err=exc,
+            )
+        )
+        return 1
+
+    actual_port = server.server_address[1]
+    url = f"http://{host}:{actual_port}"
+    title = (
+        tr("llmctl Web UI + Proxy transparente", "llmctl Web UI + Transparent Proxy")
+        if proxy_mode or actual_port == 8080
+        else tr("llmctl Web UI", "llmctl Web UI")
+    )
+    console.header(title)
+    console.ok(tr("Servidor activo en {url}", "Server listening on {url}", url=url))
+    console.info(
+        tr(
+            "Proxy API (/v1/*, /models, /slots, /health) -> {up}",
+            "API proxy (/v1/*, /models, /slots, /health) -> {up}",
+            up=resolved_upstream,
+        )
+    )
+    console.info(tr("Pulsa Ctrl+C para detener.", "Press Ctrl+C to stop."))
+
+    if open_browser and host.strip().lower() in {"127.0.0.1", "localhost"}:
+        with contextlib.suppress(Exception):
+            webbrowser.open(url)
+
+    prev_sigterm = None
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        with contextlib.suppress(ValueError, OSError):
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    scheduler_daemon = TaskSchedulerDaemon(
+        replace(config, api_root=resolved_upstream)
+        if resolved_upstream != config.api_root
+        else config
+    )
+    scheduler_daemon.start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.line("")
+    finally:
+        scheduler_daemon.stop()
+        if prev_sigterm is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGTERM, prev_sigterm)
+        server.server_close()
+        if managed_proc is not None:
+            with contextlib.suppress(OSError):
+                managed_proc.terminate()
+                managed_proc.wait(timeout=5.0)
+    return 0
