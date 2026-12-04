@@ -80,5 +80,5 @@ install -m 0644 llmctl.fish %{buildroot}%{_datadir}/fish/vendor_completions.d/ll
 %{_datadir}/fish/vendor_completions.d/llmctl.fish
 
 %changelog
-* Fri Dec 04 2026 Ana Alonso <ana@example.com> - @VERSION@-1
+* Fri Dec 04 2026 Ana Alonso <98254574+Ana-Alonso@users.noreply.github.com> - @VERSION@-1
 - Cross-platform pure-Python package rewrite (zero runtime dependencies)

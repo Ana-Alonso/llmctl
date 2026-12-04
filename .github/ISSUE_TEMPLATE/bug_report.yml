@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in llmctl
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting a bug! Please fill out the details below so we can reproduce it quickly.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact `llmctl` commands and flags used.
+      placeholder: |
+        1. Run `llmctl ...`
+        2. Observe error
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - WSL / Container
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: llmctl & Python version
+      placeholder: "e.g. llmctl 0.6.0, Python 3.12.4"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `llmctl doctor --json` (optional)
+      description: Remove any private hostnames or tokens before pasting.
+      render: json

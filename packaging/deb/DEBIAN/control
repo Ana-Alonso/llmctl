@@ -4,7 +4,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.11)
-Maintainer: Ana Alonso <ana@example.com>
+Maintainer: Ana Alonso <98254574+Ana-Alonso@users.noreply.github.com>
 Description: Cross-platform CLI for llama-server router presets, GGUF models, and skills
  Manage llama.cpp models.ini presets, Hugging Face GGUF models, hardware probes,
  centralized skills, and local/remote llama-server instances.

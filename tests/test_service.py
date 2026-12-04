@@ -134,7 +134,7 @@ def test_remote_backend_and_api_unload(
             {"data": [{"id": "qwen-coder", "status": {"value": "loaded"}}]},
         ),
     )
-    unloaded_calls: list[dict[str, object]] = []
+    unloaded_calls: list[dict[str, object] | None] = []
     monkeypatch.setattr(
         svc_base,
         "request_json",

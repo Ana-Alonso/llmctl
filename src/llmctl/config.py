@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sys
@@ -382,11 +383,20 @@ active = ""
 """
 
 
+def _restrict_file_permissions(path: Path) -> None:
+    """Apply owner-only (0600) permissions on POSIX since config.toml may hold API keys."""
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
 def write_default_config(path: Path, *, overwrite: bool = False) -> Path:
     """Create a starter config.toml if it does not already exist."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if overwrite or not path.exists():
         path.write_text(DEFAULT_CONFIG_TEMPLATE, encoding="utf-8")
+        _restrict_file_permissions(path)
     return path
 
 
@@ -430,6 +440,7 @@ def _save_toml_file(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".toml.tmp")
     tmp_path.write_text(_dump_toml(data), encoding="utf-8")
+    _restrict_file_permissions(tmp_path)
     os.replace(tmp_path, path)
 
 

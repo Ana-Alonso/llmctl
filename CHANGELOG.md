@@ -1,6 +1,19 @@
 # Changelog
 
-Todos los cambios relevantes de `llmctl` se documentan en este archivo.
+All notable changes to `llmctl` are documented in this file.
+
+## [0.6.0] - 2026-12-04
+
+### Added
+- **`llmctl init`**: guided first-run onboarding wizard that detects hardware, initializes `config.toml` and `models.ini`, optionally installs `llama-server`, imports Ollama models or adds a first Hugging Face preset, and prints shell completion hints.
+- **Interactive terminal UX engine (`ui.py`)**: arrow-key selector with live fuzzy filtering and pagination, animated progress spinner with elapsed timer, ANSI-aware adaptive tables, status badges, and automatic ASCII/non-TTY fallback.
+- **Grouped help & typo suggestions**: `llmctl` / `llmctl --help` / `llmctl help` render categorized command reference with examples; unknown subcommands or preset aliases suggest closest matches (*"Did you mean?"*).
+- **Optional alias pickers**: omitting `<alias>` in `pull`, `test`, `chat`, `rm`, or `set` opens an interactive preset selector.
+- **Live hotkeys in `llmctl top`**: interactive controls to refresh, unload models, restart the service, or quit directly from the live dashboard, plus color-coded usage bars.
+- **Global `-q/--quiet` and `-v/--verbose` flags**: script-friendly minimal output and stderr debug tracing.
+
+### Security
+- `config.toml` is now written with owner-only (`0600`) permissions on POSIX systems to protect stored API keys.
 
 ## [0.5.0] - 2026-12-04
 

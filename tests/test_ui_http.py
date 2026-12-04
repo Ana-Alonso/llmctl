@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -96,8 +97,8 @@ def test_http_client_validation_and_errors(monkeypatch: pytest.MonkeyPatch) -> N
 
     def raise_http(req: Any, timeout: Any = None) -> Any:
         raise urllib.error.HTTPError(
-            req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b"upstream err")
-        )  # type: ignore[arg-type]
+            req.full_url, 502, "Bad Gateway", Message(), io.BytesIO(b"upstream err")
+        )
 
     monkeypatch.setattr(http_client.urllib.request, "urlopen", raise_http)
     with pytest.raises(http_client.HttpError) as exc_info:
@@ -135,7 +136,9 @@ def test_http_download_progress_and_sse_error(monkeypatch: pytest.MonkeyPatch) -
     assert events == [(5, 10), (10, 10)]
 
     def raise_err(req: Any, timeout: Any = None) -> Any:
-        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"bad key"))  # type: ignore[arg-type]
+        raise urllib.error.HTTPError(
+            req.full_url, 401, "Unauthorized", Message(), io.BytesIO(b"bad key")
+        )
 
     monkeypatch.setattr(http_client.urllib.request, "urlopen", raise_err)
     with pytest.raises(http_client.HttpError) as exc_info:

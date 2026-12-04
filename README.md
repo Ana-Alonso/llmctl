@@ -9,116 +9,122 @@
 [![Zero Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-brightgreen.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-CLI multiplataforma (**Linux, macOS y Windows**) en Python puro (sin dependencias externas en runtime) para gestionar presets del router de `llama-server`, modelos GGUF de Hugging Face, Ollama o carpetas locales, hardware (NVIDIA, Apple Silicon/Metal, AMD, Vulkan/iGPU y CPU), panel `top` en vivo, chat/benchmarks en terminal, perfiles locales/remotos con API key, binarios oficiales de `llama.cpp` y skills centralizadas (`SKILL.md`).
+> [Leer en Español (README.es.md)](README.es.md)
 
-## Estado por plataforma y empaquetado (CI en vivo)
+Cross-platform (**Linux, macOS, and Windows**) pure-Python CLI with **zero runtime dependencies** to manage `llama-server` router presets (`models.ini`), Hugging Face / Ollama / local GGUF models, hardware probes (NVIDIA CUDA, Apple Silicon Metal, AMD ROCm, Vulkan/iGPU, and CPU), a live `top` monitor, terminal chat & benchmarks, local/remote profiles with Bearer API keys, official `llama.cpp` binary installation, and centralized agent skills (`SKILL.md`).
 
-| Objetivo | Estado en `main` | Backend / Artefacto |
+## Platform & Packaging Status (Live CI)
+
+| Target | `main` Status | Backend / Artifact |
 | :--- | :---: | :--- |
 | **Linux** (Ubuntu, Python 3.11–3.13 + lint + `ty`) | [![Linux](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-linux.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-linux.yml) | `systemd --user` / `process` |
 | **macOS** (Python 3.11–3.13) | [![macOS](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-macos.yml) | `launchd` + Apple Silicon Metal |
-| **Windows** (Python 3.11–3.13) | [![Windows](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml) | `process` + NVIDIA/Vulkan/CPU |
-| **Paquete `.deb`** (Debian / Ubuntu) | [![Package .deb](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-deb.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-deb.yml) | `llmctl_<ver>_all.deb` |
-| **Paquete `.rpm`** (Fedora / RHEL) | [![Package .rpm](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-rpm.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-rpm.yml) | `llmctl-<ver>-1.*.noarch.rpm` |
+| **Windows** (Python 3.11–3.13) | [![Windows](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml) | `process` + NVIDIA / Vulkan / CPU |
+| **Debian / Ubuntu `.deb`** | [![Package .deb](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-deb.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-deb.yml) | `llmctl_<ver>_all.deb` |
+| **Fedora / RHEL `.rpm`** | [![Package .rpm](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-rpm.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-rpm.yml) | `llmctl-<ver>-1.*.noarch.rpm` |
 
-## Instalación en 1 comando (sin descargar ni clonar el repo)
+## Installation
 
-### Universal desde PyPI (Linux, macOS y Windows)
+### Universal via PyPI (Linux, macOS, Windows)
 ```bash
 uv tool install llmctl-cli
-# o con pipx / pip:
+# or with pipx / pip:
 pipx install llmctl-cli
 pip install --user llmctl-cli
 ```
-*(El paquete en PyPI se llama `llmctl-cli`, pero el comando instalado en tu terminal sigue siendo **`llmctl`**).*
+*(The PyPI distribution is `llmctl-cli`; the installed CLI command is **`llmctl`**.)*
 
-### Script directo Linux y macOS
+### One-line Installer (Linux & macOS)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.sh | bash
 ```
 
-### Script directo Windows (PowerShell)
+### One-line Installer (Windows PowerShell)
 ```powershell
 irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
-### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.5.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.5.0_all.deb`
-- **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
-- **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
+### Native Packages (from [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.6.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.6.0_all.deb`
+- **macOS / Linux (Homebrew):** `llmctl.rb` formula attached to each release.
+- **Windows (Scoop):** `llmctl.json` manifest attached to each release.
 
-### Instalar `llama-server` oficial automáticamente (opcional)
-Si todavía no tienes `llama.cpp` instalado en tu equipo:
-```bash
-llmctl server install --dry-run   # previsualiza el binario oficial según tu SO/GPU
-llmctl server install             # descarga, extrae y guarda la ruta en config.toml
-llmctl server update              # actualiza si hay nueva release en ggml-org/llama.cpp
-```
+## Quick Start
 
-## Requisitos
-
-- **Python >= 3.11** (biblioteca estándar; cero dependencias externas en runtime)
-- **`llama-server`** (`llama.cpp`): instalable con `llmctl server install` o detectado en `PATH` (no requerido en modo remoto)
-- Opcional: `nvidia-smi` (NVIDIA), `rocm-smi`/`amd-smi` (AMD), `vulkaninfo` (iGPU/Vulkan) o Apple Silicon (`sysctl` integrado en macOS)
-
-## Verificación inicial
+Run the guided onboarding wizard to detect your GPU/CPU, initialize `config.toml` and `models.ini`, install `llama-server` if missing, and import existing Ollama models or add your first Hugging Face GGUF preset:
 
 ```bash
-llmctl --version
-llmctl doctor
-llmctl gpu
-llmctl status
+llmctl init
 ```
 
-## Backends de servicio multiplataforma
+Or step by step:
 
-`llmctl` selecciona automáticamente el backend adecuado (o puedes forzarlo con `--backend` / `LLMCTL_BACKEND` / `config.toml`):
+```bash
+llmctl server install             # optional: download the official llama.cpp binary for your OS/GPU
+llmctl doctor                     # verify environment, hardware, config, and service
+llmctl add -i                     # interactive arrow-key Hugging Face GGUF browser with auto-mmproj
+llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
+```
 
-| Plataforma / Entorno | Backend | Gestión |
+## Requirements
+
+- **Python >= 3.11** (standard library only; zero third-party runtime dependencies)
+- **`llama-server`** (`llama.cpp`): installable via `llmctl server install` or auto-detected on `PATH` (not needed in `remote` mode)
+- Optional hardware tools: `nvidia-smi` (NVIDIA), `rocm-smi`/`amd-smi` (AMD), `vulkaninfo` (iGPU/Vulkan), or Apple Silicon (`sysctl` built into macOS)
+
+## Cross-Platform Service Backends
+
+`llmctl` automatically picks the right service backend (or override with `--backend` / `LLMCTL_BACKEND` / `config.toml`):
+
+| Platform / Environment | Backend | Management |
 | :--- | :--- | :--- |
-| **Linux (host)** | `systemd` | `systemd --user` + `journalctl` (`llmctl service install` genera la unit con la ruta real de `llama-server`) |
-| **macOS** | `launchd` | `LaunchAgent` en `~/Library/LaunchAgents/` + logs en `~/Library/Logs/llmctl/` |
-| **Windows / Contenedores / WSL** | `process` | Proceso en segundo plano con PID file + logs con `tail -f` nativo en Python |
-| **Servidor remoto** | `remote` | Activado al usar `--backend remote`, un perfil remoto o `LLMCTL_API_URL` no-loopback |
+| **Linux (host)** | `systemd` | `systemd --user` + `journalctl` (`llmctl service install` writes the unit with the resolved `llama-server` path) |
+| **macOS** | `launchd` | `LaunchAgent` in `~/Library/LaunchAgents/` + logs in `~/Library/Logs/llmctl/` |
+| **Windows / Containers / WSL** | `process` | Background process with PID file + native Python `tail -f` logs |
+| **Remote server** | `remote` | Enabled via `--backend remote`, a remote profile, or a non-loopback `LLMCTL_API_URL` |
 
-## Comandos principales
+## Command Reference
 
-- **Modelos y presets:**
-  - `llmctl add [repo|archivo.gguf]` — Añade un modelo de Hugging Face o un `.gguf` local (`-i` búsqueda en vivo con auto-`mmproj` y optimización CPU-only, `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
-  - `llmctl import ollama` — Importa a `models.ini` los modelos GGUF (y proyectores de visión) ya descargados por **Ollama** sin duplicar espacio en disco (`--all`, `--dir`, `--cpu-optimize`)
-  - `llmctl scan <carpeta>` — Escanea recursivamente cualquier carpeta (LM Studio, Jan, descargas) en busca de `.gguf` y los registra con `--add`
-  - `llmctl set <alias> clave=valor [...] [--unset clave]` — Edita o elimina parámetros de un preset en `models.ini` de forma atómica (p. ej. `llmctl set qwen ctx-size=16384 threads=8`)
-  - `llmctl rm [alias]` — Elimina un preset (`-i` interactivo, `--purge` borra caché solo si ningún otro preset comparte el repo)
-  - `llmctl ls` — Lista presets (HF y locales) y tamaño de caché (`--json`, `--names-only`)
-  - `llmctl ps` — Lista modelos cargados y disponibles en el router (`--json`)
-  - `llmctl pull <alias>` — Pre-descarga y carga un modelo vía `llama-server` con indicador de progreso en vivo
-  - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
-- **Monitor, chat, benchmark y diagnóstico:**
-  - `llmctl top` — Panel en vivo de VRAM/Metal/Vulkan, RAM, CPU, estado del servicio y modelos cargados (`-n 1.5`, `--once`, `--json`)
-  - `llmctl chat <alias> [prompt...]` — Chat interactivo o *one-shot* con streaming SSE y soporte de pipes (`git diff | llmctl chat qwen "revisa este diff"`)
-  - `llmctl bench <alias1> [alias2 ...]` — Compara TTFT, `prompt tok/s`, `gen tok/s` y VRAM entre modelos (`--runs N`, `--max-tokens N`, `--json`)
-  - `llmctl test <alias>` — Suite auto-detectada (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)
-  - `llmctl gpu` — Muestra VRAM/Metal/Vulkan, CPU (núcleos físicos/lógicos) y RAM (`--json`)
-  - `llmctl doctor` — Comprueba entorno, binario, perfil, `models.ini`, hardware y servicio (`--json`)
-  - `llmctl free` — Libera VRAM vía API router (`/models/unload`) o reiniciando el router
-- **Perfiles, servidor remoto y API key:**
-  - `llmctl profile set homelab --url http://192.168.1.50:8080 --key mi-token --prof-backend remote --use`
-  - `llmctl profile list | use <nombre|default> | rm <nombre>`
-  - Flags globales: `--profile <nombre>`, `--api-url <url>`, `--api-key <token>` (o `LLMCTL_PROFILE`, `LLMCTL_API_URL`, `LLMCTL_API_KEY`)
-- **Servicio y binarios:**
+> Tip: Omitting `<alias>` on `pull`, `test`, `chat`, `rm`, or `set` opens an interactive arrow-key selector with live fuzzy filtering. Global flags include `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url`, and `--api-key`.
+
+- **Onboarding & Setup:**
+  - `llmctl init` — Guided first-run setup (hardware probe, config/presets init, optional `llama-server` install, Ollama import or HF preset, shell completion hint)
+  - `llmctl doctor` — Check environment, binary, active profile, `models.ini`, hardware, and service (`--json`)
+  - `llmctl config` — Open `models.ini` (`--app` opens `config.toml`, `--init` creates starter config, `--show` prints effective config)
+- **Models & Presets:**
+  - `llmctl add [repo|file.gguf]` — Add a Hugging Face repo or local `.gguf` (`-i` live search with arrow selector, auto-`mmproj`, and CPU-only tuning; `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
+  - `llmctl import ollama` — Zero-copy import of Ollama GGUF models (and vision `mmproj` projectors) into `models.ini` (`--all`, `--dir`, `--cpu-optimize`)
+  - `llmctl scan <folder>` — Recursively scan any folder (LM Studio, Jan, downloads) for `.gguf` files with automatic `mmproj` pairing (`--add`)
+  - `llmctl set [alias] key=value [...] [--unset key]` — Atomically edit or remove preset keys in `models.ini` (e.g. `llmctl set qwen ctx-size=16384 threads=8`)
+  - `llmctl rm [alias]` — Remove a preset (`-i` interactive, `--purge` deletes HF cache only if no other preset shares the repo)
+  - `llmctl ls` — List presets (HF & local) and cache footprint (`--json`, `--names-only`)
+  - `llmctl ps` — List loaded and available models in the router (`--json`)
+  - `llmctl pull [alias]` — Pre-download and load a model through `llama-server` with a live spinner
+  - `llmctl clean` — Detect and remove orphaned HF cache directories (`--dry-run`, `--yes`)
+- **Monitor, Chat, Benchmark & Diagnostics:**
+  - `llmctl top` — Live dashboard for VRAM/Metal/Vulkan, RAM, CPU, service status, and loaded models with color-coded bars and live hotkeys (`-n 1.5`, `--once`, `--json`)
+  - `llmctl chat [alias] [prompt...]` — Interactive REPL or one-shot SSE streaming chat with pipe support (`git diff | llmctl chat qwen "review this diff"`)
+  - `llmctl bench <alias1> [alias2 ...]` — Compare TTFT, `prompt tok/s`, `gen tok/s`, and VRAM across models (`--runs N`, `--max-tokens N`, `--json`)
+  - `llmctl test [alias]` — Auto-detected capability test suite (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)
+  - `llmctl gpu` — Inspect VRAM/Metal/Vulkan, physical/logical CPU cores, and RAM (`--json`)
+  - `llmctl free` — Unload models via `/models/unload` or restart the router to reclaim VRAM
+- **Profiles, Remote Servers & API Keys:**
+  - `llmctl profile set homelab --url http://192.168.1.50:8080 --key my-token --prof-backend remote --use`
+  - `llmctl profile list | use <name|default> | rm <name>`
+  - Env vars: `LLMCTL_PROFILE`, `LLMCTL_API_URL`, `LLMCTL_API_KEY` (`config.toml` is stored with `0600` permissions on POSIX)
+- **Service & Binaries:**
   - `llmctl on | off | restart | status | logs [-n N] [--no-follow]`
   - `llmctl service install | uninstall | info`
   - `llmctl server install | update | info`
-  - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva)
-- **Skills centralizadas (sin requerir `npx`):**
-  - `llmctl skill add <owner/repo|url|ruta>` (`--skill <nombre>`, `--all`, opcional `--via-npx`)
-  - `llmctl skill import | list | rm <nombre> | run <skill> <alias> [-p "prompt"] [-f archivo]`
-- **Autocompletado e interactivo:**
+- **Centralized Skills (no `npx` required):**
+  - `llmctl skill add <owner/repo|url|path>` (`--skill <name>`, `--all`, optional `--via-npx`)
+  - `llmctl skill import | list | rm <name> | run <skill> <alias> [-p "prompt"] [-f file]`
+- **Shell Completions & Interactive Menu:**
   - `llmctl completion bash | zsh | fish | powershell`
   - `llmctl -i` / `--interactive`
 
-### Activar autocompletado
+### Enable Shell Completions
 
 ```bash
 # Bash
@@ -132,20 +138,20 @@ llmctl completion fish > ~/.config/fish/completions/llmctl.fish
 ```
 
 ```powershell
-# PowerShell (añadir a $PROFILE)
+# PowerShell (add to $PROFILE)
 llmctl completion powershell | Out-String | Invoke-Expression
 ```
 
-## Desarrollo y empaquetado local
+## Development & Local Packaging
 
 ```bash
 git clone https://github.com/Ana-Alonso/llmctl.git
 cd llmctl
 uv sync --all-groups
 make lint                  # ruff format --check, ruff check, ty check
-make test-cov              # pytest con cobertura >= 80%
-uv build                   # sdist + wheel en dist/
-./packaging/build.sh rpm   # o deb / all
+make test-cov              # pytest with >= 80% coverage gate
+uv build                   # sdist + wheel into dist/
+./packaging/build.sh rpm   # or deb / all
 ```
 
-Ver historial de cambios en [CHANGELOG.md](CHANGELOG.md). Licencia [MIT](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines, [SECURITY.md](SECURITY.md) for security reporting, and [CHANGELOG.md](CHANGELOG.md) for release history. Licensed under the [MIT License](LICENSE).

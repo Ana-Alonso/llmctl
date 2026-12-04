@@ -115,8 +115,18 @@ models_ini = "~/custom/models.ini"
 
 
 def test_write_default_config(tmp_path: Path) -> None:
+    import os
+    import stat
+
+    from llmctl.config import save_profile
+
     path = write_default_config(tmp_path / "llmctl" / "config.toml")
     assert path.is_file()
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    save_profile(path, "remote", api_url="http://10.0.0.5:8080", api_key="secret-token")
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     cfg = load_config(config_path=path, env={}, home=tmp_path)
     assert cfg.host == "127.0.0.1"
     assert cfg.port == 8080
