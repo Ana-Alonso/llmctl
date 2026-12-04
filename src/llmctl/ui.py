@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from llmctl.i18n import tr
+
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -421,7 +423,12 @@ class Console:
             extra = f"  {opt.badge}" if opt.badge else ""
             desc = f" — {opt.description}" if opt.description else ""
             self.line(f"  [{idx:2d}] {opt.label}{extra}{desc}")
-        raw = self.prompt("\nElige una opción (número, vacío para cancelar)")
+        raw = self.prompt(
+            tr(
+                "\nElige una opción (número, vacío para cancelar)",
+                "\nChoose an option (number, blank to cancel)",
+            )
+        )
         if not raw:
             return None
         try:
@@ -463,15 +470,19 @@ class Console:
             cursor = max(0, min(cursor, len(items) - 1)) if items else 0
 
             lines: list[str] = [self.bold(self.cyan(title))]
-            hint_parts = ["↑/↓ mover", "Enter elegir", "Esc cancelar"]
+            hint_parts = [
+                tr("↑/↓ mover", "↑/↓ move"),
+                tr("Enter elegir", "Enter select"),
+                tr("Esc cancelar", "Esc cancel"),
+            ]
             if allow_filter:
-                hint_parts.insert(1, "escribe para filtrar")
+                hint_parts.insert(1, tr("escribe para filtrar", "type to filter"))
             lines.append(self.dim("  " + " · ".join(hint_parts)))
             if allow_filter and query:
-                lines.append(f"  {self.yellow('Filtro:')} {query}")
+                lines.append(f"  {self.yellow(tr('Filtro:', 'Filter:'))} {query}")
 
             if not items:
-                lines.append(self.dim("  (Sin coincidencias)"))
+                lines.append(self.dim(tr("  (Sin coincidencias)", "  (No matches)")))
             else:
                 start = max(0, cursor - page_size // 2)
                 end = min(len(items), start + page_size)

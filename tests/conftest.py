@@ -7,6 +7,14 @@ from pathlib import Path
 import pytest
 
 from llmctl.config import AppConfig
+from llmctl.i18n import set_lang
+
+
+@pytest.fixture(autouse=True)
+def _default_test_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep existing Spanish-asserting tests deterministic regardless of OS runner locale."""
+    monkeypatch.setenv("LLMCTL_LANG", "es")
+    set_lang("es")
 
 
 @pytest.fixture

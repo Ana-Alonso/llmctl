@@ -268,6 +268,62 @@ def set_preset_options(
     return updated_preset
 
 
+def clone_preset(
+    ini_path: Path,
+    source_alias: str,
+    target_alias: str,
+    *,
+    updates: dict[str, str | None] | None = None,
+) -> Preset:
+    """Duplicate *source_alias* under *target_alias* atomically, with optional key overrides."""
+    clean_target = target_alias.strip()
+    if not clean_target or clean_target == "*" or "[" in clean_target or "]" in clean_target:
+        raise ValueError(f"Alias destino inválido: {target_alias!r}")
+    if not ini_path.is_file():
+        raise FileNotFoundError(f"No existe {ini_path}")
+
+    text = ini_path.read_text(encoding="utf-8", errors="replace")
+    sections = parse_sections(text)
+
+    source_lines: list[str] | None = None
+    for name, lines in sections:
+        if name == clean_target:
+            raise ValueError(f"El alias [{clean_target}] ya existe en {ini_path}")
+        if name == source_alias and source_lines is None:
+            source_lines = list(lines)
+
+    if source_lines is None:
+        raise KeyError(f"No existe el alias [{source_alias}] en {ini_path}")
+
+    remaining = dict(updates) if updates else {}
+    cloned_lines: list[str] = [f"[{clean_target}]\n"]
+    body = source_lines[1:]
+    while body and not body[-1].strip():
+        body.pop()
+
+    for line in body:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+            cloned_lines.append(line)
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key in remaining:
+            new_val = remaining.pop(key)
+            if new_val is not None:
+                cloned_lines.append(f"{key} = {new_val}\n")
+        else:
+            cloned_lines.append(line)
+
+    for key, new_val in remaining.items():
+        if new_val is not None:
+            cloned_lines.append(f"{key} = {new_val}\n")
+
+    prefix = text.rstrip("\n")
+    new_text = f"{prefix}\n\n{''.join(cloned_lines)}" if prefix else "".join(cloned_lines)
+    atomic_write_text(ini_path, new_text)
+    return _section_to_preset(clean_target, cloned_lines)
+
+
 def repo_cache_dirname(hf_repo: str) -> str:
     """Convert an hf-repo spec (e.g. 'org/model:Q4_K_M') into its HF cache directory name."""
     repo_id = hf_repo.split(":", 1)[0].strip()

@@ -32,12 +32,26 @@ from llmctl.config import (
     write_default_config,
 )
 from llmctl.doctor import run_doctor
+from llmctl.gguf import (
+    GgufError,
+    estimate_vram_fit,
+    parse_gguf_header,
+    recommend_preset_updates,
+    resolve_preset_gguf,
+)
 from llmctl.hardware import detect_hardware
 from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
 from llmctl.http_client import HttpError, request_json
+from llmctl.i18n import resolve_lang, set_lang, tr
 from llmctl.importer import run_import_ollama, run_scan_directory
 from llmctl.init_wizard import run_init_wizard
-from llmctl.presets import ensure_ini, list_presets, remove_preset, set_preset_options
+from llmctl.presets import (
+    clone_preset,
+    ensure_ini,
+    list_presets,
+    remove_preset,
+    set_preset_options,
+)
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
 from llmctl.service.base import list_router_models
@@ -50,6 +64,10 @@ ALL_KNOWN_COMMANDS = [
     "add",
     "buscar",
     "set",
+    "show",
+    "clone",
+    "inspect",
+    "tune",
     "rm",
     "borrar",
     "ls",
@@ -85,58 +103,239 @@ ALL_KNOWN_COMMANDS = [
     "help",
 ]
 
-HELP_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
-    (
-        "Modelos y presets",
-        [
-            ("add [repo|gguf]", "Añadir modelo HF o .gguf local (-i búsqueda en vivo)"),
-            ("import ollama", "Importar modelos GGUF de Ollama sin duplicar espacio"),
-            ("scan <dir>", "Escanear carpeta local buscando .gguf (--add para registrar)"),
-            ("set <alias> k=v", "Editar o quitar (--unset) opciones de un preset"),
-            ("rm [alias]", "Eliminar un preset (-i selector, --purge caché)"),
-            ("ls", "Listar presets configurados y tamaño de caché"),
-            ("ps", "Ver modelos cargados y disponibles en el router"),
-            ("pull [alias]", "Pre-descargar y cargar un modelo vía llama-server"),
-            ("clean", "Detectar y limpiar modelos huérfanos en caché"),
-        ],
-    ),
-    (
-        "Interacción y pruebas",
-        [
-            ("chat [alias]", "Chat en terminal con streaming SSE, pipes y REPL"),
-            ("test [alias]", "Suite auto-detectada (texto, visión, tools, embed, FIM)"),
-            ("bench <aliases>", "Comparar TTFT, prompt tok/s, gen tok/s y VRAM"),
-        ],
-    ),
-    (
-        "Hardware y monitor",
-        [
-            ("top", "Monitor en vivo a pantalla completa (teclas q/r/f)"),
-            ("gpu", "Ver VRAM/Metal/Vulkan, núcleos CPU y RAM"),
-            ("free", "Liberar VRAM vía API router o reinicio"),
-            ("doctor", "Diagnosticar entorno, binario, hardware y servicio"),
-        ],
-    ),
-    (
-        "Servicio, perfiles y binarios",
-        [
-            ("on | off | restart", "Iniciar, detener o reiniciar llama-server"),
-            ("status | logs", "Ver estado del servicio y logs en tiempo real"),
-            ("config", "Editar models.ini (--app config.toml, --show ver todo)"),
-            ("profile", "Gestionar perfiles locales y remotos (con API key)"),
-            ("service", "Instalar/inspeccionar systemd, launchd o proceso"),
-            ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
-        ],
-    ),
-    (
-        "Skills y utilidades",
-        [
-            ("skill", "Instalar, importar, listar y ejecutar bundles SKILL.md"),
-            ("init", "Asistente guiado de configuración inicial"),
-            ("completion <sh>", "Generar autocompletado (bash, zsh, fish, powershell)"),
-        ],
-    ),
-]
+
+def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
+    return [
+        (
+            tr("Modelos y presets", "Models & presets"),
+            [
+                (
+                    "add [repo|gguf]",
+                    tr(
+                        "Añadir modelo HF o .gguf local (-i búsqueda en vivo)",
+                        "Add HF repo or local .gguf (-i live search)",
+                    ),
+                ),
+                (
+                    "import ollama",
+                    tr(
+                        "Importar modelos GGUF de Ollama sin duplicar espacio",
+                        "Zero-copy import of Ollama GGUF models",
+                    ),
+                ),
+                (
+                    "scan <dir>",
+                    tr(
+                        "Escanear carpeta local buscando .gguf (--add para registrar)",
+                        "Scan local folder for .gguf files (--add to register)",
+                    ),
+                ),
+                (
+                    "show [alias]",
+                    tr(
+                        "Ver todas las opciones y archivo GGUF de un preset",
+                        "Inspect all options and resolved GGUF for a preset",
+                    ),
+                ),
+                (
+                    "set <alias> k=v",
+                    tr(
+                        "Editar o quitar (--unset) opciones de un preset",
+                        "Edit or unset (--unset) preset options",
+                    ),
+                ),
+                (
+                    "clone <src> <dst>",
+                    tr(
+                        "Duplicar un preset con overrides opcionales (k=v)",
+                        "Duplicate a preset with optional key=value overrides",
+                    ),
+                ),
+                (
+                    "rm [alias]",
+                    tr(
+                        "Eliminar un preset (-i selector, --purge caché)",
+                        "Remove a preset (-i picker, --purge cache)",
+                    ),
+                ),
+                (
+                    "ls",
+                    tr(
+                        "Listar presets configurados y tamaño de caché",
+                        "List configured presets and cache footprint",
+                    ),
+                ),
+                (
+                    "ps",
+                    tr(
+                        "Ver modelos cargados y disponibles en el router",
+                        "Show loaded and available router models",
+                    ),
+                ),
+                (
+                    "pull [alias]",
+                    tr(
+                        "Pre-descargar y cargar un modelo vía llama-server",
+                        "Pre-download and load a model via llama-server",
+                    ),
+                ),
+                (
+                    "clean",
+                    tr(
+                        "Detectar y limpiar modelos huérfanos en caché",
+                        "Find and remove orphaned HF cache folders",
+                    ),
+                ),
+            ],
+        ),
+        (
+            tr("Interacción y pruebas", "Interaction & testing"),
+            [
+                (
+                    "chat [alias]",
+                    tr(
+                        "Chat en terminal (SSE, --image, -f archivo, --no-think, REPL)",
+                        "Terminal chat (SSE, --image, -f file, --no-think, REPL)",
+                    ),
+                ),
+                (
+                    "test [alias]",
+                    tr(
+                        "Suite auto-detectada (texto, visión, tools, embed, FIM)",
+                        "Auto-detected capability suite (text, vision, tools, embed, FIM)",
+                    ),
+                ),
+                (
+                    "bench <aliases>",
+                    tr(
+                        "Comparar TTFT, prompt tok/s, gen tok/s y VRAM",
+                        "Compare TTFT, prompt tok/s, gen tok/s, and VRAM",
+                    ),
+                ),
+            ],
+        ),
+        (
+            tr("Hardware, GGUF y monitor", "Hardware, GGUF & monitor"),
+            [
+                (
+                    "inspect [target]",
+                    tr(
+                        "Leer cabecera GGUF y calcular VRAM + KV cache real",
+                        "Parse GGUF metadata and compute exact VRAM + KV-cache fit",
+                    ),
+                ),
+                (
+                    "tune [alias]",
+                    tr(
+                        "Calcular y aplicar (--apply) ajustes óptimos a tu GPU/RAM",
+                        "Compute and apply (--apply) optimal GPU/KV settings",
+                    ),
+                ),
+                (
+                    "top",
+                    tr(
+                        "Monitor en vivo a pantalla completa (teclas q/r/f)",
+                        "Live fullscreen dashboard (hotkeys q/r/f)",
+                    ),
+                ),
+                (
+                    "gpu",
+                    tr(
+                        "Ver VRAM/Metal/Vulkan, núcleos CPU y RAM",
+                        "Show VRAM/Metal/Vulkan, CPU cores, and RAM",
+                    ),
+                ),
+                (
+                    "free",
+                    tr(
+                        "Liberar VRAM vía API router o reinicio",
+                        "Reclaim VRAM via router unload or restart",
+                    ),
+                ),
+                (
+                    "doctor",
+                    tr(
+                        "Diagnosticar entorno, binario, hardware y servicio",
+                        "Diagnose environment, binary, hardware, and service",
+                    ),
+                ),
+            ],
+        ),
+        (
+            tr("Servicio, perfiles y binarios", "Service, profiles & binaries"),
+            [
+                (
+                    "on | off | restart",
+                    tr(
+                        "Iniciar, detener o reiniciar llama-server",
+                        "Start, stop, or restart llama-server",
+                    ),
+                ),
+                (
+                    "status | logs",
+                    tr(
+                        "Ver estado del servicio y logs en tiempo real",
+                        "Inspect service status and follow logs",
+                    ),
+                ),
+                (
+                    "config",
+                    tr(
+                        "Editar models.ini (--app config.toml, --show ver todo)",
+                        "Edit models.ini (--app config.toml, --show effective)",
+                    ),
+                ),
+                (
+                    "profile",
+                    tr(
+                        "Gestionar perfiles locales y remotos (con API key)",
+                        "Manage local and remote profiles (with API key)",
+                    ),
+                ),
+                (
+                    "service",
+                    tr(
+                        "Instalar/inspeccionar systemd, launchd o proceso",
+                        "Install/inspect systemd, launchd, or process service",
+                    ),
+                ),
+                (
+                    "server",
+                    tr(
+                        "Instalar o actualizar binarios oficiales de llama.cpp",
+                        "Install or update official llama.cpp binaries",
+                    ),
+                ),
+            ],
+        ),
+        (
+            tr("Skills y utilidades", "Skills & utilities"),
+            [
+                (
+                    "skill",
+                    tr(
+                        "Instalar, importar, listar y ejecutar bundles SKILL.md",
+                        "Install, import, list, and run SKILL.md bundles",
+                    ),
+                ),
+                (
+                    "init",
+                    tr(
+                        "Asistente guiado de configuración inicial",
+                        "Guided first-run onboarding wizard",
+                    ),
+                ),
+                (
+                    "completion <sh>",
+                    tr(
+                        "Generar autocompletado (bash, zsh, fish, powershell)",
+                        "Generate shell completions (bash, zsh, fish, powershell)",
+                    ),
+                ),
+            ],
+        ),
+    ]
+
 
 INVALID_CHOICE_RE = re.compile(r"invalid choice:\s*'([^']+)'")
 
@@ -149,62 +348,130 @@ class FriendlyArgumentParser(argparse.ArgumentParser):
         match = INVALID_CHOICE_RE.search(message)
         if match and self.prog == "llmctl":
             bad = match.group(1)
-            console.error(f"Comando desconocido: '{bad}'")
+            console.error(tr("Comando desconocido: '{bad}'", "Unknown command: '{bad}'", bad=bad))
             close = suggest_closest(bad, ALL_KNOWN_COMMANDS)
             if close:
                 joined = ", ".join(f"'{c}'" for c in close)
-                console.hint(f"¿Quisiste decir {joined}?")
+                console.hint(
+                    tr("¿Quisiste decir {joined}?", "Did you mean {joined}?", joined=joined)
+                )
             console.hint(
-                "Usa 'llmctl --help' para ver los comandos o 'llmctl -i' para el menú interactivo."
+                tr(
+                    "Usa 'llmctl --help' para ver los comandos o 'llmctl -i' para el menú.",
+                    "Run 'llmctl --help' to list commands or 'llmctl -i' for the menu.",
+                )
             )
             raise SystemExit(2)
 
         console.error(message)
-        console.hint(f"Usa '{self.prog} --help' para ver las opciones disponibles.")
+        console.hint(
+            tr(
+                "Usa '{prog} --help' para ver las opciones disponibles.",
+                "Run '{prog} --help' to see available options.",
+                prog=self.prog,
+            )
+        )
         raise SystemExit(2)
 
 
 def render_grouped_help(console: Console) -> None:
     """Print clean categorized help with usage, global flags, and examples."""
-    console.line(
-        f"{console.bold(console.cyan(f'llmctl {__version__}'))} "
-        f"{console.dim('— Gestor CLI multiplataforma para llama-server y modelos GGUF')}"
+    subtitle = tr(
+        "— Gestor CLI multiplataforma para llama-server y modelos GGUF",
+        "— Cross-platform CLI for llama-server router presets & GGUF models",
     )
+    console.line(f"{console.bold(console.cyan(f'llmctl {__version__}'))} {console.dim(subtitle)}")
     console.line("")
-    console.line(f"{console.bold('Uso:')}")
-    console.line("  llmctl <comando> [argumentos] [opciones]")
+    console.line(f"{console.bold(tr('Uso:', 'Usage:'))}")
+    console.line(
+        tr(
+            "  llmctl <comando> [argumentos] [opciones]",
+            "  llmctl <command> [arguments] [options]",
+        )
+    )
     console.line("  llmctl -i | --interactive")
     console.line("")
 
-    for group_title, items in HELP_GROUPS:
+    for group_title, items in _help_groups():
         console.line(console.bold(console.cyan(group_title)))
         for cmd_col, desc in items:
             console.line(f"  {console.bold(f'{cmd_col:<20}')}  {desc}")
         console.line("")
 
-    console.line(console.bold(console.cyan("Opciones globales")))
+    console.line(console.bold(console.cyan(tr("Opciones globales", "Global options"))))
     global_opts = [
-        ("-i, --interactive", "Abrir menú interactivo con flechas"),
-        ("--json", "Salida estructurada en JSON"),
-        ("-y, --yes", "Confirmar automáticamente sin preguntar"),
-        ("-q, --quiet", "Reducir salida informativa (ideal para scripts)"),
-        ("-v, --verbose", "Mostrar trazas de depuración"),
-        ("--profile <nombre>", "Usar un perfil de config.toml"),
-        ("--api-url / --api-key", "Sobrescribir endpoint y Bearer token"),
-        ("--backend <modo>", "auto | systemd | launchd | process | remote"),
-        ("--no-color", "Desactivar colores ANSI"),
-        ("-V, --version", "Mostrar versión"),
+        (
+            "-i, --interactive",
+            tr("Abrir menú interactivo con flechas", "Open arrow-key interactive menu"),
+        ),
+        ("--lang <en|es>", tr("Idioma de la interfaz (auto|en|es)", "UI language (auto|en|es)")),
+        ("--json", tr("Salida estructurada en JSON", "Structured JSON output")),
+        (
+            "-y, --yes",
+            tr("Confirmar automáticamente sin preguntar", "Assume yes for confirmations"),
+        ),
+        (
+            "-q, --quiet",
+            tr("Reducir salida informativa (ideal para scripts)", "Minimal output for scripts"),
+        ),
+        ("-v, --verbose", tr("Mostrar trazas de depuración", "Enable debug tracing on stderr")),
+        (
+            "--profile <name>",
+            tr("Usar un perfil de config.toml", "Use a named profile from config.toml"),
+        ),
+        (
+            "--api-url / --api-key",
+            tr("Sobrescribir endpoint y Bearer token", "Override API URL and Bearer token"),
+        ),
+        ("--backend <mode>", "auto | systemd | launchd | process | remote"),
+        ("--no-color", tr("Desactivar colores ANSI", "Disable ANSI colors")),
+        ("-V, --version", tr("Mostrar versión", "Show version")),
     ]
     for opt_col, desc in global_opts:
         console.line(f"  {opt_col:<22}  {console.dim(desc)}")
 
     console.line("")
-    console.line(console.bold(console.cyan("Ejemplos")))
-    console.line(console.dim("  llmctl init                     # configuración guiada inicial"))
-    console.line(console.dim("  llmctl add -i                   # buscar y añadir GGUF de HF"))
-    console.line(console.dim('  llmctl chat qwen "explica este error"'))
-    console.line(console.dim("  llmctl top                      # monitor en vivo (q/r/f)"))
-    console.line(console.dim("  llmctl <comando> --help         # ayuda detallada por comando"))
+    console.line(console.bold(console.cyan(tr("Ejemplos", "Examples"))))
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl init                     # configuración guiada inicial",
+                "  llmctl init                     # guided first-run setup",
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl inspect qwen             # metadatos GGUF y VRAM/KV cache real",
+                "  llmctl inspect qwen             # GGUF metadata & real VRAM/KV fit",
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                '  llmctl chat qwen -f main.py "revisa este código"',
+                '  llmctl chat qwen -f main.py "review this code"',
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl top                      # monitor en vivo (q/r/f)",
+                "  llmctl top                      # live monitor (q/r/f)",
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl <comando> --help         # ayuda detallada por comando",
+                "  llmctl <command> --help         # detailed per-command help",
+            )
+        )
+    )
 
 
 def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: bool = False) -> None:
@@ -267,6 +534,12 @@ def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         choices=["auto", "systemd", "launchd", "process", "remote"],
         default=default_none,
         help="Forzar backend de servicio",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=["auto", "en", "es"],
+        default=default_none,
+        help="Idioma de salida / Output language (auto | en | es)",
     )
 
 
@@ -342,6 +615,60 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-restart", action="store_true", help="No reiniciar el router tras editar models.ini"
     )
 
+    # show
+    p_show = sub.add_parser(
+        "show", parents=[shared], help="Mostrar todas las opciones y GGUF resuelto de un preset"
+    )
+    p_show.add_argument("alias", nargs="?", help="Alias del preset (opcional: abre selector)")
+
+    # clone
+    p_clone = sub.add_parser(
+        "clone", parents=[shared], help="Duplicar un preset en models.ini con overrides opcionales"
+    )
+    p_clone.add_argument("source", help="Alias del preset origen")
+    p_clone.add_argument("target", help="Nombre del nuevo alias destino")
+    p_clone.add_argument("pairs", nargs="*", help="Overrides clave=valor opcionales")
+    p_clone.add_argument(
+        "--unset", action="append", default=[], help="Eliminar una clave del clon (repetible)"
+    )
+    p_clone.add_argument(
+        "--no-restart", action="store_true", help="No reiniciar el router tras clonar"
+    )
+
+    # inspect
+    p_insp = sub.add_parser(
+        "inspect",
+        parents=[shared],
+        help="Leer metadatos de cabecera GGUF y calcular VRAM + KV cache real",
+    )
+    p_insp.add_argument("target", nargs="?", help="Alias de preset o ruta a un archivo .gguf local")
+    p_insp.add_argument("--ctx", type=int, help="Tamaño de contexto para estimar KV cache")
+    p_insp.add_argument(
+        "--kv-type",
+        choices=["f16", "q8_0", "q4_0"],
+        help="Cuantización de KV cache (f16 | q8_0 | q4_0)",
+    )
+
+    # tune
+    p_tune = sub.add_parser(
+        "tune",
+        parents=[shared],
+        help="Calcular y aplicar ajustes óptimos (ctx, ngl, KV quant) según tu hardware",
+    )
+    p_tune.add_argument("alias", nargs="?", help="Alias del preset (opcional: abre selector)")
+    p_tune.add_argument("--ctx", type=int, help="Tamaño de contexto objetivo")
+    p_tune.add_argument(
+        "--kv-type",
+        choices=["f16", "q8_0", "q4_0"],
+        help="Forzar cuantización de KV cache (f16 | q8_0 | q4_0)",
+    )
+    p_tune.add_argument(
+        "--apply", action="store_true", help="Guardar automáticamente las opciones recomendadas"
+    )
+    p_tune.add_argument(
+        "--no-restart", action="store_true", help="No reiniciar el router tras aplicar"
+    )
+
     # rm / borrar
     p_rm = sub.add_parser(
         "rm", aliases=["borrar"], parents=[shared], help="Eliminar un preset de models.ini"
@@ -377,9 +704,27 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
     p_chat.add_argument("prompt", nargs="*", help="Prompt opcional (modo one-shot si se indica)")
     p_chat.add_argument("-s", "--system", default="", help="Prompt de sistema opcional")
+    p_chat.add_argument(
+        "-f",
+        "--file",
+        dest="files",
+        action="append",
+        default=[],
+        help="Adjuntar archivo de texto/código al mensaje (repetible)",
+    )
+    p_chat.add_argument(
+        "--image",
+        dest="images",
+        action="append",
+        default=[],
+        help="Adjuntar imagen para modelos multimodales (repetible)",
+    )
     p_chat.add_argument("--temp", type=float, default=0.7, help="Temperatura (default: 0.7)")
     p_chat.add_argument("--max-tokens", type=int, help="Límite máximo de tokens generados")
     p_chat.add_argument("--no-stream", action="store_true", help="Desactivar streaming SSE")
+    p_chat.add_argument(
+        "--no-think", action="store_true", help="Ocultar bloques de razonamiento [Thinking]"
+    )
 
     # bench
     p_bench = sub.add_parser(
@@ -1361,10 +1706,475 @@ def _run_interactive_menu(config: AppConfig, console: Console) -> int:
     return 0
 
 
+def _extract_cli_lang(raw_args: Sequence[str]) -> str | None:
+    """Pre-scan argv for `--lang <val>` or `--lang=<val>` so errors/help use it immediately."""
+    for idx, tok in enumerate(raw_args):
+        if tok == "--lang" and idx + 1 < len(raw_args):
+            return raw_args[idx + 1]
+        if tok.startswith("--lang="):
+            return tok.split("=", 1)[1]
+    return None
+
+
+def _cmd_show(config: AppConfig, console: Console, *, alias: str | None) -> int:
+    picked = _pick_alias_if_missing(
+        config,
+        console,
+        alias,
+        title=tr("Elige preset para inspeccionar", "Choose preset to inspect"),
+    )
+    if not picked:
+        return 1
+
+    presets = list_presets(config.models_ini)
+    preset = next((p for p in presets if p.name == picked), None)
+    if not preset:
+        names = [p.name for p in presets]
+        console.error(
+            tr(
+                "No existe el alias [{alias}] en {ini}.",
+                "Alias [{alias}] not found in {ini}.",
+                alias=picked,
+                ini=config.models_ini,
+            )
+        )
+        close = suggest_closest(picked, names)
+        if close:
+            joined = ", ".join(f"'{c}'" for c in close)
+            console.hint(tr("¿Quisiste decir {joined}?", "Did you mean {joined}?", joined=joined))
+        return 1
+
+    gguf_path = resolve_preset_gguf(preset, config.hf_cache)
+    gguf_info = None
+    if gguf_path is not None:
+        try:
+            gguf_info = parse_gguf_header(gguf_path)
+        except GgufError:
+            gguf_info = None
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "alias": preset.name,
+                "models_ini": str(config.models_ini),
+                "options": dict(preset.options),
+                "resolved_gguf": str(gguf_path) if gguf_path else None,
+                "gguf": gguf_info.to_dict() if gguf_info else None,
+            }
+        )
+        return 0
+
+    console.header(
+        tr(
+            "Preset [{alias}] ({ini})",
+            "Preset [{alias}] ({ini})",
+            alias=preset.name,
+            ini=config.models_ini,
+        )
+    )
+    rows = [[k, v] for k, v in preset.options.items()]
+    if rows:
+        console.print_table([tr("CLAVE", "KEY"), tr("VALOR", "VALUE")], rows)
+    else:
+        console.info(tr("(Sección vacía)", "(Empty section)"))
+
+    if gguf_path is not None:
+        size_lbl = format_bytes(gguf_path.stat().st_size) if gguf_path.is_file() else "?"
+        console.info(
+            tr(
+                "GGUF en disco: {path} ({size})",
+                "GGUF on disk: {path} ({size})",
+                path=gguf_path,
+                size=size_lbl,
+            )
+        )
+        if gguf_info is not None:
+            moe_str = (
+                f" | MoE {gguf_info.expert_used_count}/{gguf_info.expert_count}"
+                if gguf_info.is_moe
+                else ""
+            )
+            console.info(
+                f"GGUF: {gguf_info.architecture} | {gguf_info.quantization} | "
+                f"ctx={gguf_info.context_length} | layers={gguf_info.block_count}{moe_str}"
+            )
+    else:
+        console.info(
+            tr(
+                "GGUF no descargado todavía en caché local (usa 'llmctl pull {alias}').",
+                "GGUF not cached locally yet (run 'llmctl pull {alias}').",
+                alias=preset.name,
+            )
+        )
+    return 0
+
+
+def _cmd_clone(
+    config: AppConfig,
+    console: Console,
+    *,
+    source: str,
+    target: str,
+    pairs: Sequence[str],
+    unset_keys: Sequence[str],
+    no_restart: bool,
+) -> int:
+    updates: dict[str, str | None] = {}
+    for pair in pairs:
+        if "=" not in pair:
+            console.error(
+                tr(
+                    "Formato inválido '{pair}'. Usa clave=valor (ej: ctx-size=16384).",
+                    "Invalid format '{pair}'. Use key=value (e.g. ctx-size=16384).",
+                    pair=pair,
+                )
+            )
+            return 1
+        k, v = pair.split("=", 1)
+        clean_k = k.strip()
+        if not clean_k:
+            console.error(tr("Clave vacía en '{pair}'.", "Empty key in '{pair}'.", pair=pair))
+            return 1
+        updates[clean_k] = v.strip()
+    for key in unset_keys:
+        clean_k = key.strip()
+        if clean_k:
+            updates[clean_k] = None
+
+    try:
+        created = clone_preset(
+            config.models_ini,
+            source,
+            target,
+            updates=updates or None,
+        )
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        console.error(str(exc))
+        if isinstance(exc, KeyError):
+            names = [p.name for p in list_presets(config.models_ini)]
+            close = suggest_closest(source, names)
+            if close:
+                joined = ", ".join(f"'{c}'" for c in close)
+                console.hint(
+                    tr("¿Quisiste decir {joined}?", "Did you mean {joined}?", joined=joined)
+                )
+        return 1
+
+    restarted = False
+    if not no_restart:
+        backend = select_backend(config)
+        if backend.name != "remote":
+            restarted = backend.restart().ok
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "source": source,
+                "alias": created.name,
+                "options": dict(created.options),
+                "restarted": restarted,
+            }
+        )
+        return 0
+
+    console.ok(
+        tr(
+            "Preset [{src}] clonado como [{dst}] en {ini}.",
+            "Cloned preset [{src}] to [{dst}] in {ini}.",
+            src=source,
+            dst=created.name,
+            ini=config.models_ini,
+        )
+    )
+    return 0
+
+
+def _resolve_gguf_target(
+    config: AppConfig, console: Console, target: str | None
+) -> tuple[Path | None, str]:
+    """Resolve either a local `.gguf` path or a preset alias to `(gguf_path, label)`."""
+    if target:
+        cand = Path(target).expanduser()
+        if cand.is_file() or target.lower().endswith(".gguf"):
+            if not cand.is_file():
+                console.error(
+                    tr(
+                        "Archivo GGUF no encontrado: {path}",
+                        "GGUF file not found: {path}",
+                        path=cand,
+                    )
+                )
+                return None, target
+            return cand, cand.name
+
+    picked = _pick_alias_if_missing(
+        config,
+        console,
+        target,
+        title=tr("Elige preset GGUF para inspeccionar", "Choose GGUF preset to inspect"),
+    )
+    if not picked:
+        return None, ""
+
+    presets = list_presets(config.models_ini)
+    preset = next((p for p in presets if p.name == picked), None)
+    if not preset:
+        console.error(
+            tr(
+                "No existe el alias [{alias}] en {ini}.",
+                "Alias [{alias}] not found in {ini}.",
+                alias=picked,
+                ini=config.models_ini,
+            )
+        )
+        close = suggest_closest(picked, [p.name for p in presets])
+        if close:
+            joined = ", ".join(f"'{c}'" for c in close)
+            console.hint(tr("¿Quisiste decir {joined}?", "Did you mean {joined}?", joined=joined))
+        return None, picked
+
+    gguf_path = resolve_preset_gguf(preset, config.hf_cache)
+    if gguf_path is None:
+        console.error(
+            tr(
+                "No se encontró .gguf en disco para [{alias}]. "
+                "Descárgalo con 'llmctl pull {alias}'.",
+                "No local .gguf file found for [{alias}]. "
+                "Download it first with 'llmctl pull {alias}'.",
+                alias=picked,
+            )
+        )
+        return None, picked
+    return gguf_path, picked
+
+
+def _cmd_inspect(
+    config: AppConfig,
+    console: Console,
+    *,
+    target: str | None,
+    ctx_size: int | None,
+    kv_type: str | None,
+) -> int:
+    gguf_path, label = _resolve_gguf_target(config, console, target)
+    if gguf_path is None:
+        return 1
+
+    try:
+        info = parse_gguf_header(gguf_path)
+    except GgufError as exc:
+        console.error(str(exc))
+        return 1
+
+    hw = detect_hardware(sys_platform=config.sys_platform)
+    est = estimate_vram_fit(info, hw, ctx_size=ctx_size, kv_type=kv_type)
+    rec = recommend_preset_updates(est)
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "target": label,
+                "gguf": info.to_dict(),
+                "estimate": est.to_dict(),
+                "recommended_options": rec,
+            }
+        )
+        return 0
+
+    console.header(tr("Inspección GGUF — {label}", "GGUF Inspection — {label}", label=label))
+    moe_desc = (
+        f"{info.expert_used_count}/{info.expert_count} experts"
+        if info.is_moe
+        else tr("No (denso)", "No (dense)")
+    )
+    meta_rows = [
+        [tr("Nombre", "Name"), info.name],
+        [tr("Arquitectura", "Architecture"), info.architecture],
+        [tr("Cuantización", "Quantization"), info.quantization],
+        [
+            tr("Tamaño pesos", "Weights size"),
+            f"{info.weights_gb:.2f} GiB"
+            + (f" ({info.shard_count} shards)" if info.shard_count > 1 else ""),
+        ],
+        [tr("Capas (blocks)", "Layers (blocks)"), str(info.block_count)],
+        [
+            tr("Atención (Q / KV / dim)", "Attention (Q / KV / dim)"),
+            f"{info.head_count} / {info.head_count_kv} / {info.head_dim}",
+        ],
+        [tr("Contexto nativo", "Native context"), f"{info.context_length:,} tokens"],
+        ["MoE", moe_desc],
+        [
+            "Chat template",
+            tr("Sí", "Yes") if info.has_chat_template else tr("No", "No"),
+        ],
+    ]
+    console.print_table([tr("CAMPO", "FIELD"), tr("VALOR", "VALUE")], meta_rows)
+
+    console.line("")
+    console.header(
+        tr(
+            "Estimación VRAM + KV Cache (ctx={ctx}, kv={kv})",
+            "VRAM + KV-Cache Estimate (ctx={ctx}, kv={kv})",
+            ctx=est.ctx_size,
+            kv=est.kv_type,
+        )
+    )
+    tone = (
+        "green"
+        if est.fit_status == "100% GPU"
+        else ("yellow" if est.fit_status == "GPU + RAM" else "cyan")
+    )
+    fit_rows = [
+        [tr("Ajuste hardware", "Hardware fit"), console.badge(est.fit_status, tone)],
+        [tr("Pesos modelo", "Model weights"), f"{est.weights_gb:.2f} GiB"],
+        [f"KV cache ({est.kv_type}, ctx={est.ctx_size})", f"{est.kv_cache_gb:.2f} GiB"],
+        [tr("Overhead cómputo", "Compute overhead"), f"{est.overhead_gb:.2f} GiB"],
+        [tr("Total estimado", "Estimated total"), f"{est.total_vram_gb:.2f} GiB"],
+        [
+            tr("VRAM segura / RAM útil", "Safe VRAM / Usable RAM"),
+            f"{est.available_vram_gb:.2f} GiB / {est.available_ram_gb:.2f} GiB",
+        ],
+        [
+            tr("Capas GPU recomendadas", "Recommended GPU layers"),
+            f"{est.recommended_gpu_layers}"
+            + (
+                tr(" (todas)", " (all)")
+                if est.recommended_gpu_layers >= est.total_layers
+                else f" / {est.total_layers}"
+            ),
+        ],
+    ]
+    console.print_table([tr("MÉTRICA", "METRIC"), tr("VALOR", "VALUE")], fit_rows)
+    return 0
+
+
+def _cmd_tune(
+    config: AppConfig,
+    console: Console,
+    *,
+    alias: str | None,
+    ctx_size: int | None,
+    kv_type: str | None,
+    apply_changes: bool,
+    no_restart: bool,
+) -> int:
+    picked = _pick_alias_if_missing(
+        config,
+        console,
+        alias,
+        title=tr("Elige preset para optimizar", "Choose preset to tune"),
+    )
+    if not picked:
+        return 1
+
+    presets = list_presets(config.models_ini)
+    preset = next((p for p in presets if p.name == picked), None)
+    if not preset:
+        console.error(
+            tr(
+                "No existe el alias [{alias}] en {ini}.",
+                "Alias [{alias}] not found in {ini}.",
+                alias=picked,
+                ini=config.models_ini,
+            )
+        )
+        return 1
+
+    gguf_path = resolve_preset_gguf(preset, config.hf_cache)
+    if gguf_path is None:
+        console.error(
+            tr(
+                "No se encontró .gguf local para [{alias}]. "
+                "Descárgalo antes con 'llmctl pull {alias}'.",
+                "No local .gguf file found for [{alias}]. "
+                "Download it first with 'llmctl pull {alias}'.",
+                alias=picked,
+            )
+        )
+        return 1
+
+    try:
+        info = parse_gguf_header(gguf_path)
+    except GgufError as exc:
+        console.error(str(exc))
+        return 1
+
+    hw = detect_hardware(sys_platform=config.sys_platform)
+    est = estimate_vram_fit(info, hw, ctx_size=ctx_size, kv_type=kv_type)
+    rec = recommend_preset_updates(est)
+
+    should_apply = apply_changes or console.assume_yes
+    if not should_apply and not console.json_mode:
+        console.header(
+            tr(
+                "Ajustes recomendados para [{alias}] ({fit})",
+                "Recommended tuning for [{alias}] ({fit})",
+                alias=picked,
+                fit=est.fit_status,
+            )
+        )
+        diff_rows = [[k, preset.options.get(k, "-"), v] for k, v in rec.items()]
+        console.print_table(
+            [tr("OPCIÓN", "OPTION"), tr("ACTUAL", "CURRENT"), tr("RECOMENDADO", "RECOMMENDED")],
+            diff_rows,
+        )
+        if console.is_interactive():
+            should_apply = console.confirm(
+                tr(
+                    "¿Aplicar estos ajustes a [{alias}] en models.ini?",
+                    "Apply these settings to [{alias}] in models.ini?",
+                    alias=picked,
+                ),
+                default=True,
+            )
+        else:
+            console.info(
+                tr(
+                    "Usa '--apply' para guardar estos cambios en models.ini.",
+                    "Pass '--apply' to write these changes to models.ini.",
+                )
+            )
+
+    applied = False
+    restarted = False
+    if should_apply:
+        set_preset_options(config.models_ini, picked, dict(rec))
+        applied = True
+        if not no_restart:
+            backend = select_backend(config)
+            if backend.name != "remote":
+                restarted = backend.restart().ok
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "alias": picked,
+                "applied": applied,
+                "restarted": restarted,
+                "estimate": est.to_dict(),
+                "recommended_options": rec,
+            }
+        )
+        return 0
+
+    if applied:
+        console.ok(
+            tr(
+                "Ajustes óptimos aplicados a [{alias}] en {ini}.",
+                "Optimal settings applied to [{alias}] in {ini}.",
+                alias=picked,
+                ini=config.models_ini,
+            )
+        )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning a POSIX-style exit code."""
-    parser = _build_parser()
     raw_args = list(sys.argv[1:] if argv is None else argv)
+    set_lang(resolve_lang(cli_lang=_extract_cli_lang(raw_args)))
+
+    parser = _build_parser()
     if not raw_args:
         render_grouped_help(Console(color_mode="auto"))
         return 0
@@ -1377,8 +2187,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         api_key_override=args.api_key,
         backend_override=args.backend,
         profile_override=args.profile,
+        lang_override=args.lang,
         no_color=args.no_color,
     )
+    set_lang(config.lang)
     console = Console(
         json_mode=args.json_mode,
         color_mode=config.color,
@@ -1453,6 +2265,40 @@ def main(argv: Sequence[str] | None = None) -> int:
                 no_restart=args.no_restart,
             )
 
+        if cmd == "show":
+            return _cmd_show(config, console, alias=args.alias)
+
+        if cmd == "clone":
+            return _cmd_clone(
+                config,
+                console,
+                source=args.source,
+                target=args.target,
+                pairs=args.pairs,
+                unset_keys=args.unset,
+                no_restart=args.no_restart,
+            )
+
+        if cmd == "inspect":
+            return _cmd_inspect(
+                config,
+                console,
+                target=args.target,
+                ctx_size=args.ctx,
+                kv_type=args.kv_type,
+            )
+
+        if cmd == "tune":
+            return _cmd_tune(
+                config,
+                console,
+                alias=args.alias,
+                ctx_size=args.ctx,
+                kv_type=args.kv_type,
+                apply_changes=args.apply,
+                no_restart=args.no_restart,
+            )
+
         if cmd in {"rm", "borrar"}:
             return _cmd_rm(
                 config,
@@ -1471,7 +2317,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "chat":
             alias = _pick_alias_if_missing(
-                config, console, args.alias, title="Elige modelo para chatear"
+                config,
+                console,
+                args.alias,
+                title=tr("Elige modelo para chatear", "Choose model to chat with"),
             )
             if not alias:
                 return 1
@@ -1484,6 +2333,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temperature=args.temp,
                 max_tokens=args.max_tokens,
                 stream=not args.no_stream,
+                show_thinking=not args.no_think,
+                files=[Path(f).expanduser() for f in args.files],
+                images=[Path(i).expanduser() for i in args.images],
             )
 
         if cmd == "bench":

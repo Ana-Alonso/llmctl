@@ -8,6 +8,7 @@ from pathlib import Path
 from llmctl.config import AppConfig, write_default_config
 from llmctl.hardware import detect_hardware
 from llmctl.hf import run_interactive_add
+from llmctl.i18n import tr
 from llmctl.importer import resolve_ollama_models_dir, run_import_ollama
 from llmctl.presets import ensure_ini, list_presets
 from llmctl.server_installer import install_llama_server
@@ -58,45 +59,84 @@ def run_init_wizard(config: AppConfig, console: Console) -> int:
         )
         return 0
 
-    console.header("Asistente de inicio rápido — llmctl")
+    console.header(
+        tr("Asistente de inicio rápido — llmctl", "Quick-start onboarding wizard — llmctl")
+    )
     gpu_summary = (
         ", ".join(f"{g.name} ({g.vram_total_gb:.1f} GiB)" for g in hw.gpus)
         if hw.gpus
-        else f"Sin GPU dedicada (CPU {hw.cpu_cores_physical}C/{hw.cpu_cores_logical}T)"
+        else tr(
+            "Sin GPU dedicada (CPU {p}C/{l}T)",
+            "No dedicated GPU (CPU {p}C/{l}T)",
+            p=hw.cpu_cores_physical,
+            l=hw.cpu_cores_logical,
+        )
     )
     console.info(f"Hardware: {gpu_summary} | RAM {hw.ram_total_gb:.1f} GiB")
     console.ok(
-        f"Configuración lista: {config.config_file}"
-        + (" (creada)" if cfg_created else " (existente)")
+        tr("Configuración lista: {path}", "Config ready:   {path}", path=config.config_file)
+        + (tr(" (creada)", " (created)") if cfg_created else tr(" (existente)", " (existing)"))
     )
     console.ok(
-        f"Presets listos:      {config.models_ini}"
-        + (" (creado)" if ini_created else f" ({len(presets)} preset/s)")
+        tr("Presets listos:      {path}", "Presets ready:  {path}", path=config.models_ini)
+        + (
+            tr(" (creado)", " (created)")
+            if ini_created
+            else tr(" ({n} preset/s)", " ({n} preset(s))", n=len(presets))
+        )
     )
 
     # Step 2: llama-server binary
     if config.server_binary:
-        console.ok(f"llama-server detectado en {config.server_binary}")
+        console.ok(
+            tr(
+                "llama-server detectado en {path}",
+                "llama-server detected at {path}",
+                path=config.server_binary,
+            )
+        )
     else:
-        console.warn("No se detectó 'llama-server' en PATH.")
+        console.warn(
+            tr(
+                "No se detectó 'llama-server' en PATH.",
+                "'llama-server' was not found on PATH.",
+            )
+        )
         if console.is_interactive() and not console.assume_yes:
             if console.confirm(
-                "¿Descargar e instalar el binario oficial de llama.cpp ahora?",
+                tr(
+                    "¿Descargar e instalar el binario oficial de llama.cpp ahora?",
+                    "Download and install the official llama.cpp binary now?",
+                ),
                 default=True,
             ):
                 install_llama_server(config, console)
         else:
-            console.info("Instálalo cuando quieras con: llmctl server install")
+            console.info(
+                tr(
+                    "Instálalo cuando quieras con: llmctl server install",
+                    "Install it anytime with: llmctl server install",
+                )
+            )
 
     # Step 3: Initial models
     if not presets:
         if ollama_dir is not None:
-            console.info(f"Se detectaron modelos de Ollama en {ollama_dir}.")
+            console.info(
+                tr(
+                    "Se detectaron modelos de Ollama en {path}.",
+                    "Detected Ollama models in {path}.",
+                    path=ollama_dir,
+                )
+            )
             if (
                 console.is_interactive()
                 and not console.assume_yes
                 and console.confirm(
-                    "¿Importar tus modelos de Ollama a models.ini sin copiar archivos?",
+                    tr(
+                        "¿Importar tus modelos de Ollama a models.ini sin copiar archivos?",
+                        "Import your Ollama models into models.ini without copying files?",
+                    ),
                     default=True,
                 )
             ):
@@ -105,7 +145,10 @@ def run_init_wizard(config: AppConfig, console: Console) -> int:
             console.is_interactive()
             and not console.assume_yes
             and console.confirm(
-                "¿Quieres buscar y añadir tu primer modelo desde Hugging Face ahora?",
+                tr(
+                    "¿Quieres buscar y añadir tu primer modelo desde Hugging Face ahora?",
+                    "Search and add your first model from Hugging Face now?",
+                ),
                 default=False,
             )
         ):
@@ -113,9 +156,31 @@ def run_init_wizard(config: AppConfig, console: Console) -> int:
 
     # Step 4: Completion & next steps
     console.line("")
-    console.header("Siguientes pasos")
-    console.info(f"Autocompletado ({shell_name}):  {completion_cmd}")
-    console.info("Arrancar servidor:        llmctl on && llmctl top")
-    console.info("Buscar modelos en vivo:   llmctl add -i")
-    console.info("Chatear en terminal:      llmctl chat")
+    console.header(tr("Siguientes pasos", "Next steps"))
+    console.info(
+        tr(
+            "Autocompletado ({sh}):  {cmd}",
+            "Shell completion ({sh}): {cmd}",
+            sh=shell_name,
+            cmd=completion_cmd,
+        )
+    )
+    console.info(
+        tr(
+            "Arrancar servidor:        llmctl on && llmctl top",
+            "Start server:            llmctl on && llmctl top",
+        )
+    )
+    console.info(
+        tr(
+            "Buscar modelos en vivo:   llmctl add -i",
+            "Browse models live:      llmctl add -i",
+        )
+    )
+    console.info(
+        tr(
+            "Chatear en terminal:      llmctl chat",
+            "Chat in terminal:        llmctl chat",
+        )
+    )
     return 0

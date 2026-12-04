@@ -5,6 +5,10 @@ from __future__ import annotations
 SUBCOMMANDS: list[tuple[str, str]] = [
     ("add", "Añadir o buscar modelos GGUF en Hugging Face"),
     ("set", "Modificar o quitar opciones de un preset en models.ini"),
+    ("show", "Ver todas las opciones y archivo GGUF de un preset"),
+    ("clone", "Duplicar un preset en models.ini con overrides opcionales"),
+    ("inspect", "Leer metadatos GGUF y estimar VRAM + KV cache real"),
+    ("tune", "Calcular y aplicar ajustes óptimos para tu GPU/RAM"),
     ("rm", "Eliminar un preset y opcionalmente su caché"),
     ("ls", "Listar presets configurados y tamaño de caché"),
     ("ps", "Ver modelos cargados y disponibles en el router"),
@@ -72,7 +76,7 @@ _llmctl_complete() {{
     fi
 
     case "$cmd" in
-        rm|borrar|pull|set|chat|bench)
+        rm|borrar|pull|set|show|clone|inspect|tune|chat|bench)
             COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
             ;;
         test)
@@ -144,7 +148,7 @@ _llmctl() {{
       ;;
     args)
       case "$line[1]" in
-        rm|borrar|pull|set|chat|bench)
+        rm|borrar|pull|set|show|clone|inspect|tune|chat|bench)
           (( CURRENT == 2 )) && _llmctl_aliases
           ;;
         test)
