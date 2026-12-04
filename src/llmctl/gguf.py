@@ -5,15 +5,19 @@ from __future__ import annotations
 import os
 import re
 import struct
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from llmctl.hardware import (
     HardwareInfo,
     recommended_cpu_ctx_size,
     recommended_cpu_threads,
 )
+from llmctl.http_client import default_headers, validate_http_url
 from llmctl.presets import Preset, repo_cache_dirname
 
 GIB = 1024**3
@@ -165,22 +169,22 @@ class VramEstimate:
         return data
 
 
-def _read_exact(fh: BinaryIO, n: int) -> bytes:
+def _read_exact(fh: Any, n: int) -> bytes:
     buf = fh.read(n)
     if len(buf) != n:
         raise GgufError("Unexpected EOF while reading GGUF header.")
     return buf
 
 
-def _read_u32(fh: BinaryIO) -> int:
+def _read_u32(fh: Any) -> int:
     return int(struct.unpack("<I", _read_exact(fh, 4))[0])
 
 
-def _read_u64(fh: BinaryIO) -> int:
+def _read_u64(fh: Any) -> int:
     return int(struct.unpack("<Q", _read_exact(fh, 8))[0])
 
 
-def _read_string(fh: BinaryIO, *, max_len: int = 1_048_576) -> str:
+def _read_string(fh: Any, *, max_len: int = 1_048_576) -> str:
     length = _read_u64(fh)
     if length > max_len:
         fh.seek(length, os.SEEK_CUR)
@@ -189,7 +193,7 @@ def _read_string(fh: BinaryIO, *, max_len: int = 1_048_576) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_value(fh: BinaryIO, vtype: int) -> None:
+def _skip_value(fh: Any, vtype: int) -> None:
     if vtype in _SCALAR_FORMATS:
         _, size = _SCALAR_FORMATS[vtype]
         fh.seek(size, os.SEEK_CUR)
@@ -211,7 +215,7 @@ def _skip_value(fh: BinaryIO, vtype: int) -> None:
     raise GgufError(f"Unsupported GGUF metadata value type: {vtype}")
 
 
-def _read_value(fh: BinaryIO, vtype: int, *, key: str = "") -> Any:
+def _read_value(fh: Any, vtype: int, *, key: str = "") -> Any:
     if vtype in _SCALAR_FORMATS:
         fmt, size = _SCALAR_FORMATS[vtype]
         return struct.unpack(fmt, _read_exact(fh, size))[0]
@@ -226,6 +230,154 @@ def _read_value(fh: BinaryIO, vtype: int, *, key: str = "") -> Any:
         _skip_value(fh, _TYPE_ARRAY)
         return None
     raise GgufError(f"Unsupported GGUF metadata value type: {vtype}")
+
+
+class _RemoteRangeReader:
+    """Buffered seekable reader backed by HTTP Range requests (fetches only header chunks)."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        token: str | None = None,
+        chunk_size: int = 262_144,
+        timeout: float = 20.0,
+    ) -> None:
+        self.url = validate_http_url(url)
+        self.token = token
+        self.chunk_size = chunk_size
+        self.timeout = timeout
+        self.pos = 0
+        self.total_size: int | None = None
+        self._buf = b""
+        self._buf_start = 0
+
+    def _fetch_window(self, start: int, min_bytes: int) -> None:
+        span = max(self.chunk_size, min_bytes)
+        end = start + span - 1
+        if self.total_size is not None:
+            end = min(end, self.total_size - 1)
+            if start >= self.total_size:
+                self._buf = b""
+                self._buf_start = start
+                return
+        headers = default_headers(token=self.token, extra={"Range": f"bytes={start}-{end}"})
+        req = urllib.request.Request(self.url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                cr = resp.headers.get("Content-Range", "")
+                if "/" in cr:
+                    total_s = cr.rsplit("/", 1)[-1].strip()
+                    if total_s.isdigit():
+                        self.total_size = int(total_s)
+                elif self.total_size is None:
+                    cl = resp.headers.get("Content-Length", "")
+                    if cl.isdigit():
+                        self.total_size = int(cl)
+                self._buf = resp.read()
+                self._buf_start = start
+        except urllib.error.HTTPError as exc:
+            raise GgufError(f"HTTP {exc.code} fetching remote GGUF header from {self.url}") from exc
+        except Exception as exc:
+            raise GgufError(f"Failed to fetch remote GGUF header: {exc}") from exc
+
+    def read(self, n: int) -> bytes:
+        if n <= 0:
+            return b""
+        buf_end = self._buf_start + len(self._buf)
+        if not (self._buf_start <= self.pos and self.pos + n <= buf_end):
+            self._fetch_window(self.pos, n)
+        offset = self.pos - self._buf_start
+        chunk = self._buf[offset : offset + n]
+        self.pos += len(chunk)
+        return chunk
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        if whence == os.SEEK_CUR:
+            self.pos = max(0, self.pos + offset)
+        elif whence == os.SEEK_SET:
+            self.pos = max(0, offset)
+        else:
+            raise GgufError("Unsupported seek origin on remote GGUF stream.")
+        return self.pos
+
+
+def parse_gguf_stream(
+    fh: Any,
+    *,
+    path: Path,
+    file_size_bytes: int,
+    total_weights_bytes: int,
+    shard_count: int = 1,
+) -> GgufInfo:
+    """Parse architectural metadata from any seekable binary stream (local file or HTTP Range)."""
+    metadata: dict[str, Any] = {}
+    magic = _read_exact(fh, 4)
+    if magic != GGUF_MAGIC:
+        raise GgufError(f"Not a GGUF file (bad magic {magic!r}): {path}")
+    version = _read_u32(fh)
+    if version not in {2, 3}:
+        raise GgufError(f"Unsupported GGUF version {version} in {path} (expected v2 or v3).")
+
+    tensor_count = _read_u64(fh)
+    kv_count = _read_u64(fh)
+    for _ in range(kv_count):
+        key = _read_string(fh, max_len=4096)
+        vtype = _read_u32(fh)
+        if vtype == _TYPE_ARRAY:
+            _skip_value(fh, _TYPE_ARRAY)
+            continue
+        val = _read_value(fh, vtype, key=key)
+        metadata[key] = val
+
+    arch = str(metadata.get("general.architecture") or "unknown").strip()
+    name = str(metadata.get("general.name") or path.stem).strip()
+    size_label = str(metadata.get("general.size_label") or "").strip()
+
+    ftype = metadata.get("general.file_type")
+    quant = GGUF_FILE_TYPES.get(_as_int(ftype, -1), "")
+    if not quant:
+        qm = _QUANT_NAME_RE.search(path.name)
+        quant = qm.group(1).upper() if qm else "unknown"
+
+    context_length = _as_int(metadata.get(f"{arch}.context_length"), 4096)
+    block_count = _as_int(metadata.get(f"{arch}.block_count"), 0)
+    embedding_length = _as_int(metadata.get(f"{arch}.embedding_length"), 0)
+    head_count = _as_int(metadata.get(f"{arch}.attention.head_count"), 0)
+    head_count_kv = _as_int(metadata.get(f"{arch}.attention.head_count_kv"), head_count)
+    key_len = _as_int(metadata.get(f"{arch}.attention.key_length"), 0)
+    if key_len > 0:
+        head_dim = key_len
+    elif head_count > 0 and embedding_length > 0:
+        head_dim = embedding_length // head_count
+    else:
+        head_dim = 128
+
+    expert_count = _as_int(metadata.get(f"{arch}.expert_count"), 0)
+    expert_used = _as_int(metadata.get(f"{arch}.expert_used_count"), 0)
+    has_chat_template = bool(metadata.get("tokenizer.chat_template"))
+
+    return GgufInfo(
+        path=path,
+        gguf_version=version,
+        tensor_count=tensor_count,
+        file_size_bytes=file_size_bytes,
+        total_weights_bytes=total_weights_bytes,
+        shard_count=shard_count,
+        architecture=arch,
+        name=name,
+        quantization=quant,
+        size_label=size_label,
+        context_length=context_length,
+        block_count=block_count,
+        embedding_length=embedding_length,
+        head_count=head_count,
+        head_count_kv=head_count_kv,
+        head_dim=head_dim,
+        expert_count=expert_count,
+        expert_used_count=expert_used,
+        has_chat_template=has_chat_template,
+    )
 
 
 def _total_weights_bytes(path: Path) -> tuple[int, int]:
@@ -260,75 +412,98 @@ def parse_gguf_header(path: Path) -> GgufInfo:
 
     file_size = path.stat().st_size
     total_weights, shard_count = _total_weights_bytes(path)
-
-    metadata: dict[str, Any] = {}
     with path.open("rb") as fh:
-        magic = _read_exact(fh, 4)
-        if magic != GGUF_MAGIC:
-            raise GgufError(f"Not a GGUF file (bad magic {magic!r}): {path}")
-        version = _read_u32(fh)
-        if version not in {2, 3}:
-            raise GgufError(f"Unsupported GGUF version {version} in {path} (expected v2 or v3).")
+        return parse_gguf_stream(
+            fh,
+            path=path,
+            file_size_bytes=file_size,
+            total_weights_bytes=total_weights,
+            shard_count=shard_count,
+        )
 
-        tensor_count = _read_u64(fh)
-        kv_count = _read_u64(fh)
-        for _ in range(kv_count):
-            key = _read_string(fh, max_len=4096)
-            vtype = _read_u32(fh)
-            if vtype == _TYPE_ARRAY:
-                _skip_value(fh, _TYPE_ARRAY)
-                continue
-            val = _read_value(fh, vtype, key=key)
-            metadata[key] = val
 
-    arch = str(metadata.get("general.architecture") or "unknown").strip()
-    name = str(metadata.get("general.name") or path.stem).strip()
-    size_label = str(metadata.get("general.size_label") or "").strip()
-
-    ftype = metadata.get("general.file_type")
-    quant = GGUF_FILE_TYPES.get(_as_int(ftype, -1), "")
-    if not quant:
-        qm = _QUANT_NAME_RE.search(path.name)
-        quant = qm.group(1).upper() if qm else "unknown"
-
-    context_length = _as_int(metadata.get(f"{arch}.context_length"), 4096)
-    block_count = _as_int(metadata.get(f"{arch}.block_count"), 0)
-    embedding_length = _as_int(metadata.get(f"{arch}.embedding_length"), 0)
-    head_count = _as_int(metadata.get(f"{arch}.attention.head_count"), 0)
-    head_count_kv = _as_int(metadata.get(f"{arch}.attention.head_count_kv"), head_count)
-    key_len = _as_int(metadata.get(f"{arch}.attention.key_length"), 0)
-    if key_len > 0:
-        head_dim = key_len
-    elif head_count > 0 and embedding_length > 0:
-        head_dim = embedding_length // head_count
-    else:
-        head_dim = 128
-
-    expert_count = _as_int(metadata.get(f"{arch}.expert_count"), 0)
-    expert_used = _as_int(metadata.get(f"{arch}.expert_used_count"), 0)
-    has_chat_template = bool(metadata.get("tokenizer.chat_template"))
-
-    return GgufInfo(
-        path=path,
-        gguf_version=version,
-        tensor_count=tensor_count,
-        file_size_bytes=file_size,
-        total_weights_bytes=total_weights,
+def parse_remote_gguf_url(
+    url: str,
+    *,
+    token: str | None = None,
+    total_weights_bytes: int | None = None,
+    shard_count: int = 1,
+) -> GgufInfo:
+    """Inspect a remote GGUF header over HTTP Range requests without downloading full weights."""
+    reader = _RemoteRangeReader(url, token=token)
+    filename = Path(urllib.parse.urlparse(url).path).name or "remote.gguf"
+    info = parse_gguf_stream(
+        reader,
+        path=Path(filename),
+        file_size_bytes=0,
+        total_weights_bytes=total_weights_bytes or 0,
         shard_count=shard_count,
-        architecture=arch,
-        name=name,
-        quantization=quant,
-        size_label=size_label,
-        context_length=context_length,
-        block_count=block_count,
-        embedding_length=embedding_length,
-        head_count=head_count,
-        head_count_kv=head_count_kv,
-        head_dim=head_dim,
-        expert_count=expert_count,
-        expert_used_count=expert_used,
-        has_chat_template=has_chat_template,
     )
+    file_size = reader.total_size or info.file_size_bytes
+    info.file_size_bytes = file_size
+    if not info.total_weights_bytes:
+        info.total_weights_bytes = file_size
+    return info
+
+
+def inspect_hf_repo_gguf(
+    repo_spec: str,
+    *,
+    token: str | None = None,
+) -> tuple[GgufInfo, str]:
+    """Resolve a Hugging Face `org/repo[:quant]` spec and parse its GGUF header remotely."""
+    from llmctl.hf import get_repo_ggufs
+
+    clean = repo_spec.strip()
+    if clean.lower().startswith("hf:"):
+        clean = clean[3:].strip()
+    if ":" in clean:
+        repo_id, quant_filter = clean.split(":", 1)
+    else:
+        repo_id, quant_filter = clean, ""
+    repo_id = repo_id.strip()
+    quant_low = quant_filter.strip().lower()
+
+    files, _ = get_repo_ggufs(repo_id, 0.0, 0.0, token=token)
+    if not files:
+        raise GgufError(f"No .gguf files found in Hugging Face repo '{repo_id}'.")
+
+    chosen = files[0]
+    if quant_low:
+        matched = [f for f in files if quant_low in f.path.lower()]
+        if not matched:
+            raise GgufError(
+                f"No GGUF matching '{quant_filter}' found in '{repo_id}'. "
+                f"Available: {', '.join(f.path for f in files[:5])}"
+            )
+        chosen = matched[0]
+    else:
+        for pref in ("q4_k_m", "iq4_xs", "q4_k_s", "q5_k_m", "q8_0"):
+            hit = next((f for f in files if pref in f.path.lower()), None)
+            if hit is not None:
+                chosen = hit
+                break
+
+    # Account for split shards if HF lists -00001-of-0000N
+    total_bytes = int(chosen.size_gb * GIB)
+    shard_count = 1
+    m = _SPLIT_SHARD_RE.match(Path(chosen.path).name)
+    if m:
+        stem = m.group("stem").lower()
+        shards = [f for f in files if Path(f.path).name.lower().startswith(f"{stem}-")]
+        if shards:
+            total_bytes = int(sum(s.size_gb for s in shards) * GIB)
+            shard_count = len(shards)
+
+    encoded_path = urllib.parse.quote(chosen.path, safe="/")
+    url = f"https://huggingface.co/{repo_id}/resolve/main/{encoded_path}"
+    info = parse_remote_gguf_url(
+        url,
+        token=token,
+        total_weights_bytes=total_bytes,
+        shard_count=shard_count,
+    )
+    return info, f"{repo_id}/{chosen.path}"
 
 
 def compute_kv_cache_bytes(info: GgufInfo, ctx_size: int, kv_type: str = "f16") -> int:

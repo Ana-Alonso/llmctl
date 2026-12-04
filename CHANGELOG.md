@@ -6,8 +6,14 @@ All notable changes to `llmctl` are documented in this file.
 
 ### Added
 - **Bilingual CLI (`en` / `es`)**: lightweight zero-dependency i18n engine (`--lang auto|en|es`, `LLMCTL_LANG`, and `[ui].lang` in `config.toml`) with automatic OS locale detection.
-- **Native GGUF v2/v3 header parser (`llmctl inspect`)**: reads architecture, quantization, layer count, attention heads/KV heads, context length, MoE metadata, chat template presence, and split-shard weights directly from `.gguf` files or cached presets without external libraries.
+- **Native GGUF v2/v3 header parser (`llmctl inspect`)**: reads architecture, quantization, layer count, attention heads/KV heads, context length, MoE metadata, chat template presence, and split-shard weights from **both local `.gguf` files AND remote Hugging Face repos / URLs via HTTP `Range` requests** (zero full-model download required).
 - **Exact VRAM + KV-cache calculator & auto-tuner (`llmctl tune`)**: computes real VRAM = weights + KV cache (`f16` / `q8_0` / `q4_0`) + compute overhead against your GPU/RAM, recommends optimal `ctx-size`, `n-gpu-layers`, `flash-attn`, `cache-type-k/v`, `threads`, and `cpu-moe`, and applies them atomically with `--apply`.
+- **1-command tool integrations (`llmctl env` & `llmctl integrate`)**: exports shell `OPENAI_BASE_URL`/`OPENAI_API_KEY` (`bash`, `zsh`, `fish`, `powershell`) and generates ready configs for **OpenCode, Continue, Cline, Aider, Zed, Claude Code, and `llama-swap`**.
+- **Static `models.ini` linter (`llmctl validate`)**: catches router-only CLI flags mistakenly placed in `models.ini` (such as `models-max`), key typos (`ctx_size`, `ngl`), duplicate aliases, missing local files, and real VRAM/KV OOM risks.
+- **Natural-language shell assistant (`llmctl cmd`)**: translates plain-language tasks into OS/shell-specific commands with optional `--explain` and safe interactive confirmation before execution.
+- **Local SQLite history & benchmark regression tracking (`llmctl history`)**: logs chat turns and benchmark runs to `<state_dir>/history.db` (`0600` permissions, opt-out via `--no-log` / `LLMCTL_NO_HISTORY=1`) and shows tok/s deltas against prior runs in `llmctl bench`.
+- **Zero-copy multi-app importers**: added `llmctl import lmstudio` and `llmctl import jan` alongside `import ollama`.
+- **Upgraded `llmctl bench` & `llmctl top`**: long-context prefill stress tests (`--prompt-tokens N`), shareable GitHub Markdown reports (`--markdown`), and live `/slots` inference telemetry in `llmctl top`.
 - **Upgraded `llmctl chat`**: multimodal vision input (`--image`, repeatable base64 `image_url`), text/code file attachments (`-f`/`--file`), `--no-think` reasoning toggle, and interactive REPL slash commands (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`, `/system`).
 - **Preset management commands**: `llmctl show [alias]` (inspect options, resolved GGUF file, and metadata summary) and `llmctl clone <source> <target> [key=value ...]` (duplicate presets with atomic overrides).
 

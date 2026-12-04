@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
+from llmctl.history import record_chat_turn
 from llmctl.http_client import HttpError, request_json, stream_sse_json
 from llmctl.i18n import tr
 from llmctl.presets import list_presets
@@ -275,6 +276,7 @@ def run_chat(
     max_tokens: int | None = None,
     stream: bool = True,
     show_thinking: bool = True,
+    log_history: bool = True,
     files: Sequence[Path] = (),
     images: Sequence[Path] = (),
     stdin_text: str | None = None,
@@ -314,6 +316,17 @@ def run_chat(
             stream=stream,
             show_thinking=show_thinking,
         )
+        if result is not None and log_history:
+            reply_text, _, stats = result
+            record_chat_turn(
+                config,
+                alias=alias,
+                prompt=_message_plain_text(user_msg["content"]),
+                response=reply_text,
+                tokens=stats.tokens,
+                tps=stats.tps,
+                elapsed_s=stats.elapsed_s,
+            )
         return 0 if result is not None else 1
 
     if not console.is_interactive():
@@ -471,5 +484,15 @@ def run_chat(
         session.turns += 1
         session.total_tokens += turn_stats.tokens
         session.last = turn_stats
+        if log_history:
+            record_chat_turn(
+                config,
+                alias=active_alias,
+                prompt=user_input,
+                response=content,
+                tokens=turn_stats.tokens,
+                tps=turn_stats.tps,
+                elapsed_s=turn_stats.elapsed_s,
+            )
         if content:
             messages.append({"role": "assistant", "content": content})

@@ -35,16 +35,25 @@ from llmctl.doctor import run_doctor
 from llmctl.gguf import (
     GgufError,
     estimate_vram_fit,
+    inspect_hf_repo_gguf,
     parse_gguf_header,
+    parse_remote_gguf_url,
     recommend_preset_updates,
     resolve_preset_gguf,
 )
 from llmctl.hardware import detect_hardware
 from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
+from llmctl.history import run_history
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import resolve_lang, set_lang, tr
-from llmctl.importer import run_import_ollama, run_scan_directory
+from llmctl.importer import (
+    run_import_jan,
+    run_import_lmstudio,
+    run_import_ollama,
+    run_scan_directory,
+)
 from llmctl.init_wizard import run_init_wizard
+from llmctl.integrate import SUPPORTED_INTEGRATIONS, render_shell_env, run_integrate
 from llmctl.presets import (
     clone_preset,
     ensure_ini,
@@ -55,10 +64,12 @@ from llmctl.presets import (
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
 from llmctl.service.base import list_router_models
+from llmctl.shell_cmd import run_shell_cmd_assistant
 from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
 from llmctl.tester import run_test_suite
 from llmctl.top import run_top
 from llmctl.ui import Console, SelectOption, open_in_editor, suggest_closest
+from llmctl.validator import run_validate
 
 ALL_KNOWN_COMMANDS = [
     "add",
@@ -68,6 +79,9 @@ ALL_KNOWN_COMMANDS = [
     "clone",
     "inspect",
     "tune",
+    "validate",
+    "cmd",
+    "history",
     "rm",
     "borrar",
     "ls",
@@ -99,6 +113,8 @@ ALL_KNOWN_COMMANDS = [
     "server",
     "skill",
     "init",
+    "env",
+    "integrate",
     "completion",
     "help",
 ]
@@ -117,10 +133,10 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     ),
                 ),
                 (
-                    "import ollama",
+                    "import <src>",
                     tr(
-                        "Importar modelos GGUF de Ollama sin duplicar espacio",
-                        "Zero-copy import of Ollama GGUF models",
+                        "Importar modelos de Ollama, LM Studio o Jan sin duplicar espacio",
+                        "Zero-copy import from Ollama, LM Studio, or Jan",
                     ),
                 ),
                 (
@@ -199,6 +215,20 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     ),
                 ),
                 (
+                    "cmd <tarea>",
+                    tr(
+                        "Asistente de comandos shell en lenguaje natural (con confirmación)",
+                        "Natural-language shell command generator (with safe confirmation)",
+                    ),
+                ),
+                (
+                    "history",
+                    tr(
+                        "Buscar historial local SQLite de chats y benchmarks",
+                        "Search local SQLite chat & benchmark history",
+                    ),
+                ),
+                (
                     "test [alias]",
                     tr(
                         "Suite auto-detectada (texto, visión, tools, embed, FIM)",
@@ -259,6 +289,13 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                         "Diagnose environment, binary, hardware, and service",
                     ),
                 ),
+                (
+                    "validate",
+                    tr(
+                        "Auditar models.ini (flags de router, typos, rutas y riesgo OOM)",
+                        "Lint models.ini (router flags, typos, broken paths & OOM risks)",
+                    ),
+                ),
             ],
         ),
         (
@@ -316,6 +353,20 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Instalar, importar, listar y ejecutar bundles SKILL.md",
                         "Install, import, list, and run SKILL.md bundles",
+                    ),
+                ),
+                (
+                    "env",
+                    tr(
+                        "Exportar OPENAI_BASE_URL / OPENAI_API_KEY para tu shell",
+                        "Export OPENAI_BASE_URL / OPENAI_API_KEY for your shell",
+                    ),
+                ),
+                (
+                    "integrate <tool>",
+                    tr(
+                        "Config para opencode, continue, cline, aider, zed, claude-code",
+                        "Config for opencode, continue, cline, aider, zed, claude-code",
                     ),
                 ),
                 (
@@ -725,6 +776,46 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument(
         "--no-think", action="store_true", help="Ocultar bloques de razonamiento [Thinking]"
     )
+    p_chat.add_argument(
+        "--no-log", action="store_true", help="No guardar este turno en el historial SQLite"
+    )
+
+    # cmd (shell assistant)
+    p_cmd = sub.add_parser(
+        "cmd",
+        parents=[shared],
+        help="Traducir lenguaje natural a un comando de shell para tu SO",
+    )
+    p_cmd.add_argument("task", nargs="+", help="Descripción de la tarea en lenguaje natural")
+    p_cmd.add_argument("-m", "--model", dest="cmd_model", help="Alias del modelo a usar")
+    p_cmd.add_argument("--run", dest="execute", action="store_true", help="Confirmar y ejecutar")
+    p_cmd.add_argument("--explain", action="store_true", help="Pedir explicación breve del comando")
+
+    # history
+    p_hist = sub.add_parser(
+        "history",
+        parents=[shared],
+        help="Consultar o buscar en el historial local SQLite (chats y benchmarks)",
+    )
+    p_hist.add_argument("-n", "--limit", type=int, default=20, help="Máximo de entradas")
+    p_hist.add_argument("-m", "--model", dest="hist_model", help="Filtrar por alias de modelo")
+    p_hist.add_argument("-s", "--search", help="Buscar texto en prompts y respuestas")
+    p_hist.add_argument(
+        "--bench", dest="show_bench", action="store_true", help="Mostrar historial de benchmarks"
+    )
+    p_hist.add_argument("--clear", action="store_true", help="Borrar base de datos de historial")
+
+    # validate
+    p_val = sub.add_parser(
+        "validate",
+        parents=[shared],
+        help="Auditar models.ini contra flags ignorados, typos, rutas rotas y riesgo OOM",
+    )
+    p_val.add_argument(
+        "--no-vram",
+        action="store_true",
+        help="Omitir comprobación de ajuste VRAM/GGUF",
+    )
 
     # bench
     p_bench = sub.add_parser(
@@ -737,6 +828,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_bench.add_argument(
         "--prompt", default=DEFAULT_BENCH_PROMPT, help="Prompt personalizado para el benchmark"
+    )
+    p_bench.add_argument(
+        "--prompt-tokens",
+        type=int,
+        help="Generar prompt largo sintético de ~N tokens para medir prefill real",
+    )
+    p_bench.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Imprimir tabla Markdown lista para compartir en GitHub/Reddit",
     )
 
     # pull
@@ -781,16 +882,29 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # import
     p_imp = sub.add_parser(
-        "import", parents=[shared], help="Importar modelos GGUF sin copiar archivos (ej: ollama)"
+        "import",
+        parents=[shared],
+        help="Importar modelos GGUF sin copiar archivos (ollama, lmstudio, jan)",
     )
     imp_sub = p_imp.add_subparsers(dest="import_src", metavar="<fuente>")
-    p_imp_ol = imp_sub.add_parser(
-        "ollama", parents=[shared], help="Importar modelos GGUF descargados por Ollama"
-    )
-    p_imp_ol.add_argument("--dir", dest="ollama_dir", help="Ruta alternativa a ~/.ollama/models")
-    p_imp_ol.add_argument("--all", dest="import_all", action="store_true", help="Sin confirmar")
-    p_imp_ol.add_argument("--cpu-optimize", action="store_true", help="Añadir threads y ctx-size")
-    p_imp_ol.add_argument("--no-restart", action="store_true", help="No reiniciar el router")
+    for src_name, src_help, dir_help in (
+        ("ollama", "Importar modelos GGUF descargados por Ollama", "Ruta a ~/.ollama/models"),
+        (
+            "lmstudio",
+            "Importar modelos GGUF descargados por LM Studio",
+            "Ruta a ~/.lmstudio/models",
+        ),
+        ("jan", "Importar modelos GGUF descargados por Jan", "Ruta a ~/jan/models"),
+    ):
+        p_imp_src = imp_sub.add_parser(src_name, parents=[shared], help=src_help)
+        p_imp_src.add_argument("--dir", dest="import_dir", help=dir_help)
+        p_imp_src.add_argument(
+            "--all", dest="import_all", action="store_true", help="Sin confirmar"
+        )
+        p_imp_src.add_argument(
+            "--cpu-optimize", action="store_true", help="Añadir threads y ctx-size"
+        )
+        p_imp_src.add_argument("--no-restart", action="store_true", help="No reiniciar el router")
 
     # scan
     p_scan = sub.add_parser(
@@ -958,6 +1072,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # init
     sub.add_parser("init", parents=[shared], help="Asistente interactivo de inicio rápido")
+
+    # env
+    p_env = sub.add_parser(
+        "env",
+        parents=[shared],
+        help="Imprimir exports OPENAI_BASE_URL / OPENAI_API_KEY para eval en tu shell",
+    )
+    p_env.add_argument(
+        "--shell",
+        choices=["bash", "zsh", "fish", "powershell"],
+        default="bash",
+        help="Formato de shell (default: bash)",
+    )
+    p_env.add_argument("--model", help="Alias de modelo por defecto (LLMCTL_MODEL)")
+
+    # integrate
+    p_int = sub.add_parser(
+        "integrate",
+        parents=[shared],
+        help="Generar configuración lista para editores y agentes de código",
+    )
+    p_int.add_argument("tool", choices=list(SUPPORTED_INTEGRATIONS), help="Herramienta destino")
+    p_int.add_argument("--model", help="Alias principal del modelo")
+    p_int.add_argument("--write", help="Guardar la configuración directamente en esta ruta")
 
     # help
     sub.add_parser("help", parents=[shared], help="Mostrar ayuda agrupada de comandos")
@@ -1386,16 +1524,24 @@ def _cmd_ps(config: AppConfig, console: Console) -> int:
     return 0
 
 
+def _redact_profile_entry(entry: dict[str, object]) -> dict[str, object]:
+    safe = dict(entry)
+    if safe.get("api_key"):
+        safe["api_key"] = "***REDACTED***"
+    return safe
+
+
 def _cmd_profile(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
     sub_cmd = args.profile_cmd or "list"
     if sub_cmd in {"list", "ls"}:
         active, profiles = list_profiles(config.config_file)
         if console.json_mode:
+            redacted = {name: _redact_profile_entry(sec) for name, sec in profiles.items()}
             console.emit_json(
                 {
                     "config_file": str(config.config_file),
                     "active": active or "default",
-                    "profiles": profiles,
+                    "profiles": redacted,
                 }
             )
             return 0
@@ -1432,7 +1578,13 @@ def _cmd_profile(config: AppConfig, console: Console, args: argparse.Namespace) 
             console.error(str(exc))
             return 1
         if console.json_mode:
-            console.emit_json({"profile": args.name, "activated": args.use, "settings": saved})
+            console.emit_json(
+                {
+                    "profile": args.name,
+                    "activated": args.use,
+                    "settings": _redact_profile_entry(saved),
+                }
+            )
         else:
             console.ok(f"Perfil '{args.name}' guardado en {config.config_file}.")
             if args.use:
@@ -1956,15 +2108,48 @@ def _cmd_inspect(
     ctx_size: int | None,
     kv_type: str | None,
 ) -> int:
-    gguf_path, label = _resolve_gguf_target(config, console, target)
-    if gguf_path is None:
-        return 1
+    remote_mode = False
+    info = None
+    label = ""
 
-    try:
-        info = parse_gguf_header(gguf_path)
-    except GgufError as exc:
-        console.error(str(exc))
-        return 1
+    if target and (target.startswith("http://") or target.startswith("https://")):
+        remote_mode = True
+        label = target
+        try:
+            with console.spinner(
+                tr("Leyendo cabecera GGUF remota...", "Reading remote GGUF header...")
+            ):
+                info = parse_remote_gguf_url(target, token=config.hf_token)
+        except GgufError as exc:
+            console.error(str(exc))
+            return 1
+    elif target and (
+        target.lower().startswith("hf:")
+        or (
+            "/" in target and not Path(target).expanduser().is_file() and not target.startswith(".")
+        )
+    ):
+        remote_mode = True
+        try:
+            with console.spinner(
+                tr(
+                    "Inspeccionando cabecera GGUF en Hugging Face...",
+                    "Inspecting GGUF header on Hugging Face...",
+                )
+            ):
+                info, label = inspect_hf_repo_gguf(target, token=config.hf_token)
+        except (GgufError, HttpError) as exc:
+            console.error(str(exc))
+            return 1
+    else:
+        gguf_path, label = _resolve_gguf_target(config, console, target)
+        if gguf_path is None:
+            return 1
+        try:
+            info = parse_gguf_header(gguf_path)
+        except GgufError as exc:
+            console.error(str(exc))
+            return 1
 
     hw = detect_hardware(sys_platform=config.sys_platform)
     est = estimate_vram_fit(info, hw, ctx_size=ctx_size, kv_type=kv_type)
@@ -1974,6 +2159,7 @@ def _cmd_inspect(
         console.emit_json(
             {
                 "target": label,
+                "remote": remote_mode,
                 "gguf": info.to_dict(),
                 "estimate": est.to_dict(),
                 "recommended_options": rec,
@@ -2334,9 +2520,42 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_tokens=args.max_tokens,
                 stream=not args.no_stream,
                 show_thinking=not args.no_think,
+                log_history=not args.no_log,
                 files=[Path(f).expanduser() for f in args.files],
                 images=[Path(i).expanduser() for i in args.images],
             )
+
+        if cmd == "cmd":
+            alias = _pick_alias_if_missing(
+                config,
+                console,
+                args.cmd_model,
+                title=tr("Elige modelo para generar el comando", "Choose model for shell command"),
+            )
+            if not alias:
+                return 1
+            return run_shell_cmd_assistant(
+                alias,
+                " ".join(args.task),
+                config,
+                console,
+                execute=args.execute,
+                explain=args.explain,
+            )
+
+        if cmd == "history":
+            return run_history(
+                config,
+                console,
+                limit=args.limit,
+                alias=args.hist_model,
+                search=args.search,
+                show_bench=args.show_bench,
+                clear=args.clear,
+            )
+
+        if cmd == "validate":
+            return run_validate(config, console, check_vram=not args.no_vram)
 
         if cmd == "bench":
             return run_benchmark(
@@ -2346,6 +2565,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 runs=args.runs,
                 max_tokens=args.max_tokens,
                 prompt=args.prompt,
+                prompt_tokens=args.prompt_tokens,
+                markdown=args.markdown,
             )
 
         if cmd == "pull":
@@ -2374,17 +2595,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_top(config, console, interval=args.interval, once=args.once)
 
         if cmd == "import":
+            imp_dir = (
+                Path(args.import_dir).expanduser() if getattr(args, "import_dir", None) else None
+            )
             if args.import_src == "ollama":
-                ol_dir = Path(args.ollama_dir).expanduser() if args.ollama_dir else None
                 return run_import_ollama(
                     config,
                     console,
-                    ollama_dir=ol_dir,
+                    ollama_dir=imp_dir,
                     import_all=args.import_all,
                     cpu_optimize=args.cpu_optimize,
                     no_restart=args.no_restart,
                 )
-            console.line("Uso: llmctl import ollama [--dir <ruta>] [--all] [--cpu-optimize]")
+            if args.import_src == "lmstudio":
+                return run_import_lmstudio(
+                    config,
+                    console,
+                    models_dir=imp_dir,
+                    import_all=args.import_all,
+                    cpu_optimize=args.cpu_optimize,
+                    no_restart=args.no_restart,
+                )
+            if args.import_src == "jan":
+                return run_import_jan(
+                    config,
+                    console,
+                    models_dir=imp_dir,
+                    import_all=args.import_all,
+                    cpu_optimize=args.cpu_optimize,
+                    no_restart=args.no_restart,
+                )
+            console.line(
+                "Uso: llmctl import <ollama|lmstudio|jan> [--dir <ruta>] [--all] [--cpu-optimize]"
+            )
             return 0
 
         if cmd == "scan":
@@ -2438,6 +2681,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "skill":
             return _cmd_skill(config, console, args)
+
+        if cmd == "env":
+            console.raw_line(
+                render_shell_env(config, shell=args.shell, model=args.model).rstrip("\n")
+            )
+            return 0
+
+        if cmd == "integrate":
+            return run_integrate(
+                args.tool,
+                config,
+                console,
+                alias=args.model,
+                write_path=Path(args.write) if args.write else None,
+            )
 
         if cmd == "completion":
             console.raw_line(generate_completion(args.shell).rstrip("\n"))

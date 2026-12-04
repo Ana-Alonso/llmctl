@@ -404,3 +404,176 @@ def run_scan_directory(
     else:
         console.info("Usa '--add' para registrar todos los modelos encontrados en models.ini.")
     return 0
+
+
+def resolve_lmstudio_models_dir(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path | None:
+    """Locate LM Studio's local GGUF models directory across Linux, macOS, and Windows."""
+    environ = os.environ if env is None else env
+    user_home = Path.home() if home is None else home
+
+    candidates: list[Path] = []
+    override = environ.get("LMSTUDIO_MODELS", "").strip()
+    if override:
+        candidates.append(Path(override).expanduser())
+    candidates.extend(
+        [
+            user_home / ".lmstudio" / "models",
+            user_home / ".cache" / "lm-studio" / "models",
+        ]
+    )
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def resolve_jan_models_dir(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path | None:
+    """Locate Jan's local GGUF models directory across Linux, macOS, and Windows."""
+    environ = os.environ if env is None else env
+    user_home = Path.home() if home is None else home
+
+    candidates: list[Path] = []
+    override = environ.get("JAN_DATA_FOLDER", "").strip()
+    if override:
+        candidates.append(Path(override).expanduser() / "models")
+    appdata = environ.get("APPDATA", "").strip()
+    if appdata:
+        candidates.append(Path(appdata) / "Jan" / "data" / "models")
+    candidates.extend(
+        [
+            user_home / "jan" / "models",
+            user_home / "Library" / "Application Support" / "Jan" / "data" / "models",
+            user_home / ".local" / "share" / "Jan" / "data" / "models",
+        ]
+    )
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _run_import_app_folder(
+    app_name: str,
+    resolved_dir: Path | None,
+    config: AppConfig,
+    console: Console,
+    *,
+    import_all: bool = False,
+    cpu_optimize: bool = False,
+    no_restart: bool = False,
+) -> int:
+    if resolved_dir is None or not resolved_dir.is_dir():
+        console.error(f"No se encontró la carpeta de modelos de {app_name}. Usa '--dir <ruta>'.")
+        return 1
+
+    hw = detect_hardware(sys_platform=config.sys_platform)
+    found = scan_gguf_directory(resolved_dir, vram_safe_gb=hw.vram_safe_gb)
+    if not found:
+        if console.json_mode:
+            console.emit_json({"source": app_name.lower(), "dir": str(resolved_dir), "added": []})
+        else:
+            console.info(f"No se encontraron modelos .gguf de {app_name} en {resolved_dir}.")
+        return 0
+
+    if not console.json_mode:
+        console.header(f"Modelos de {app_name} detectados ({resolved_dir})")
+        rows = [
+            [
+                m.alias,
+                m.model_path.name,
+                format_bytes(m.size_bytes),
+                m.fit_tag,
+                "sí" if m.mmproj_path else "-",
+            ]
+            for m in found
+        ]
+        console.print_table(["ALIAS", "ARCHIVO", "TAMAÑO", "AJUSTE", "MMPROJ"], rows)
+
+    if (
+        not import_all
+        and not console.assume_yes
+        and not console.json_mode
+        and not console.confirm(
+            f"¿Importar {len(found)} modelo(s) de {app_name} a {config.models_ini} sin copiar?",
+            default=True,
+        )
+    ):
+        console.line("Cancelado.")
+        return 0
+
+    added, skipped = _register_discovered_models(
+        found,
+        config,
+        console,
+        cpu_optimize=cpu_optimize,
+        no_restart=no_restart,
+    )
+    if console.json_mode:
+        console.emit_json(
+            {
+                "source": app_name.lower(),
+                "dir": str(resolved_dir),
+                "found": [m.to_dict() for m in found],
+                "added": added,
+                "skipped": skipped,
+            }
+        )
+        return 0
+
+    console.ok(
+        f"Importados {len(added)} modelo(s) de {app_name} sin copiar archivos "
+        f"(omitidos ya existentes: {len(skipped)})."
+    )
+    return 0
+
+
+def run_import_lmstudio(
+    config: AppConfig,
+    console: Console,
+    *,
+    models_dir: Path | None = None,
+    import_all: bool = False,
+    cpu_optimize: bool = False,
+    no_restart: bool = False,
+) -> int:
+    """Zero-copy import of GGUF models downloaded by LM Studio."""
+    target = models_dir.expanduser() if models_dir else resolve_lmstudio_models_dir()
+    return _run_import_app_folder(
+        "LM Studio",
+        target,
+        config,
+        console,
+        import_all=import_all,
+        cpu_optimize=cpu_optimize,
+        no_restart=no_restart,
+    )
+
+
+def run_import_jan(
+    config: AppConfig,
+    console: Console,
+    *,
+    models_dir: Path | None = None,
+    import_all: bool = False,
+    cpu_optimize: bool = False,
+    no_restart: bool = False,
+) -> int:
+    """Zero-copy import of GGUF models downloaded by Jan."""
+    target = models_dir.expanduser() if models_dir else resolve_jan_models_dir()
+    return _run_import_app_folder(
+        "Jan",
+        target,
+        config,
+        console,
+        import_all=import_all,
+        cpu_optimize=cpu_optimize,
+        no_restart=no_restart,
+    )

@@ -1,0 +1,321 @@
+"""Zero-dependency SQLite prompt & benchmark history store (`llmctl history`)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import sqlite3
+from collections.abc import Generator
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from llmctl.config import AppConfig
+from llmctl.i18n import tr
+from llmctl.ui import Console
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    response TEXT NOT NULL,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    tps REAL NOT NULL DEFAULT 0.0,
+    elapsed_s REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE TABLE IF NOT EXISTS bench_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    runs INTEGER NOT NULL,
+    max_tokens INTEGER NOT NULL,
+    prompt_tokens INTEGER,
+    ttft_s REAL NOT NULL,
+    prompt_tps REAL NOT NULL,
+    gen_tps REAL NOT NULL,
+    vram_used_gb REAL
+);
+"""
+
+
+@dataclass
+class ChatHistoryEntry:
+    """One recorded chat prompt/response turn."""
+
+    id: int
+    created_at: str
+    alias: str
+    prompt: str
+    response: str
+    tokens: int
+    tps: float
+    elapsed_s: float
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+@dataclass
+class BenchHistoryEntry:
+    """One recorded benchmark run for regression tracking."""
+
+    id: int
+    created_at: str
+    alias: str
+    runs: int
+    max_tokens: int
+    prompt_tokens: int | None
+    ttft_s: float
+    prompt_tps: float
+    gen_tps: float
+    vram_used_gb: float | None
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+def history_db_path(config: AppConfig) -> Path:
+    return config.state_dir / "history.db"
+
+
+def history_enabled() -> bool:
+    return os.environ.get("LLMCTL_NO_HISTORY", "").strip().lower() not in {"1", "true", "yes"}
+
+
+@contextlib.contextmanager
+def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    existed = db_path.exists()
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(_SCHEMA)
+        if not existed and os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(db_path, 0o600)
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_chat_turn(
+    config: AppConfig,
+    *,
+    alias: str,
+    prompt: str,
+    response: str,
+    tokens: int = 0,
+    tps: float = 0.0,
+    elapsed_s: float = 0.0,
+) -> None:
+    """Persist one chat turn in `<state_dir>/history.db` (best-effort)."""
+    if not history_enabled():
+        return
+    try:
+        with _connect(history_db_path(config)) as conn:
+            conn.execute(
+                "INSERT INTO chat_history "
+                "(created_at, alias, prompt, response, tokens, tps, elapsed_s) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (_utc_now(), alias, prompt, response, int(tokens), float(tps), float(elapsed_s)),
+            )
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def record_bench_result(
+    config: AppConfig,
+    *,
+    alias: str,
+    runs: int,
+    max_tokens: int,
+    prompt_tokens: int | None,
+    ttft_s: float,
+    prompt_tps: float,
+    gen_tps: float,
+    vram_used_gb: float | None,
+) -> None:
+    """Persist one benchmark measurement for longitudinal regression comparison."""
+    if not history_enabled():
+        return
+    try:
+        with _connect(history_db_path(config)) as conn:
+            conn.execute(
+                "INSERT INTO bench_history "
+                "(created_at, alias, runs, max_tokens, prompt_tokens, "
+                "ttft_s, prompt_tps, gen_tps, vram_used_gb) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _utc_now(),
+                    alias,
+                    int(runs),
+                    int(max_tokens),
+                    prompt_tokens,
+                    float(ttft_s),
+                    float(prompt_tps),
+                    float(gen_tps),
+                    vram_used_gb,
+                ),
+            )
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def get_previous_bench(config: AppConfig, alias: str) -> BenchHistoryEntry | None:
+    """Return the most recent prior benchmark entry for *alias*, or None."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT id, created_at, alias, runs, max_tokens, prompt_tokens, "
+                "ttft_s, prompt_tps, gen_tps, vram_used_gb "
+                "FROM bench_history WHERE alias = ? ORDER BY id DESC LIMIT 1",
+                (alias,),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    if not row:
+        return None
+    return BenchHistoryEntry(*row)
+
+
+def query_chat_history(
+    config: AppConfig,
+    *,
+    limit: int = 20,
+    alias: str | None = None,
+    search: str | None = None,
+) -> list[ChatHistoryEntry]:
+    """Query recent chat history entries with optional model and substring filters."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return []
+    like = f"%{search}%" if search else None
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, alias, prompt, response, tokens, tps, elapsed_s "
+                "FROM chat_history "
+                "WHERE (? IS NULL OR alias = ?) "
+                "AND (? IS NULL OR prompt LIKE ? OR response LIKE ?) "
+                "ORDER BY id DESC LIMIT ?",
+                (alias, alias, like, like, like, max(1, int(limit))),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return []
+    return [ChatHistoryEntry(*r) for r in rows]
+
+
+def query_bench_history(
+    config: AppConfig,
+    *,
+    limit: int = 20,
+    alias: str | None = None,
+) -> list[BenchHistoryEntry]:
+    """Query recent benchmark runs stored in SQLite."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return []
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, alias, runs, max_tokens, prompt_tokens, "
+                "ttft_s, prompt_tps, gen_tps, vram_used_gb "
+                "FROM bench_history "
+                "WHERE (? IS NULL OR alias = ?) "
+                "ORDER BY id DESC LIMIT ?",
+                (alias, alias, max(1, int(limit))),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return []
+    return [BenchHistoryEntry(*r) for r in rows]
+
+
+def clear_history(config: AppConfig) -> bool:
+    """Delete the local history database if present."""
+    db_path = history_db_path(config)
+    if db_path.is_file():
+        db_path.unlink()
+        return True
+    return False
+
+
+def run_history(
+    config: AppConfig,
+    console: Console,
+    *,
+    limit: int = 20,
+    alias: str | None = None,
+    search: str | None = None,
+    show_bench: bool = False,
+    clear: bool = False,
+) -> int:
+    """CLI handler for `llmctl history`."""
+    if clear:
+        removed = clear_history(config)
+        if console.json_mode:
+            console.emit_json({"cleared": removed, "db": str(history_db_path(config))})
+        else:
+            console.ok(
+                tr("Historial eliminado.", "History cleared.")
+                if removed
+                else tr("No había historial guardado.", "No history database found.")
+            )
+        return 0
+
+    if show_bench:
+        entries = query_bench_history(config, limit=limit, alias=alias)
+        if console.json_mode:
+            console.emit_json({"benchmarks": [e.to_dict() for e in entries]})
+            return 0
+        if not entries:
+            console.info(tr("No hay benchmarks registrados aún.", "No benchmark history yet."))
+            return 0
+        console.header(tr("Historial de benchmarks", "Benchmark history"))
+        rows = [
+            [
+                e.created_at[:16].replace("T", " "),
+                e.alias,
+                f"{e.ttft_s:.2f}s",
+                f"{e.prompt_tps:.1f}",
+                f"{e.gen_tps:.1f}",
+                f"{e.vram_used_gb:.2f} GiB" if e.vram_used_gb is not None else "N/A",
+            ]
+            for e in entries
+        ]
+        console.print_table(["DATE (UTC)", "ALIAS", "TTFT", "PROMPT t/s", "GEN t/s", "VRAM"], rows)
+        return 0
+
+    chats = query_chat_history(config, limit=limit, alias=alias, search=search)
+    if console.json_mode:
+        console.emit_json({"chats": [c.to_dict() for c in chats]})
+        return 0
+    if not chats:
+        console.info(tr("No hay historial de chat todavía.", "No chat history recorded yet."))
+        return 0
+
+    console.header(tr("Historial local de chat", "Local chat history"))
+    rows = [
+        [
+            str(c.id),
+            c.created_at[:16].replace("T", " "),
+            c.alias,
+            c.prompt.replace("\n", " ")[:44],
+            f"{c.tps:.1f} t/s" if c.tps > 0 else f"{c.tokens} tok",
+        ]
+        for c in chats
+    ]
+    console.print_table(["ID", "DATE (UTC)", "MODEL", "PROMPT", "SPEED"], rows)
+    return 0
