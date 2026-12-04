@@ -16,5 +16,5 @@ jobs:
       image: fedora:latest
     steps:
       - run: dnf install -y rpm-build python3 python3-rpm-macros git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ./packaging/build.sh rpm
