@@ -507,11 +507,12 @@ def test_env_and_integrate_commands(
     add_preset(ini, "qwen3", "unsloth/Qwen3-GGUF")
     add_preset(ini, "gemma3", "google/Gemma3-GGUF")
 
-    # env for bash, fish, powershell
+    # env for bash, fish, powershell (must NEVER leak raw secret in clear text)
     assert cli.main(["env", "--shell", "bash", "--ini", str(ini), "--api-key", "sk-demo"]) == 0
     bash_out = capsys.readouterr().out
     assert "export OPENAI_BASE_URL=" in bash_out
-    assert "sk-demo" in bash_out
+    assert "${LLMCTL_API_KEY}" in bash_out
+    assert "sk-demo" not in bash_out
     assert "LLMCTL_MODEL=qwen3" in bash_out
 
     assert cli.main(["env", "--shell", "fish", "--ini", str(ini)]) == 0

@@ -28,29 +28,46 @@ def render_shell_env(
     shell: str = "bash",
     model: str | None = None,
 ) -> str:
-    """Render shell export lines for OpenAI-compatible tools pointing to llama-server."""
+    """Render shell export lines for OpenAI-compatible tools without printing clear-text secrets."""
     base_url = f"{config.api_root.rstrip('/')}/v1"
-    api_key = config.api_key or "not-needed"
+    has_api_key = bool(config.api_key)
     presets = list_presets(config.models_ini)
     default_model = model or (presets[0].name if presets else "")
 
-    pairs = [
-        ("OPENAI_BASE_URL", base_url),
-        ("OPENAI_API_KEY", api_key),
-    ]
-    if default_model:
-        pairs.append(("LLMCTL_MODEL", default_model))
-
     sh = shell.lower()
     if sh == "fish":
-        return "\n".join(f"set -gx {k} {shlex.quote(v)}" for k, v in pairs) + "\n"
-    if sh == "powershell":
-        lines = []
-        for k, v in pairs:
-            escaped = v.replace("'", "''")
-            lines.append(f"$env:{k} = '{escaped}'")
+        lines = [
+            f"set -gx OPENAI_BASE_URL {shlex.quote(base_url)}",
+            "set -gx OPENAI_API_KEY $LLMCTL_API_KEY"
+            if has_api_key
+            else "set -gx OPENAI_API_KEY not-needed",
+        ]
+        if default_model:
+            lines.append(f"set -gx LLMCTL_MODEL {shlex.quote(default_model)}")
         return "\n".join(lines) + "\n"
-    return "\n".join(f"export {k}={shlex.quote(v)}" for k, v in pairs) + "\n"
+
+    if sh == "powershell":
+        escaped_url = base_url.replace("'", "''")
+        lines = [
+            f"$env:OPENAI_BASE_URL = '{escaped_url}'",
+            "$env:OPENAI_API_KEY = $env:LLMCTL_API_KEY"
+            if has_api_key
+            else "$env:OPENAI_API_KEY = 'not-needed'",
+        ]
+        if default_model:
+            escaped_model = default_model.replace("'", "''")
+            lines.append(f"$env:LLMCTL_MODEL = '{escaped_model}'")
+        return "\n".join(lines) + "\n"
+
+    lines = [
+        f"export OPENAI_BASE_URL={shlex.quote(base_url)}",
+        'export OPENAI_API_KEY="${LLMCTL_API_KEY}"'
+        if has_api_key
+        else "export OPENAI_API_KEY='not-needed'",
+    ]
+    if default_model:
+        lines.append(f"export LLMCTL_MODEL={shlex.quote(default_model)}")
+    return "\n".join(lines) + "\n"
 
 
 def render_tool_integration(
@@ -69,8 +86,9 @@ def render_tool_integration(
         model_names = [primary]
 
     base_v1 = f"{config.api_root.rstrip('/')}/v1"
-    api_key = config.api_key or "not-needed"
-    key_ref = "{env:LLMCTL_API_KEY}" if config.api_key else "not-needed"
+    has_api_key = bool(config.api_key)
+    env_key_placeholder = "${LLMCTL_API_KEY}" if has_api_key else "not-needed"
+    opencode_key_ref = "{env:LLMCTL_API_KEY}" if has_api_key else "not-needed"
 
     name = tool.lower().strip()
     if name == "opencode":
@@ -80,7 +98,7 @@ def render_tool_integration(
                 "llmctl": {
                     "npm": "@ai-sdk/openai-compatible",
                     "name": "llama-server (llmctl)",
-                    "options": {"baseURL": base_v1, "apiKey": key_ref},
+                    "options": {"baseURL": base_v1, "apiKey": opencode_key_ref},
                     "models": {m: {"name": m} for m in model_names},
                 }
             },
@@ -97,7 +115,7 @@ def render_tool_integration(
                     "    provider: openai",
                     f"    model: {m}",
                     f"    apiBase: {base_v1}",
-                    f"    apiKey: {api_key}",
+                    f"    apiKey: {env_key_placeholder}",
                     "    roles: [chat, edit, apply]",
                 ]
             )
@@ -107,7 +125,7 @@ def render_tool_integration(
         payload = {
             "apiProvider": "openai",
             "openAiBaseUrl": base_v1,
-            "openAiApiKey": api_key,
+            "openAiApiKey": env_key_placeholder,
             "openAiModelId": primary,
             "availableModels": model_names,
         }
@@ -116,7 +134,7 @@ def render_tool_integration(
     if name == "aider":
         lines = [
             f"openai-api-base: {base_v1}",
-            f"openai-api-key: {api_key}",
+            f"openai-api-key: {env_key_placeholder}",
             f"model: openai/{primary}",
         ]
         return ".aider.conf.yml", "yaml", "\n".join(lines) + "\n"
@@ -137,9 +155,14 @@ def render_tool_integration(
         return "~/.config/zed/settings.json", "json", json.dumps(payload, indent=2) + "\n"
 
     if name == "claude-code":
+        token_line = (
+            'export ANTHROPIC_AUTH_TOKEN="${LLMCTL_API_KEY}"'
+            if has_api_key
+            else "export ANTHROPIC_AUTH_TOKEN='not-needed'"
+        )
         lines = [
             f"export ANTHROPIC_BASE_URL={shlex.quote(config.api_root.rstrip('/'))}",
-            f"export ANTHROPIC_AUTH_TOKEN={shlex.quote(api_key)}",
+            token_line,
             f"export ANTHROPIC_MODEL={shlex.quote(primary)}",
             "claude",
         ]

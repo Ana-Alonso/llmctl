@@ -1524,16 +1524,24 @@ def _cmd_ps(config: AppConfig, console: Console) -> int:
     return 0
 
 
+def _redact_profile_entry(entry: dict[str, object]) -> dict[str, object]:
+    safe = dict(entry)
+    if safe.get("api_key"):
+        safe["api_key"] = "***REDACTED***"
+    return safe
+
+
 def _cmd_profile(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
     sub_cmd = args.profile_cmd or "list"
     if sub_cmd in {"list", "ls"}:
         active, profiles = list_profiles(config.config_file)
         if console.json_mode:
+            redacted = {name: _redact_profile_entry(sec) for name, sec in profiles.items()}
             console.emit_json(
                 {
                     "config_file": str(config.config_file),
                     "active": active or "default",
-                    "profiles": profiles,
+                    "profiles": redacted,
                 }
             )
             return 0
@@ -1570,7 +1578,13 @@ def _cmd_profile(config: AppConfig, console: Console, args: argparse.Namespace) 
             console.error(str(exc))
             return 1
         if console.json_mode:
-            console.emit_json({"profile": args.name, "activated": args.use, "settings": saved})
+            console.emit_json(
+                {
+                    "profile": args.name,
+                    "activated": args.use,
+                    "settings": _redact_profile_entry(saved),
+                }
+            )
         else:
             console.ok(f"Perfil '{args.name}' guardado en {config.config_file}.")
             if args.use:

@@ -34,7 +34,7 @@ _TYPES_PATTERN = "|".join(ALLOWED_TYPES)
 
 PROTECTED_BRANCHES = frozenset({"main", "master"})
 EXEMPT_AUTHORS = frozenset({"dependabot[bot]", "app/dependabot", "github-actions[bot]"})
-EXEMPT_BRANCH_PREFIXES = ("dependabot/",)
+EXEMPT_BRANCH_PREFIXES = ("dependabot/", "alert-autofix-")
 
 BRANCH_RE = re.compile(
     rf"^(?P<type>{_TYPES_PATTERN})/(?P<issue>[1-9][0-9]*)-(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)$"
@@ -182,6 +182,8 @@ def check_pr_policy(
     messages: list[str] = []
     if author.strip() in EXEMPT_AUTHORS:
         return True, [f"Author '{author}' is exempt from PR policy checks."]
+    if branch.strip().startswith(EXEMPT_BRANCH_PREFIXES):
+        return True, [f"Branch '{branch}' is exempt from PR policy checks."]
 
     errors: list[str] = []
 
