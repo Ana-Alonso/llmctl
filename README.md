@@ -11,11 +11,12 @@ Gestor CLI en Bash y Python para administrar modelos GGUF, presets del router de
 
 ## Instalación nativa
 
-### 1. Instalar desde la release `v0.1.0` (RPM en Fedora)
+### 1. Instalar desde la release `v0.1.0` (RPM en Fedora, sin clonar el repo)
 
-Descarga el paquete desde la pestaña **Releases** de GitHub (`v0.1.0`) o instálalo directamente:
+Descarga `llmctl-0.1.0-1.fc44.noarch.rpm` desde la pestaña **Releases** de GitHub (`v0.1.0`) y, desde la carpeta donde se haya descargado (por ejemplo `~/Descargas`), instálalo con `dnf`:
 
 ```bash
+cd ~/Descargas
 sudo dnf install ./llmctl-0.1.0-1.fc44.noarch.rpm
 ```
 
@@ -23,7 +24,7 @@ Si compilaste el paquete en local desde el repositorio:
 
 ```bash
 ~/llmctl/packaging/build.sh
-sudo dnf install ./packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm
+sudo dnf install ~/llmctl/packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm
 ```
 
 ### 2. Instalar desde el repositorio con `install.sh`
