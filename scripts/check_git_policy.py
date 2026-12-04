@@ -39,11 +39,12 @@ EXEMPT_BRANCH_PREFIXES = ("dependabot/",)
 BRANCH_RE = re.compile(
     rf"^(?P<type>{_TYPES_PATTERN})/(?P<issue>[1-9][0-9]*)-(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)$"
 )
-CONVENTIONAL_RE = re.compile(rf"^(?P<type>{_TYPES_PATTERN})(?:\([a-zA-Z0-9._/-]+\))?!?: \S.*$")
+CONVENTIONAL_RE = re.compile(rf"^(?P<type>{_TYPES_PATTERN})(?:\([#a-zA-Z0-9._/-]+\))?!?: \S.*$")
 ISSUE_REF_RE = re.compile(
     r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(?P<issue>[1-9][0-9]*)",
     re.IGNORECASE,
 )
+ISSUE_SCOPE_RE = re.compile(r"^[a-z]+\(#(?P<issue>[1-9][0-9]*)\)!?:")
 
 
 def current_git_branch() -> str:
@@ -112,7 +113,7 @@ def validate_conventional_subject(
             f"Invalid Conventional Commit format: '{line}'.\n"
             f"Expected: <type>(<optional-scope>): <description>\n"
             f"Allowed types: {allowed}\n"
-            f"Example: feat(cli): add interactive preset selector",
+            f"Example: feat(cli): add interactive preset selector or feat(#12): add gpu probe",
         )
     return True, f"Conventional Commit subject is valid: '{line}'."
 
@@ -194,6 +195,11 @@ def check_pr_policy(
     issues_to_check: list[int] = []
     if branch_issue is not None:
         issues_to_check.append(branch_issue)
+    title_scope_match = ISSUE_SCOPE_RE.match(title.strip())
+    if title_scope_match:
+        t_num = int(title_scope_match.group("issue"))
+        if t_num not in issues_to_check:
+            issues_to_check.append(t_num)
     for num in body_issues:
         if num not in issues_to_check:
             issues_to_check.append(num)

@@ -27,7 +27,7 @@ Both local hooks and the `PR Policy` GitHub Actions workflow enforce:
 2. **Branch format**: `<type>/<issue>-<kebab-slug>` (no direct commits to `main`).
    - Allowed types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `perf`, `build`, `style`
    - Examples: `feat/12-gpu-probe`, `fix/42-windows-path`, `docs/7-update-readme`
-3. **Commit messages & PR title**: [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<optional-scope>): <description>`, e.g. `feat(cli): add interactive selector`).
+3. **Commit messages & PR title**: [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<optional-scope>): <description>`, e.g. `feat(cli): add interactive selector` or `feat(#12): add gpu probe`).
 4. **PR body**: Link the issue using `Closes #12`, `Fixes #12`, or `Refs #12`.
 
 ## Running Checks

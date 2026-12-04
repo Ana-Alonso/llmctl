@@ -51,6 +51,7 @@ def test_validate_branch_name() -> None:
 def test_validate_conventional_subject() -> None:
     assert policy.validate_conventional_subject("feat: add init wizard")[0] is True
     assert policy.validate_conventional_subject("fix(cli): handle empty preset")[0] is True
+    assert policy.validate_conventional_subject("feat(#12): detect Vulkan iGPU")[0] is True
     assert policy.validate_conventional_subject("refactor(ui)!: drop old helper")[0] is True
     assert policy.validate_conventional_subject("Merge branch 'main'", allow_merge_revert=True)[0]
     assert policy.validate_conventional_subject('Revert "feat: x"', allow_merge_revert=True)[0]
@@ -139,6 +140,23 @@ def test_check_pr_policy_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     )
     assert ok is True
     assert any("#12" in m for m in msgs)
+
+    # Valid PR with (#N) scope in title also verified against GitHub API
+    checked: list[int] = []
+    monkeypatch.setattr(
+        policy,
+        "verify_github_issue_exists",
+        lambda repo, num, token=None: (checked.append(num), (True, f"Verified #{num}"))[1],
+    )
+    ok, _ = policy.check_pr_policy(
+        repo="Ana-Alonso/llmctl",
+        branch="feat/12-gpu-probe",
+        title="feat(#15): detect Vulkan iGPU",
+        body="",
+        author="contributor",
+    )
+    assert ok is True
+    assert checked == [12, 15]
 
     # CLI commit-msg and branch subcommands
     msg_file = tmp_path / "COMMIT_EDITMSG"
