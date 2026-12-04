@@ -120,17 +120,34 @@ def collect_diagnostics(config: AppConfig) -> list[CheckResult]:
             )
         )
 
+    checks.append(
+        CheckResult(
+            "profile",
+            "info",
+            f"Perfil activo: {config.profile or 'default'} | API: {config.api_root}"
+            + (" (con API key)" if config.api_key else ""),
+        )
+    )
+
     hw = detect_hardware(sys_platform=config.sys_platform)
     if hw.gpus:
         gpu_desc = ", ".join(f"{g.name} ({g.vram_total_gb:.1f} GiB)" for g in hw.gpus)
         checks.append(CheckResult("gpu", "ok", f"Acelerador detectado: {gpu_desc}"))
     else:
-        checks.append(CheckResult("gpu", "warn", "Sin GPU dedicada/Metal detectada (modo CPU/RAM)"))
+        checks.append(
+            CheckResult(
+                "gpu",
+                "warn",
+                f"Sin GPU dedicada/Metal/Vulkan detectada (modo CPU/RAM, "
+                f"{hw.cpu_cores_physical} núcleos físicos)",
+            )
+        )
     checks.append(
         CheckResult(
             "ram",
             "ok" if hw.ram_total_gb > 0 else "warn",
-            f"RAM total: {hw.ram_total_gb:.1f} GiB (útil ~{hw.ram_usable_gb:.1f} GiB)",
+            f"RAM total: {hw.ram_total_gb:.1f} GiB (útil ~{hw.ram_usable_gb:.1f} GiB) | "
+            f"CPU: {hw.cpu_cores_physical}C/{hw.cpu_cores_logical}T",
         )
     )
 

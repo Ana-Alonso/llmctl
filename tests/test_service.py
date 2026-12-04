@@ -129,7 +129,7 @@ def test_remote_backend_and_api_unload(
     monkeypatch.setattr(
         svc_base,
         "check_json_endpoint",
-        lambda url, timeout=5.0: (
+        lambda url, **kw: (
             True,
             {"data": [{"id": "qwen-coder", "status": {"value": "loaded"}}]},
         ),
@@ -138,7 +138,7 @@ def test_remote_backend_and_api_unload(
     monkeypatch.setattr(
         svc_base,
         "request_json",
-        lambda url, method="GET", payload=None, timeout=5.0: unloaded_calls.append(payload) or {},
+        lambda url, method="GET", payload=None, **kw: unloaded_calls.append(payload) or {},
     )
 
     free_res = backend.free_vram()
@@ -206,8 +206,12 @@ def test_process_install_uninstall_and_probe_api(
     monkeypatch.setattr(
         svc_base,
         "check_json_endpoint",
-        lambda url, timeout=2.0: (True, {"data": [{"id": "m1"}, {"id": "m2"}]}),
+        lambda url, **kw: (True, {"data": [{"id": "m1"}, {"id": "m2"}]}),
     )
     ok, models = svc_base.probe_api_status(tmp_config)
     assert ok is True
     assert models == ["m1", "m2"]
+
+    ok_r, router_rows = svc_base.list_router_models(tmp_config)
+    assert ok_r is True
+    assert [r["id"] for r in router_rows] == ["m1", "m2"]

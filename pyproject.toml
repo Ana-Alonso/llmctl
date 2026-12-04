@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "llmctl"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cross-platform CLI to manage llama-server router presets, Hugging Face GGUF models, hardware probes, skills, and local/remote services."
 readme = "README.md"
 license = "MIT"

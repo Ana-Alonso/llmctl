@@ -107,3 +107,37 @@ def test_http_client_validation_and_errors(monkeypatch: pytest.MonkeyPatch) -> N
     ok, err_msg = http_client.check_json_endpoint("http://127.0.0.1:8080/fail")
     assert ok is False
     assert "502" in err_msg
+
+
+def test_http_download_progress_and_sse_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    class ChunkedResp:
+        def __init__(self) -> None:
+            self.headers = {"Content-Length": "10"}
+            self._chunks = [b"hello", b"world", b""]
+
+        def read(self, n: int = -1) -> bytes:
+            return self._chunks.pop(0)
+
+        def __enter__(self) -> ChunkedResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        http_client.urllib.request, "urlopen", lambda req, timeout=None: ChunkedResp()
+    )
+    events: list[tuple[int, int | None]] = []
+    data = http_client.download_bytes(
+        "https://example.com/file.bin", on_progress=lambda d, t: events.append((d, t))
+    )
+    assert data == b"helloworld"
+    assert events == [(5, 10), (10, 10)]
+
+    def raise_err(req: Any, timeout: Any = None) -> Any:
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"bad key"))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(http_client.urllib.request, "urlopen", raise_err)
+    with pytest.raises(http_client.HttpError) as exc_info:
+        list(http_client.stream_sse_json("http://127.0.0.1:8080/v1/chat/completions", payload={}))
+    assert exc_info.value.status == 401

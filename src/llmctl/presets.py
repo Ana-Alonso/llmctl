@@ -32,12 +32,21 @@ class Preset:
         """Return repo id without optional :quant suffix."""
         return self.hf_repo.split(":", 1)[0].strip()
 
+    @property
+    def mmproj_url(self) -> str:
+        return self.options.get("mmproj-url", "")
+
+    @property
+    def has_vision_config(self) -> bool:
+        return bool(self.mmproj or self.mmproj_url)
+
     def to_dict(self) -> dict[str, object]:
         return {
             "name": self.name,
             "hf_repo": self.hf_repo,
             "hf_file": self.hf_file,
             "mmproj": self.mmproj,
+            "mmproj_url": self.mmproj_url,
             "options": dict(self.options),
         }
 
@@ -189,6 +198,64 @@ def remove_preset(ini_path: Path, alias: str) -> Preset:
     rebuilt = "".join("".join(lines) for _, lines in kept).rstrip()
     atomic_write_text(ini_path, f"{rebuilt}\n" if rebuilt else "")
     return removed
+
+
+def set_preset_options(
+    ini_path: Path,
+    alias: str,
+    updates: dict[str, str | None],
+) -> Preset:
+    """Atomically set or unset keys in an existing preset section, preserving comments."""
+    if not ini_path.is_file():
+        raise FileNotFoundError(f"No existe {ini_path}")
+
+    text = ini_path.read_text(encoding="utf-8", errors="replace")
+    sections = parse_sections(text)
+
+    updated_preset: Preset | None = None
+    new_sections: list[tuple[str | None, list[str]]] = []
+
+    for name, lines in sections:
+        if name != alias:
+            new_sections.append((name, lines))
+            continue
+
+        remaining = dict(updates)
+        rebuilt_lines: list[str] = [lines[0]]
+        trailing_blanks: list[str] = []
+
+        body = lines[1:]
+        while body and not body[-1].strip():
+            trailing_blanks.insert(0, body.pop())
+
+        for line in body:
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+                rebuilt_lines.append(line)
+                continue
+            key = stripped.split("=", 1)[0].strip()
+            if key in remaining:
+                new_val = remaining.pop(key)
+                if new_val is not None:
+                    rebuilt_lines.append(f"{key} = {new_val}\n")
+                # None => unset (drop line)
+            else:
+                rebuilt_lines.append(line)
+
+        for key, new_val in remaining.items():
+            if new_val is not None:
+                rebuilt_lines.append(f"{key} = {new_val}\n")
+
+        rebuilt_lines.extend(trailing_blanks)
+        updated_preset = _section_to_preset(name, rebuilt_lines)
+        new_sections.append((name, rebuilt_lines))
+
+    if updated_preset is None:
+        raise KeyError(f"No existe el alias [{alias}] en {ini_path}")
+
+    rebuilt = "".join("".join(lines) for _, lines in new_sections).rstrip()
+    atomic_write_text(ini_path, f"{rebuilt}\n" if rebuilt else "")
+    return updated_preset
 
 
 def repo_cache_dirname(hf_repo: str) -> str:

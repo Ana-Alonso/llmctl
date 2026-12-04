@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import re
 import shutil
@@ -43,6 +44,8 @@ class HardwareInfo:
     vram_used_gb: float | None
     vram_safe_gb: float
     unified_memory: bool = False
+    cpu_cores_physical: int = 1
+    cpu_cores_logical: int = 1
     gpus: list[GpuInfo] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
@@ -291,13 +294,146 @@ def _detect_apple_silicon(ram_total_gb: float, *, arch: str) -> list[GpuInfo]:
     ]
 
 
+def detect_cpu_cores(*, sys_platform: str | None = None) -> tuple[int, int]:
+    """Return (physical_cores, logical_cores) portably across Linux, macOS, and Windows."""
+    plat = sys.platform if sys_platform is None else sys_platform
+    logical = max(1, os.cpu_count() or 1)
+
+    if plat == "darwin":
+        phys_out = _run_text(["sysctl", "-n", "hw.physicalcpu"])
+        if phys_out and phys_out.isdigit() and int(phys_out) > 0:
+            return int(phys_out), logical
+        return logical, logical
+
+    if plat.startswith("linux"):
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            try:
+                text = cpuinfo.read_text(encoding="utf-8", errors="ignore")
+                pairs: set[tuple[str, str]] = set()
+                phys_id = "0"
+                for line in text.splitlines():
+                    if line.startswith("physical id"):
+                        phys_id = line.split(":", 1)[1].strip()
+                    elif line.startswith("core id"):
+                        pairs.add((phys_id, line.split(":", 1)[1].strip()))
+                if pairs:
+                    return len(pairs), logical
+            except OSError:
+                pass
+
+    return max(1, logical // 2) if logical >= 4 else logical, logical
+
+
+def recommended_cpu_threads(hw: HardwareInfo) -> int:
+    """Return recommended llama-server --threads count for CPU inference."""
+    return max(1, min(hw.cpu_cores_physical, hw.cpu_cores_logical))
+
+
+def recommended_cpu_ctx_size(hw: HardwareInfo) -> int:
+    """Return a conservative context size for CPU-only execution."""
+    return 4096 if hw.ram_total_gb <= 16.0 else 8192
+
+
+def _detect_vulkan_gpus(ram_total_gb: float) -> tuple[list[GpuInfo], bool]:
+    """Detect discrete or integrated GPUs exposed via Vulkan (Intel Arc/Iris, AMD iGPU)."""
+    if not shutil.which("vulkaninfo"):
+        return [], False
+    out = _run_text(["vulkaninfo", "--summary"])
+    if not out:
+        return [], False
+
+    devices: list[tuple[str, str]] = []
+    cur_type = ""
+    cur_name = ""
+    for line in out.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("deviceType"):
+            cur_type = stripped.split("=", 1)[1].strip()
+        elif stripped.startswith("deviceName"):
+            cur_name = stripped.split("=", 1)[1].strip()
+            if cur_name and cur_type:
+                devices.append((cur_type, cur_name))
+                cur_type, cur_name = "", ""
+
+    gpus: list[GpuInfo] = []
+    any_integrated = False
+    for dev_type, dev_name in devices:
+        lower = dev_name.lower()
+        if "CPU" in dev_type or any(sw in lower for sw in ("llvmpipe", "lavapipe", "swiftshader")):
+            continue
+        is_integrated = "INTEGRATED" in dev_type
+        if is_integrated:
+            any_integrated = True
+        budget_gb = round(max(1.0, ram_total_gb * 0.5), 2) if is_integrated else 0.0
+        gpus.append(
+            GpuInfo(
+                vendor="vulkan",
+                name=f"{dev_name} ({'Vulkan iGPU' if is_integrated else 'Vulkan'})",
+                vram_total_gb=budget_gb,
+                vram_used_gb=None,
+                utilization_pct=None,
+                unified_memory=is_integrated,
+            )
+        )
+    return gpus, any_integrated and all(g.unified_memory for g in gpus)
+
+
+def _detect_windows_cim_gpus(ram_total_gb: float) -> tuple[list[GpuInfo], bool]:
+    """Best-effort Windows GPU/iGPU probe via PowerShell CIM when nvidia-smi/vulkaninfo absent."""
+    if not shutil.which("powershell"):
+        return [], False
+    out = _run_text(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            (
+                "Get-CimInstance Win32_VideoController | "
+                "Select-Object Name,AdapterRAM | ConvertTo-Json"
+            ),
+        ],
+        timeout=6.0,
+    )
+    if not out:
+        return [], False
+    try:
+        parsed = json.loads(out)
+    except json.JSONDecodeError:
+        return [], False
+    items = parsed if isinstance(parsed, list) else [parsed]
+    gpus: list[GpuInfo] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("Name") or "").strip()
+        if not name or "microsoft basic" in name.lower():
+            continue
+        adapter_ram = _parse_float(str(item.get("AdapterRAM") or ""))
+        is_igpu = any(k in name.lower() for k in ("intel", "uhd", "iris", "radeon(tm) graphics"))
+        vram_gb = (
+            round(max(1.0, ram_total_gb * 0.5), 2)
+            if is_igpu
+            else round((adapter_ram or 0.0) / GIB, 2)
+        )
+        gpus.append(
+            GpuInfo(
+                vendor="igpu" if is_igpu else "gpu",
+                name=name,
+                vram_total_gb=vram_gb,
+                unified_memory=is_igpu,
+            )
+        )
+    return gpus, bool(gpus) and all(g.unified_memory for g in gpus)
+
+
 def detect_gpus(
     *,
     sys_platform: str | None = None,
     arch: str | None = None,
     ram_total_gb: float = 0.0,
 ) -> tuple[list[GpuInfo], bool]:
-    """Detect available GPUs and return (gpus, unified_memory)."""
+    """Detect available GPUs (Metal, NVIDIA, AMD, Vulkan/iGPU) and return (gpus, unified_memory)."""
     plat = sys.platform if sys_platform is None else sys_platform
     machine = platform.machine() if arch is None else arch
 
@@ -314,6 +450,15 @@ def detect_gpus(
     if amd:
         return amd, False
 
+    vulkan_gpus, vulkan_unified = _detect_vulkan_gpus(ram_total_gb)
+    if vulkan_gpus:
+        return vulkan_gpus, vulkan_unified
+
+    if plat == "win32":
+        win_gpus, win_unified = _detect_windows_cim_gpus(ram_total_gb)
+        if win_gpus:
+            return win_gpus, win_unified
+
     return [], False
 
 
@@ -322,10 +467,11 @@ def detect_hardware(
     sys_platform: str | None = None,
     arch: str | None = None,
 ) -> HardwareInfo:
-    """Probe host RAM and GPU capacity and compute safe sizing budgets."""
+    """Probe host RAM, CPU cores, and GPU capacity and compute safe sizing budgets."""
     plat = sys.platform if sys_platform is None else sys_platform
     machine = platform.machine() if arch is None else arch
     ram_total_gb, ram_avail_gb = detect_ram(sys_platform=plat)
+    phys_cores, log_cores = detect_cpu_cores(sys_platform=plat)
     gpus, unified = detect_gpus(sys_platform=plat, arch=machine, ram_total_gb=ram_total_gb)
 
     if gpus:
@@ -354,5 +500,7 @@ def detect_hardware(
         vram_used_gb=round(vram_used_gb, 2) if vram_used_gb is not None else None,
         vram_safe_gb=round(vram_safe_gb, 2),
         unified_memory=unified,
+        cpu_cores_physical=phys_cores,
+        cpu_cores_logical=log_cores,
         gpus=gpus,
     )

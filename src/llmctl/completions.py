@@ -4,13 +4,17 @@ from __future__ import annotations
 
 SUBCOMMANDS: list[tuple[str, str]] = [
     ("add", "Añadir o buscar modelos GGUF en Hugging Face"),
+    ("set", "Modificar o quitar opciones de un preset en models.ini"),
     ("rm", "Eliminar un preset y opcionalmente su caché"),
     ("ls", "Listar presets configurados y tamaño de caché"),
+    ("ps", "Ver modelos cargados y disponibles en el router"),
     ("pull", "Pre-descargar y cargar un modelo vía llama-server"),
     ("clean", "Detectar y limpiar modelos huérfanos en caché"),
+    ("chat", "Chatear en terminal con streaming SSE y soporte de pipes"),
+    ("bench", "Comparar rendimiento (TTFT y tok/s) entre modelos"),
     ("test", "Probar capacidades y velocidad de un modelo"),
-    ("gpu", "Mostrar uso de VRAM/Metal y RAM"),
-    ("doctor", "Comprobar dependencias, hardware y servicio"),
+    ("gpu", "Mostrar uso de VRAM/Metal/Vulkan, CPU y RAM"),
+    ("doctor", "Comprobar dependencias, hardware, perfil y servicio"),
     ("free", "Descargar modelo activo de la VRAM"),
     ("on", "Iniciar llama-server"),
     ("off", "Detener llama-server"),
@@ -18,6 +22,8 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("status", "Ver estado del servicio y del endpoint"),
     ("logs", "Mostrar logs de llama-server"),
     ("config", "Abrir o inspeccionar models.ini / config.toml"),
+    ("profile", "Gestionar perfiles locales y remotos (con API key)"),
+    ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
     ("service", "Instalar, desinstalar o inspeccionar el backend de servicio"),
     ("skill", "Gestionar, importar y ejecutar skills centralizadas"),
     ("completion", "Generar autocompletado para bash, zsh, fish o powershell"),
@@ -26,6 +32,8 @@ SUBCOMMANDS: list[tuple[str, str]] = [
 TEST_FLAGS = ["--text", "--vision", "--tools", "--embed", "--fim", "--all"]
 SKILL_SUBCOMMANDS = ["add", "import", "list", "rm", "run"]
 SERVICE_SUBCOMMANDS = ["install", "uninstall", "info"]
+PROFILE_SUBCOMMANDS = ["list", "set", "use", "rm"]
+SERVER_SUBCOMMANDS = ["install", "update", "info"]
 SHELLS = ["bash", "zsh", "fish", "powershell"]
 
 
@@ -34,6 +42,8 @@ def generate_bash() -> str:
     test_flags = " ".join(TEST_FLAGS)
     skill_cmds = " ".join(SKILL_SUBCOMMANDS)
     service_cmds = " ".join(SERVICE_SUBCOMMANDS)
+    profile_cmds = " ".join(PROFILE_SUBCOMMANDS)
+    server_cmds = " ".join(SERVER_SUBCOMMANDS)
     shells = " ".join(SHELLS)
     return f"""# Bash completion for llmctl
 _llmctl_aliases() {{
@@ -57,7 +67,7 @@ _llmctl_complete() {{
     fi
 
     case "$cmd" in
-        rm|borrar|pull)
+        rm|borrar|pull|set|chat|bench)
             COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
             ;;
         test)
@@ -78,6 +88,12 @@ _llmctl_complete() {{
             ;;
         service)
             COMPREPLY=( $(compgen -W "{service_cmds}" -- "$cur") )
+            ;;
+        profile)
+            COMPREPLY=( $(compgen -W "{profile_cmds}" -- "$cur") )
+            ;;
+        server)
+            COMPREPLY=( $(compgen -W "{server_cmds}" -- "$cur") )
             ;;
         completion)
             COMPREPLY=( $(compgen -W "{shells}" -- "$cur") )
@@ -123,7 +139,7 @@ _llmctl() {{
       ;;
     args)
       case "$line[1]" in
-        rm|borrar|pull)
+        rm|borrar|pull|set|chat|bench)
           (( CURRENT == 2 )) && _llmctl_aliases
           ;;
         test)
@@ -168,6 +184,25 @@ _llmctl() {{
           )
           _describe 'servicio' svc_cmds
           ;;
+        profile)
+          local -a prof_cmds
+          prof_cmds=(
+            'list:Listar perfiles configurados'
+            'set:Crear o actualizar un perfil'
+            'use:Activar un perfil'
+            'rm:Eliminar un perfil'
+          )
+          _describe 'perfil' prof_cmds
+          ;;
+        server)
+          local -a srv_cmds
+          srv_cmds=(
+            'install:Descargar e instalar binario oficial de llama.cpp'
+            'update:Actualizar llama-server a la última release'
+            'info:Ver binario detectado y gestionado'
+          )
+          _describe 'servidor' srv_cmds
+          ;;
         completion)
           local -a shells
           shells=('bash' 'zsh' 'fish' 'powershell')
@@ -189,7 +224,7 @@ def generate_fish() -> str:
         lines.append(f"complete -c llmctl -n '__fish_use_subcommand' -a '{name}' -d '{escaped}'")
     lines.extend(
         [
-            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull test' -a '(llmctl ls --names-only 2>/dev/null)'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull test set chat bench' -a '(llmctl ls --names-only 2>/dev/null)'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l text -d 'Test de texto'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l vision -d 'Test de visión'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l tools -d 'Test de tools'",
@@ -198,6 +233,8 @@ def generate_fish() -> str:
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l all -d 'Todos los tests'",
             "complete -c llmctl -n '__fish_seen_subcommand_from skill' -a 'add import list rm run'",
             "complete -c llmctl -n '__fish_seen_subcommand_from service' -a 'install uninstall info'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from profile' -a 'list set use rm'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from server' -a 'install update info'",
             "complete -c llmctl -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish powershell'",
         ]
     )
@@ -209,6 +246,8 @@ def generate_powershell() -> str:
     test_flags_ps = ", ".join(f"'{flag}'" for flag in TEST_FLAGS)
     skill_ps = ", ".join(f"'{c}'" for c in SKILL_SUBCOMMANDS)
     service_ps = ", ".join(f"'{c}'" for c in SERVICE_SUBCOMMANDS)
+    profile_ps = ", ".join(f"'{c}'" for c in PROFILE_SUBCOMMANDS)
+    server_ps = ", ".join(f"'{c}'" for c in SERVER_SUBCOMMANDS)
     shells_ps = ", ".join(f"'{s}'" for s in SHELLS)
     return f"""# PowerShell completion for llmctl
 Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
@@ -226,7 +265,7 @@ Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
 
     $cmd = $tokens[1]
     switch ($cmd) {{
-        {{ $_ -in 'rm', 'pull', 'test' }} {{
+        {{ $_ -in 'rm', 'pull', 'test', 'set', 'chat', 'bench' }} {{
             if ($count -le 3) {{
                 $aliases = @(llmctl ls --names-only 2>$null)
                 $aliases | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
@@ -245,6 +284,16 @@ Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
         }}
         'service' {{
             @({service_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'profile' {{
+            @({profile_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'server' {{
+            @({server_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
                 [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
             }}
         }}

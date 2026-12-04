@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from llmctl.config import AppConfig
-from llmctl.hardware import HardwareInfo, detect_hardware
+from llmctl.hardware import (
+    HardwareInfo,
+    detect_hardware,
+    recommended_cpu_ctx_size,
+    recommended_cpu_threads,
+)
 from llmctl.http_client import HttpError, request_json
 from llmctl.presets import add_preset
 from llmctl.service import select_backend
@@ -74,14 +79,31 @@ def default_alias_for_repo(repo_spec: str) -> str:
     return alias or base
 
 
+def pick_best_mmproj(mmproj_files: list[str]) -> str | None:
+    """Choose the best default multimodal projector file (BF16/F16/Q8_0 preferred)."""
+    if not mmproj_files:
+        return None
+    for preferred in ("bf16", "f16", "q8_0", "f32"):
+        for path in mmproj_files:
+            if preferred in path.lower():
+                return path
+    return mmproj_files[0]
+
+
+def mmproj_hf_url(repo_id: str, mmproj_file: str) -> str:
+    """Build the direct Hugging Face resolve URL for an mmproj GGUF file."""
+    clean_repo = repo_id.split(":", 1)[0].strip()
+    return f"https://huggingface.co/{clean_repo}/resolve/main/{mmproj_file}"
+
+
 def get_repo_ggufs(
     repo_id: str,
     vram_safe_gb: float,
     ram_max_gb: float,
     *,
     token: str | None = None,
-) -> tuple[list[GgufCandidate], bool]:
-    """Fetch GGUF files from a Hugging Face repo filtered by host memory budget."""
+) -> tuple[list[GgufCandidate], list[str]]:
+    """Fetch compatible GGUF files and any mmproj filenames from a Hugging Face repo."""
     try:
         tree = request_json(
             f"https://huggingface.co/api/models/{repo_id}/tree/main",
@@ -89,12 +111,12 @@ def get_repo_ggufs(
             timeout=15.0,
         )
     except HttpError:
-        return [], False
+        return [], []
 
     if not isinstance(tree, list):
-        return [], False
+        return [], []
 
-    has_mmproj = any("mmproj" in str(entry.get("path", "")).lower() for entry in tree)
+    mmproj_files: list[str] = []
     valid: list[GgufCandidate] = []
     max_limit = ram_max_gb if ram_max_gb > 0 else float("inf")
 
@@ -102,7 +124,10 @@ def get_repo_ggufs(
         if not isinstance(entry, dict):
             continue
         path = str(entry.get("path", ""))
-        if not path.endswith(".gguf") or "mmproj" in path.lower():
+        if not path.endswith(".gguf"):
+            continue
+        if "mmproj" in path.lower():
+            mmproj_files.append(path)
             continue
         size_bytes = entry.get("size", 0)
         if not isinstance(size_bytes, (int, float)) or size_bytes <= 0:
@@ -118,7 +143,8 @@ def get_repo_ggufs(
             valid.append(GgufCandidate(path=path, size_gb=size_gb, fit_tag=tag))
 
     valid.sort(key=lambda item: item.size_gb)
-    return valid, has_mmproj
+    mmproj_files.sort()
+    return valid, mmproj_files
 
 
 def extract_profile(model_meta: dict[str, Any], has_mmproj: bool) -> tuple[str, str]:
@@ -166,10 +192,31 @@ def add_model_preset(
     hf_file: str | None = None,
     cpu_moe: bool = False,
     n_cpu_moe: int | None = None,
+    mmproj_url: str | None = None,
+    auto_mmproj: bool = False,
+    cpu_optimize: bool = False,
     no_restart: bool = False,
 ) -> int:
     """Add a model preset to models.ini and optionally restart the local router."""
     alias = (name or default_alias_for_repo(repo)).strip()
+    extra_options: dict[str, str] = {}
+
+    resolved_mmproj = mmproj_url
+    if not resolved_mmproj and auto_mmproj:
+        repo_id = repo.split(":", 1)[0].strip()
+        _, mmproj_files = get_repo_ggufs(repo_id, 0.0, 0.0, token=config.hf_token)
+        best = pick_best_mmproj(mmproj_files)
+        if best:
+            resolved_mmproj = mmproj_hf_url(repo_id, best)
+
+    if resolved_mmproj:
+        extra_options["mmproj-url"] = resolved_mmproj
+
+    if cpu_optimize:
+        hw = detect_hardware(sys_platform=config.sys_platform)
+        extra_options["threads"] = str(recommended_cpu_threads(hw))
+        extra_options["ctx-size"] = str(recommended_cpu_ctx_size(hw))
+
     try:
         preset = add_preset(
             config.models_ini,
@@ -178,6 +225,7 @@ def add_model_preset(
             hf_file=hf_file,
             cpu_moe=cpu_moe,
             n_cpu_moe=n_cpu_moe,
+            extra_options=extra_options or None,
         )
     except ValueError as exc:
         console.error(str(exc))
@@ -265,7 +313,7 @@ def query_hf_live(
         return 0
 
     candidates = [m for m in models[:20] if isinstance(m, dict) and m.get("id")]
-    compatible: list[tuple[dict[str, Any], list[GgufCandidate], bool]] = []
+    compatible: list[tuple[dict[str, Any], list[GgufCandidate], list[str]]] = []
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
         futures = {
@@ -279,9 +327,9 @@ def query_hf_live(
             for m in candidates
         }
         for fut in concurrent.futures.as_completed(futures):
-            ggufs, has_mmproj = fut.result()
+            ggufs, mmproj_files = fut.result()
             if ggufs:
-                compatible.append((futures[fut], ggufs, has_mmproj))
+                compatible.append((futures[fut], ggufs, mmproj_files))
 
     if not compatible:
         limit = f"{hw.ram_usable_gb:.1f}"
@@ -294,22 +342,25 @@ def query_hf_live(
     compatible.sort(key=lambda item: order[str(item[0]["id"])])
     compatible = compatible[:12]
 
+    is_cpu_only = hw.vram_total_gb <= 0
     console.line(
         f"\n--- {len(compatible)} modelos compatibles en vivo (<= {hw.ram_usable_gb:.1f} GB) ---"
     )
-    for i, (meta, ggufs, has_mmproj) in enumerate(compatible, 1):
+    for i, (meta, ggufs, mmproj_files) in enumerate(compatible, 1):
         repo_id = str(meta["id"])
         org = repo_id.split("/")[0].lower()
         badge = "★" if org in TRUSTED_ORGS else " "
         min_gb, max_gb = ggufs[0].size_gb, ggufs[-1].size_gb
-        caps_str, tags_str = extract_profile(meta, has_mmproj)
+        caps_str, tags_str = extract_profile(meta, bool(mmproj_files))
+        if is_cpu_only and ("[MoE]" in caps_str or min_gb <= 6.0):
+            caps_str = f"{caps_str} [CPU-friendly]"
         dl_count = meta.get("downloads", 0)
         console.line(f"  [{i:2d}] {badge} {repo_id}  ({min_gb:.1f}-{max_gb:.1f} GB | ↓ {dl_count})")
         console.line(f"       Capacidades: {caps_str}  |  HF tags: {tags_str}")
 
     try:
         idx = int(console.prompt("\nElige un repositorio (número)")) - 1
-        meta, ggufs, _ = compatible[idx]
+        meta, ggufs, mmproj_files = compatible[idx]
     except (ValueError, IndexError, KeyboardInterrupt):
         console.line("Cancelado.")
         return 0
@@ -331,6 +382,15 @@ def query_hf_live(
     use_cpu_moe = (
         (hw.vram_safe_gb > 0) and (chosen.size_gb > hw.vram_safe_gb) and (not hw.unified_memory)
     )
+    best_mmproj = pick_best_mmproj(mmproj_files)
+    mmproj_url = mmproj_hf_url(repo_id, best_mmproj) if best_mmproj else None
+    if best_mmproj:
+        console.info(f"Proyector multimodal detectado: {best_mmproj} (se añadirá mmproj-url).")
+    if is_cpu_only:
+        t_rec = recommended_cpu_threads(hw)
+        c_rec = recommended_cpu_ctx_size(hw)
+        console.info(f"Modo CPU-only: se configurará threads={t_rec} y ctx-size={c_rec}.")
+
     return add_model_preset(
         config,
         console,
@@ -338,6 +398,8 @@ def query_hf_live(
         name=alias,
         hf_file=chosen.path,
         cpu_moe=use_cpu_moe,
+        mmproj_url=mmproj_url,
+        cpu_optimize=is_cpu_only,
         no_restart=no_restart,
     )
 

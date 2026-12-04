@@ -6,6 +6,7 @@ import contextlib
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import urlparse
 
@@ -94,13 +95,27 @@ def download_bytes(
     headers: dict[str, str] | None = None,
     token: str | None = None,
     timeout: float = 60.0,
+    on_progress: Callable[[int, int | None], None] | None = None,
 ) -> bytes:
-    """Download raw bytes from an HTTP(S) endpoint."""
+    """Download raw bytes from an HTTP(S) endpoint, optionally reporting chunk progress."""
     safe_url = validate_http_url(url)
     req = urllib.request.Request(safe_url, headers=default_headers(token=token, extra=headers))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
+            if on_progress is None:
+                return resp.read()
+            total_hdr = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
+            total = int(total_hdr) if total_hdr and total_hdr.isdigit() else None
+            chunks: list[bytes] = []
+            downloaded = 0
+            while True:
+                block = resp.read(65536)
+                if not block:
+                    break
+                chunks.append(block)
+                downloaded += len(block)
+                on_progress(downloaded, total)
+            return b"".join(chunks)
     except urllib.error.HTTPError as exc:
         body = ""
         with contextlib.suppress(Exception):
@@ -115,9 +130,58 @@ def download_bytes(
         raise HttpError(f"Error descargando {safe_url}: {exc.reason}", url=safe_url) from exc
 
 
-def check_json_endpoint(url: str, *, timeout: float = 2.5) -> tuple[bool, Any]:
+def stream_sse_json(
+    url: str,
+    *,
+    payload: Any,
+    headers: dict[str, str] | None = None,
+    token: str | None = None,
+    timeout: float | None = 300.0,
+) -> Iterator[dict[str, Any]]:
+    """POST JSON payload and yield parsed Server-Sent Events (`data: {...}`) chunks."""
+    safe_url = validate_http_url(url)
+    req_headers = default_headers(token=token, extra=headers)
+    req_headers.setdefault("Content-Type", "application/json")
+    req_headers.setdefault("Accept", "text/event-stream")
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(safe_url, data=data, headers=req_headers, method="POST")
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                body = line[5:].strip()
+                if body == "[DONE]":
+                    break
+                try:
+                    parsed = json.loads(body)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict):
+                    yield parsed
+    except urllib.error.HTTPError as exc:
+        body = ""
+        with contextlib.suppress(Exception):
+            body = exc.read().decode("utf-8", errors="replace")
+        raise HttpError(
+            f"HTTP {exc.code}: {body or exc.reason}",
+            url=safe_url,
+            status=exc.code,
+            body=body,
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise HttpError(f"Error de conexión con {safe_url}: {exc.reason}", url=safe_url) from exc
+    except TimeoutError as exc:
+        raise HttpError(f"Timeout consultando {safe_url}", url=safe_url) from exc
+
+
+def check_json_endpoint(
+    url: str, *, token: str | None = None, timeout: float = 2.5
+) -> tuple[bool, Any]:
     """Probe a JSON endpoint, returning (reachable, data_or_error_message)."""
     try:
-        return True, request_json(url, timeout=timeout)
+        return True, request_json(url, token=token, timeout=timeout)
     except (HttpError, ValueError) as exc:
         return False, str(exc)

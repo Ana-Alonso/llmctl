@@ -65,7 +65,7 @@ def detect_test_suite(
         return ["text"], [], None
 
     hf_repo = preset.repo_id
-    has_vision = bool(preset.mmproj)
+    has_vision = preset.has_vision_config
     has_tools = False
     has_embed = False
     has_reasoning = False
@@ -221,7 +221,13 @@ def run_single_test(
     target_url, body = _build_payload(alias, config, test_mode)
     t0 = time.monotonic()
     try:
-        data = request_json(target_url, method="POST", payload=body, timeout=timeout)
+        data = request_json(
+            target_url,
+            method="POST",
+            payload=body,
+            token=config.api_key,
+            timeout=timeout,
+        )
     except HttpError as exc:
         return TestCaseResult(
             mode=test_mode,

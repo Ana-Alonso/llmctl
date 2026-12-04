@@ -235,7 +235,15 @@ def find_llama_server(
     if in_path:
         return Path(in_path)
 
+    managed = (
+        platform_state_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
+        / "bin"
+        / "llama.cpp"
+        / "current"
+        / exe_name
+    )
     candidates = [
+        managed,
         user_home / "llama.cpp" / "build" / "bin" / exe_name,
         user_home / "llama.cpp" / "build" / "bin" / "Release" / exe_name,
         user_home / ".local" / "bin" / exe_name,
@@ -281,6 +289,8 @@ class AppConfig:
     extra_args: list[str] = field(default_factory=list)
     backend: str = "auto"
     api_root: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+    api_key: str | None = None
+    profile: str = ""
     server_binary: Path | None = None
     editor: str = ""
     color: str = "auto"
@@ -318,6 +328,7 @@ class AppConfig:
     def to_dict(self) -> dict[str, object]:
         return {
             "config_file": str(self.config_file),
+            "profile": self.profile or "default",
             "models_ini": str(self.models_ini),
             "hf_cache": str(self.hf_cache),
             "skills_dir": str(self.skills_dir),
@@ -329,6 +340,7 @@ class AppConfig:
             "extra_args": list(self.extra_args),
             "backend": self.backend,
             "api_root": self.api_root,
+            "has_api_key": bool(self.api_key),
             "server_binary": str(self.server_binary) if self.server_binary else None,
             "editor": self.editor,
             "color": self.color,
@@ -339,7 +351,7 @@ class AppConfig:
 
 DEFAULT_CONFIG_TEMPLATE = """# llmctl configuration file
 [server]
-# Path to llama-server binary (empty = auto-detect in PATH / common directories)
+# Path to llama-server binary (empty = auto-detect in PATH / managed dir)
 binary = ""
 host = "127.0.0.1"
 port = 8080
@@ -349,6 +361,8 @@ extra_args = []
 backend = "auto"
 # Optional API URL override (e.g. "http://192.168.1.50:8080" for remote servers)
 api_url = ""
+# Optional bearer token if llama-server runs with --api-key
+api_key = ""
 
 [paths]
 # Leave empty to use platform defaults
@@ -361,6 +375,10 @@ skills_dir = ""
 editor = ""
 # auto | always | never
 color = "auto"
+
+[profiles]
+# Active profile name (empty = default [server] settings)
+active = ""
 """
 
 
@@ -370,6 +388,49 @@ def write_default_config(path: Path, *, overwrite: bool = False) -> Path:
     if overwrite or not path.exists():
         path.write_text(DEFAULT_CONFIG_TEMPLATE, encoding="utf-8")
     return path
+
+
+def _toml_value(val: Any) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, list):
+        inner = ", ".join(_toml_value(v) for v in val)
+        return f"[{inner}]"
+    escaped = str(val).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _dump_toml(data: dict[str, Any]) -> str:
+    """Minimal stdlib TOML serializer supporting flat tables and [profiles.<name>]."""
+    lines: list[str] = []
+
+    def emit_table(header: str, tbl: dict[str, Any]) -> None:
+        scalar_items = [(k, v) for k, v in tbl.items() if not isinstance(v, dict)]
+        sub_tables = [(k, v) for k, v in tbl.items() if isinstance(v, dict)]
+        if scalar_items or not sub_tables:
+            lines.append(f"[{header}]")
+            for key, val in scalar_items:
+                if val is not None:
+                    lines.append(f"{key} = {_toml_value(val)}")
+            lines.append("")
+        for sub_key, sub_tbl in sub_tables:
+            emit_table(f"{header}.{sub_key}", sub_tbl)
+
+    for top_key, top_val in data.items():
+        if isinstance(top_val, dict):
+            emit_table(top_key, top_val)
+        elif top_val is not None:
+            lines.append(f"{top_key} = {_toml_value(top_val)}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _save_toml_file(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".toml.tmp")
+    tmp_path.write_text(_dump_toml(data), encoding="utf-8")
+    os.replace(tmp_path, path)
 
 
 def _load_toml_file(path: Path) -> dict[str, Any]:
@@ -388,18 +449,117 @@ def _toml_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
     return val if isinstance(val, dict) else {}
 
 
+def list_profiles(config_file: Path) -> tuple[str, dict[str, dict[str, Any]]]:
+    """Return (active_profile_name, {profile_name: profile_settings})."""
+    raw = _load_toml_file(config_file)
+    profiles_sec = _toml_section(raw, "profiles")
+    active = str(profiles_sec.get("active") or "").strip()
+    profiles = {
+        k: dict(v) for k, v in profiles_sec.items() if k != "active" and isinstance(v, dict)
+    }
+    return active, profiles
+
+
+def save_profile(
+    config_file: Path,
+    name: str,
+    *,
+    api_url: str | None = None,
+    backend: str | None = None,
+    api_key: str | None = None,
+    host: str | None = None,
+    port: int | None = None,
+    models_ini: str | None = None,
+    activate: bool = False,
+) -> dict[str, Any]:
+    """Create or update a named profile in config.toml."""
+    clean = name.strip()
+    if not clean or clean in {"active", "default"} or any(c.isspace() or c in ".[]" for c in clean):
+        raise ValueError(f"Nombre de perfil inválido: {name!r}")
+
+    raw = _load_toml_file(config_file)
+    profiles_sec = dict(_toml_section(raw, "profiles"))
+    existing = profiles_sec.get(clean)
+    entry: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+
+    if api_url is not None:
+        entry["api_url"] = api_url.strip()
+    if backend is not None:
+        entry["backend"] = backend.strip().lower()
+    if api_key is not None:
+        entry["api_key"] = api_key.strip()
+    if host is not None:
+        entry["host"] = host.strip()
+    if port is not None:
+        entry["port"] = int(port)
+    if models_ini is not None:
+        entry["models_ini"] = models_ini.strip()
+
+    profiles_sec[clean] = entry
+    if activate:
+        profiles_sec["active"] = clean
+    raw["profiles"] = profiles_sec
+    _save_toml_file(config_file, raw)
+    return entry
+
+
+def set_active_profile(config_file: Path, name: str) -> str:
+    """Switch the active profile in config.toml ('default' or '' resets to default)."""
+    clean = name.strip()
+    raw = _load_toml_file(config_file)
+    profiles_sec = dict(_toml_section(raw, "profiles"))
+    if clean in {"", "default"}:
+        profiles_sec["active"] = ""
+        raw["profiles"] = profiles_sec
+        _save_toml_file(config_file, raw)
+        return "default"
+
+    if not isinstance(profiles_sec.get(clean), dict):
+        raise KeyError(f"El perfil '{clean}' no existe en {config_file}.")
+    profiles_sec["active"] = clean
+    raw["profiles"] = profiles_sec
+    _save_toml_file(config_file, raw)
+    return clean
+
+
+def delete_profile(config_file: Path, name: str) -> bool:
+    """Delete a named profile from config.toml."""
+    clean = name.strip()
+    raw = _load_toml_file(config_file)
+    profiles_sec = dict(_toml_section(raw, "profiles"))
+    if clean not in profiles_sec or not isinstance(profiles_sec.get(clean), dict):
+        return False
+    del profiles_sec[clean]
+    if profiles_sec.get("active") == clean:
+        profiles_sec["active"] = ""
+    raw["profiles"] = profiles_sec
+    _save_toml_file(config_file, raw)
+    return True
+
+
+def set_config_server_binary(config_file: Path, binary_path: Path) -> None:
+    """Persist [server].binary in config.toml after installing llama-server."""
+    raw = _load_toml_file(config_file)
+    server_sec = dict(_toml_section(raw, "server"))
+    server_sec["binary"] = str(binary_path)
+    raw["server"] = server_sec
+    _save_toml_file(config_file, raw)
+
+
 def load_config(
     *,
     config_path: str | Path | None = None,
     ini_override: str | Path | None = None,
     api_url_override: str | None = None,
+    api_key_override: str | None = None,
     backend_override: str | None = None,
+    profile_override: str | None = None,
     no_color: bool = False,
     sys_platform: str | None = None,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> AppConfig:
-    """Load merged configuration: CLI overrides > env vars > config.toml > OS defaults."""
+    """Load merged configuration: CLI > env > active profile > config.toml > OS defaults."""
     plat = _platform(sys_platform)
     environ = _env_map(env)
     user_home = _home_dir(home)
@@ -419,29 +579,56 @@ def load_config(
     server_sec = _toml_section(raw, "server")
     paths_sec = _toml_section(raw, "paths")
     ui_sec = _toml_section(raw, "ui")
+    profiles_sec = _toml_section(raw, "profiles")
 
-    host = str(environ.get("LLMCTL_HOST") or server_sec.get("host") or DEFAULT_HOST).strip()
+    active_profile = str(
+        profile_override
+        if profile_override is not None
+        else (environ.get("LLMCTL_PROFILE") or profiles_sec.get("active") or "")
+    ).strip()
+    if active_profile == "default":
+        active_profile = ""
+    profile_sec = _toml_section(profiles_sec, active_profile) if active_profile else {}
 
-    port_raw = environ.get("LLMCTL_PORT") or server_sec.get("port") or DEFAULT_PORT
+    host = str(
+        environ.get("LLMCTL_HOST")
+        or profile_sec.get("host")
+        or server_sec.get("host")
+        or DEFAULT_HOST
+    ).strip()
+
+    port_raw = (
+        environ.get("LLMCTL_PORT")
+        or profile_sec.get("port")
+        or server_sec.get("port")
+        or DEFAULT_PORT
+    )
     try:
         port = int(port_raw)
     except (TypeError, ValueError):
         port = DEFAULT_PORT
 
     models_max_raw = (
-        environ.get("LLMCTL_MODELS_MAX") or server_sec.get("models_max") or DEFAULT_MODELS_MAX
+        environ.get("LLMCTL_MODELS_MAX")
+        or profile_sec.get("models_max")
+        or server_sec.get("models_max")
+        or DEFAULT_MODELS_MAX
     )
     try:
         models_max = max(1, int(models_max_raw))
     except (TypeError, ValueError):
         models_max = DEFAULT_MODELS_MAX
 
-    raw_extra = server_sec.get("extra_args", [])
+    raw_extra = profile_sec.get("extra_args") or server_sec.get("extra_args", [])
     extra_args = [str(item) for item in raw_extra] if isinstance(raw_extra, list) else []
 
     backend = (
         str(
-            backend_override or environ.get("LLMCTL_BACKEND") or server_sec.get("backend") or "auto"
+            backend_override
+            or environ.get("LLMCTL_BACKEND")
+            or profile_sec.get("backend")
+            or server_sec.get("backend")
+            or "auto"
         )
         .strip()
         .lower()
@@ -451,6 +638,7 @@ def load_config(
         api_url_override
         or environ.get("LLMCTL_API_URL")
         or environ.get("LLM_API_URL")
+        or str(profile_sec.get("api_url") or "")
         or str(server_sec.get("api_url") or "")
     ).strip()
     api_root = (
@@ -459,11 +647,19 @@ def load_config(
         else normalize_api_root(f"http://{host}:{port}")
     )
 
+    raw_api_key = (
+        api_key_override
+        or environ.get("LLMCTL_API_KEY")
+        or str(profile_sec.get("api_key") or "")
+        or str(server_sec.get("api_key") or "")
+    ).strip()
+    api_key = raw_api_key or None
+
     if ini_override is not None:
         models_ini = Path(ini_override).expanduser()
     else:
         ini_env = (environ.get("LLMCTL_INI_PATH") or environ.get("LLM_INI_PATH") or "").strip()
-        ini_cfg = str(paths_sec.get("models_ini") or "").strip()
+        ini_cfg = str(profile_sec.get("models_ini") or paths_sec.get("models_ini") or "").strip()
         if ini_env:
             models_ini = Path(ini_env).expanduser()
         elif ini_cfg:
@@ -491,7 +687,7 @@ def load_config(
     state_dir = platform_state_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
     log_dir = platform_log_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
 
-    configured_bin = str(server_sec.get("binary") or "").strip()
+    configured_bin = str(profile_sec.get("binary") or server_sec.get("binary") or "").strip()
     server_binary = find_llama_server(
         configured_bin, sys_platform=plat, env=environ, home=user_home
     )
@@ -512,6 +708,8 @@ def load_config(
         extra_args=extra_args,
         backend=backend,
         api_root=api_root,
+        api_key=api_key,
+        profile=active_profile,
         server_binary=server_binary,
         editor=editor,
         color=color_setting,

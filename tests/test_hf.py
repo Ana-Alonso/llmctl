@@ -30,8 +30,8 @@ def test_get_repo_ggufs_fit_tags(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     monkeypatch.setattr(hf, "request_json", lambda url, **kw: fake_tree)
 
-    ggufs, has_mmproj = hf.get_repo_ggufs("unsloth/test", vram_safe_gb=6.5, ram_max_gb=20.0)
-    assert has_mmproj is True
+    ggufs, mmproj_files = hf.get_repo_ggufs("unsloth/test", vram_safe_gb=6.5, ram_max_gb=20.0)
+    assert mmproj_files == ["mmproj-F16.gguf"]
     assert [(g.path, g.fit_tag) for g in ggufs] == [
         ("model-Q4_K_M.gguf", "100% GPU"),
         ("model-Q8_0.gguf", "GPU + RAM"),

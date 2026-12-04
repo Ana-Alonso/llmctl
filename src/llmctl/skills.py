@@ -389,6 +389,7 @@ def run_skill(
             config.chat_completions_url,
             method="POST",
             payload=payload,
+            token=config.api_key,
             timeout=300.0,
         )
     except HttpError as exc:

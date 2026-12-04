@@ -64,7 +64,7 @@ def build_server_argv(config: AppConfig) -> list[str]:
             "No se encontró el binario 'llama-server'. Configúralo en PATH, "
             "LLMCTL_SERVER_BIN o [server].binary en config.toml."
         )
-    return [
+    argv = [
         str(config.server_binary),
         "--models-preset",
         str(config.models_ini),
@@ -74,13 +74,63 @@ def build_server_argv(config: AppConfig) -> list[str]:
         config.host,
         "--port",
         str(config.port),
-        *config.extra_args,
     ]
+    if config.api_key:
+        argv.extend(["--api-key", config.api_key])
+    argv.extend(config.extra_args)
+    return argv
+
+
+def list_router_models(
+    config: AppConfig, *, timeout: float = 3.0
+) -> tuple[bool, list[dict[str, str]]]:
+    """Query router /models (falling back to /v1/models) and return model status entries."""
+    reachable, payload = check_json_endpoint(
+        config.router_models_url, token=config.api_key, timeout=timeout
+    )
+    if reachable and isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        rows: list[dict[str, str]] = []
+        for item in payload["data"]:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            status_obj = item.get("status")
+            status_val = (
+                str(
+                    status_obj.get("value") if isinstance(status_obj, dict) else status_obj or ""
+                ).strip()
+                or "unknown"
+            )
+            rows.append(
+                {
+                    "id": str(item["id"]),
+                    "status": status_val,
+                    "owned_by": str(item.get("owned_by") or "llama.cpp"),
+                }
+            )
+        return True, rows
+
+    v1_ok, v1_payload = check_json_endpoint(
+        config.models_url, token=config.api_key, timeout=timeout
+    )
+    if v1_ok and isinstance(v1_payload, dict) and isinstance(v1_payload.get("data"), list):
+        rows = [
+            {
+                "id": str(item["id"]),
+                "status": "available",
+                "owned_by": str(item.get("owned_by") or "llama.cpp"),
+            }
+            for item in v1_payload["data"]
+            if isinstance(item, dict) and item.get("id")
+        ]
+        return True, rows
+    return False, []
 
 
 def probe_api_status(config: AppConfig, *, timeout: float = 2.0) -> tuple[bool, list[str]]:
     """Check whether llama-server HTTP API responds and list any reported models."""
-    reachable, payload = check_json_endpoint(config.models_url, timeout=timeout)
+    reachable, payload = check_json_endpoint(
+        config.models_url, token=config.api_key, timeout=timeout
+    )
     if reachable and isinstance(payload, dict):
         data = payload.get("data")
         models = (
@@ -90,13 +140,15 @@ def probe_api_status(config: AppConfig, *, timeout: float = 2.0) -> tuple[bool, 
         )
         return True, models
 
-    health_ok, _ = check_json_endpoint(config.health_url, timeout=timeout)
+    health_ok, _ = check_json_endpoint(config.health_url, token=config.api_key, timeout=timeout)
     return health_ok, []
 
 
 def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, str]:
     """Try unloading active models via llama-server router API before falling back to restart."""
-    reachable, payload = check_json_endpoint(config.router_models_url, timeout=timeout)
+    reachable, payload = check_json_endpoint(
+        config.router_models_url, token=config.api_key, timeout=timeout
+    )
     if not reachable or not isinstance(payload, dict):
         return False, "Endpoint /models no disponible."
 
@@ -126,6 +178,7 @@ def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, st
                 unload_url,
                 method="POST",
                 payload={"model": model_id},
+                token=config.api_key,
                 timeout=timeout,
             )
             unloaded.append(model_id)

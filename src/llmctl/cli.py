@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from llmctl import __version__
+from llmctl.bench import DEFAULT_BENCH_PROMPT, run_benchmark
 from llmctl.cache import (
     delete_cached_models,
     dir_size_bytes,
@@ -15,14 +17,25 @@ from llmctl.cache import (
     format_bytes,
     is_repo_shared,
 )
+from llmctl.chat import run_chat
 from llmctl.completions import generate_completion
-from llmctl.config import AppConfig, load_config, write_default_config
+from llmctl.config import (
+    AppConfig,
+    delete_profile,
+    list_profiles,
+    load_config,
+    save_profile,
+    set_active_profile,
+    write_default_config,
+)
 from llmctl.doctor import run_doctor
 from llmctl.hardware import detect_hardware
 from llmctl.hf import add_model_preset, run_interactive_add
 from llmctl.http_client import HttpError, request_json
-from llmctl.presets import ensure_ini, list_presets, remove_preset
+from llmctl.presets import ensure_ini, list_presets, remove_preset, set_preset_options
+from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
+from llmctl.service.base import list_router_models
 from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
 from llmctl.tester import run_test_suite
 from llmctl.ui import Console, open_in_editor
@@ -58,6 +71,16 @@ def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         "--api-url",
         default=default_none,
         help="URL base de llama-server (ej: http://127.0.0.1:8080 o servidor remoto)",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=default_none,
+        help="API key Bearer para servidores protegidos con --api-key",
+    )
+    parser.add_argument(
+        "--profile",
+        default=default_none,
+        help="Nombre de perfil en config.toml (ej: local, homelab, default)",
     )
     parser.add_argument(
         "--backend",
@@ -101,10 +124,38 @@ def _build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("-n", "--name", help="Alias personalizado para el preset")
     p_add.add_argument("--file", dest="hf_file", help="Nombre exacto de archivo .gguf (hf-file)")
     p_add.add_argument(
+        "--mmproj-url", help="URL directa al proyector multimodal .gguf (mmproj-url)"
+    )
+    p_add.add_argument(
+        "--auto-mmproj",
+        action="store_true",
+        help="Detectar y añadir automáticamente mmproj-url si existe en el repo HF",
+    )
+    p_add.add_argument(
+        "--cpu-optimize",
+        action="store_true",
+        help="Configurar threads (núcleos físicos) y ctx-size óptimos para CPU",
+    )
+    p_add.add_argument(
         "--cpu-moe", action="store_true", help="Activar offload automático de expertos MoE a RAM"
     )
     p_add.add_argument("--n-cpu-moe", type=int, help="Número exacto de capas MoE en RAM (ej: 30)")
     p_add.add_argument(
+        "--no-restart", action="store_true", help="No reiniciar el router tras editar models.ini"
+    )
+
+    # set
+    p_set = sub.add_parser(
+        "set", parents=[shared], help="Modificar o eliminar opciones de un preset en models.ini"
+    )
+    p_set.add_argument("alias", help="Alias del preset existente")
+    p_set.add_argument(
+        "pairs", nargs="*", help="Pares clave=valor (ej: ctx-size=16384 threads=8 temp=0.2)"
+    )
+    p_set.add_argument(
+        "--unset", action="append", default=[], help="Eliminar una clave del preset (repetible)"
+    )
+    p_set.add_argument(
         "--no-restart", action="store_true", help="No reiniciar el router tras editar models.ini"
     )
 
@@ -131,6 +182,33 @@ def _build_parser() -> argparse.ArgumentParser:
         "--names-only",
         action="store_true",
         help="Imprimir solo los nombres de alias (útil para autocompletado)",
+    )
+
+    # ps
+    sub.add_parser("ps", parents=[shared], help="Ver modelos cargados y disponibles en el router")
+
+    # chat
+    p_chat = sub.add_parser(
+        "chat", parents=[shared], help="Chatear en terminal (streaming SSE + soporte de pipes)"
+    )
+    p_chat.add_argument("alias", help="Alias del modelo configurado")
+    p_chat.add_argument("prompt", nargs="*", help="Prompt opcional (modo one-shot si se indica)")
+    p_chat.add_argument("-s", "--system", default="", help="Prompt de sistema opcional")
+    p_chat.add_argument("--temp", type=float, default=0.7, help="Temperatura (default: 0.7)")
+    p_chat.add_argument("--max-tokens", type=int, help="Límite máximo de tokens generados")
+    p_chat.add_argument("--no-stream", action="store_true", help="Desactivar streaming SSE")
+
+    # bench
+    p_bench = sub.add_parser(
+        "bench", parents=[shared], help="Comparar TTFT y tokens/s entre uno o varios modelos"
+    )
+    p_bench.add_argument("aliases", nargs="+", help="Uno o más alias de modelos a comparar")
+    p_bench.add_argument("--runs", type=int, default=1, help="Repeticiones por modelo (default: 1)")
+    p_bench.add_argument(
+        "--max-tokens", type=int, default=128, help="Tokens máximos por ejecución (default: 128)"
+    )
+    p_bench.add_argument(
+        "--prompt", default=DEFAULT_BENCH_PROMPT, help="Prompt personalizado para el benchmark"
     )
 
     # pull
@@ -205,6 +283,70 @@ def _build_parser() -> argparse.ArgumentParser:
         "service", parents=[shared], help="Gestionar la definición del servicio del SO"
     )
     p_svc.add_argument("action", choices=["install", "uninstall", "info"])
+
+    # profile management
+    p_prof = sub.add_parser(
+        "profile", parents=[shared], help="Gestionar perfiles locales y remotos en config.toml"
+    )
+    prof_sub = p_prof.add_subparsers(dest="profile_cmd", metavar="<acción>")
+    prof_sub.add_parser("list", aliases=["ls"], parents=[shared], help="Listar perfiles")
+
+    p_prof_set = prof_sub.add_parser("set", parents=[shared], help="Crear o actualizar un perfil")
+    p_prof_set.add_argument("name", help="Nombre del perfil (ej: homelab, laptop)")
+    p_prof_set.add_argument("--url", dest="prof_api_url", help="URL base del servidor")
+    p_prof_set.add_argument(
+        "--prof-backend",
+        choices=["auto", "systemd", "launchd", "process", "remote"],
+        help="Backend de servicio para este perfil",
+    )
+    p_prof_set.add_argument("--key", dest="prof_api_key", help="API key Bearer del perfil")
+    p_prof_set.add_argument("--host", dest="prof_host", help="Host local del perfil")
+    p_prof_set.add_argument("--port", dest="prof_port", type=int, help="Puerto local del perfil")
+    p_prof_set.add_argument("--models-ini", dest="prof_ini", help="Ruta models.ini del perfil")
+    p_prof_set.add_argument("--use", action="store_true", help="Activar este perfil al guardarlo")
+
+    p_prof_use = prof_sub.add_parser(
+        "use", parents=[shared], help="Activar un perfil ('default' para volver al base)"
+    )
+    p_prof_use.add_argument("name", help="Nombre del perfil o 'default'")
+
+    p_prof_rm = prof_sub.add_parser("rm", parents=[shared], help="Eliminar un perfil")
+    p_prof_rm.add_argument("name", help="Nombre del perfil a eliminar")
+
+    # official llama-server binary installer
+    p_srv = sub.add_parser(
+        "server",
+        parents=[shared],
+        help="Instalar o actualizar binarios oficiales de ggml-org/llama.cpp",
+    )
+    srv_sub = p_srv.add_subparsers(dest="server_cmd", metavar="<acción>")
+
+    p_srv_inst = srv_sub.add_parser(
+        "install", parents=[shared], help="Descargar e instalar llama-server oficial"
+    )
+    p_srv_inst.add_argument("--tag", help="Tag concreto de release (default: última release)")
+    p_srv_inst.add_argument(
+        "--accel",
+        choices=["auto", "cuda", "metal", "vulkan", "cpu"],
+        default="auto",
+        help="Sabor del binario (default: auto según hardware)",
+    )
+    p_srv_inst.add_argument("--install-dir", help="Carpeta destino personalizada")
+    p_srv_inst.add_argument("--dry-run", action="store_true", help="Mostrar asset sin descargar")
+
+    p_srv_upd = srv_sub.add_parser(
+        "update", parents=[shared], help="Actualizar llama-server si hay nueva release"
+    )
+    p_srv_upd.add_argument(
+        "--accel",
+        choices=["auto", "cuda", "metal", "vulkan", "cpu"],
+        default="auto",
+        help="Sabor del binario (default: auto según hardware)",
+    )
+    p_srv_upd.add_argument("--install-dir", help="Carpeta destino personalizada")
+    p_srv_upd.add_argument("--dry-run", action="store_true", help="Mostrar asset sin descargar")
+
+    srv_sub.add_parser("info", parents=[shared], help="Ver binario detectado y gestionado")
 
     # skill
     p_skill = sub.add_parser(
@@ -287,7 +429,8 @@ def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) ->
         console.line("  (Ninguno)")
     else:
         rows = [
-            [p.name, p.hf_repo or "-", p.hf_file or "-", "sí" if p.mmproj else "-"] for p in presets
+            [p.name, p.hf_repo or "-", p.hf_file or "-", "sí" if p.has_vision_config else "-"]
+            for p in presets
         ]
         console.print_table(["ALIAS", "HF-REPO", "HF-FILE", "MMPROJ"], rows)
 
@@ -420,6 +563,7 @@ def _cmd_pull(config: AppConfig, console: Console, *, alias: str) -> int:
             config.chat_completions_url,
             method="POST",
             payload=payload,
+            token=config.api_key,
             timeout=None,
         )
     except HttpError as exc:
@@ -509,20 +653,216 @@ def _cmd_gpu(config: AppConfig, console: Console) -> int:
             )
         console.print_table(["VENDOR", "DISPOSITIVO", "USADA", "TOTAL", "USO"], rows)
         if hw.unified_memory:
-            console.info(
-                f"Memoria unificada Apple Silicon: presupuesto Metal ~{hw.vram_safe_gb:.1f} GiB."
-            )
+            console.info(f"Memoria unificada: presupuesto acelerador ~{hw.vram_safe_gb:.1f} GiB.")
     else:
-        console.line("  Sin GPU dedicada/Metal detectada (modo CPU/RAM).")
+        console.line("  Sin GPU dedicada/Metal/Vulkan detectada (modo CPU/RAM).")
 
     console.line("")
-    console.header("RAM (Sistema)")
+    console.header("RAM y CPU (Sistema)")
     avail_str = f"{hw.ram_available_gb:.2f} GiB" if hw.ram_available_gb is not None else "N/A"
     console.line(
-        f"  Total: {hw.ram_total_gb:.2f} GiB | Disponible: {avail_str} | "
-        f"Presupuesto seguro modelos: ~{hw.ram_usable_gb:.2f} GiB"
+        f"  RAM Total: {hw.ram_total_gb:.2f} GiB | Disponible: {avail_str} | "
+        f"Presupuesto modelos: ~{hw.ram_usable_gb:.2f} GiB"
+    )
+    console.line(
+        f"  CPU: {hw.cpu_cores_physical} núcleos físicos / {hw.cpu_cores_logical} hilos lógicos"
     )
     return 0
+
+
+def _cmd_set(
+    config: AppConfig,
+    console: Console,
+    *,
+    alias: str,
+    pairs: list[str],
+    unset_keys: list[str],
+    no_restart: bool,
+) -> int:
+    updates: dict[str, str | None] = {}
+    for pair in pairs:
+        if "=" not in pair:
+            console.error(f"Formato inválido {pair!r}. Usa clave=valor (ej: ctx-size=16384).")
+            return 1
+        k, v = pair.split("=", 1)
+        key = k.strip()
+        if not key:
+            console.error(f"Clave vacía en {pair!r}.")
+            return 1
+        updates[key] = v.strip()
+
+    for key in unset_keys:
+        clean_key = key.strip()
+        if clean_key:
+            updates[clean_key] = None
+
+    if not updates:
+        console.error("Indica al menos un par clave=valor o --unset <clave>.")
+        return 1
+
+    try:
+        preset = set_preset_options(config.models_ini, alias, updates)
+    except (FileNotFoundError, KeyError) as exc:
+        console.error(str(exc))
+        return 1
+
+    restarted = False
+    restart_note = ""
+    if not no_restart:
+        backend = select_backend(config)
+        if backend.name != "remote":
+            res = backend.restart()
+            restarted = res.ok
+            restart_note = res.message
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "updated": preset.to_dict(),
+                "changes": updates,
+                "restarted": restarted,
+            }
+        )
+        return 0
+
+    console.ok(f"Preset [{preset.name}] actualizado en {config.models_ini}.")
+    if restart_note:
+        if restarted:
+            console.ok(restart_note)
+        else:
+            console.warn(restart_note)
+    return 0
+
+
+def _cmd_ps(config: AppConfig, console: Console) -> int:
+    reachable, models = list_router_models(config)
+    if not reachable:
+        if console.json_mode:
+            console.emit_json({"reachable": False, "api_root": config.api_root, "models": []})
+        else:
+            console.error(f"No se pudo conectar con {config.api_root}.")
+        return 1
+
+    if console.json_mode:
+        console.emit_json({"reachable": True, "api_root": config.api_root, "models": models})
+        return 0
+
+    console.header(f"Modelos en router ({config.api_root})")
+    if not models:
+        console.line("  (Ninguno reportado)")
+        return 0
+    rows = [[m["id"], m["status"], m["owned_by"]] for m in models]
+    console.print_table(["MODELO", "ESTADO", "PROVEEDOR"], rows)
+    return 0
+
+
+def _cmd_profile(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    sub_cmd = args.profile_cmd or "list"
+    if sub_cmd in {"list", "ls"}:
+        active, profiles = list_profiles(config.config_file)
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "config_file": str(config.config_file),
+                    "active": active or "default",
+                    "profiles": profiles,
+                }
+            )
+            return 0
+        console.header(f"Perfiles en {config.config_file}")
+        if not profiles:
+            console.line(
+                "  (Solo perfil 'default'; crea uno con 'llmctl profile set <nombre> ...')"
+            )
+            return 0
+        rows = []
+        for name, sec in sorted(profiles.items()):
+            mark = "*" if name == active else ""
+            url = str(sec.get("api_url") or "-")
+            bck = str(sec.get("backend") or "auto")
+            has_key = "sí" if sec.get("api_key") else "-"
+            rows.append([mark, name, url, bck, has_key])
+        console.print_table(["ACT", "PERFIL", "API URL", "BACKEND", "API KEY"], rows)
+        return 0
+
+    if sub_cmd == "set":
+        try:
+            saved = save_profile(
+                config.config_file,
+                args.name,
+                api_url=args.prof_api_url,
+                backend=args.prof_backend,
+                api_key=args.prof_api_key,
+                host=args.prof_host,
+                port=args.prof_port,
+                models_ini=args.prof_ini,
+                activate=args.use,
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"profile": args.name, "activated": args.use, "settings": saved})
+        else:
+            console.ok(f"Perfil '{args.name}' guardado en {config.config_file}.")
+            if args.use:
+                console.info(f"Perfil '{args.name}' activado.")
+        return 0
+
+    if sub_cmd == "use":
+        try:
+            active_name = set_active_profile(config.config_file, args.name)
+        except KeyError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"active": active_name})
+        else:
+            console.ok(f"Perfil activo: '{active_name}'.")
+        return 0
+
+    if sub_cmd == "rm":
+        removed = delete_profile(config.config_file, args.name)
+        if console.json_mode:
+            console.emit_json({"removed": removed, "name": args.name})
+        elif removed:
+            console.ok(f"Perfil '{args.name}' eliminado.")
+        else:
+            console.error(f"No existe el perfil '{args.name}' en {config.config_file}.")
+        return 0 if removed else 1
+
+    console.error(f"Acción de perfil desconocida: {sub_cmd}")
+    return 1
+
+
+def _cmd_server(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    sc = args.server_cmd or "info"
+    if sc == "info":
+        return server_install_info(config, console)
+    if sc == "install":
+        dest = Path(args.install_dir).expanduser() if args.install_dir else None
+        return install_llama_server(
+            config,
+            console,
+            tag=args.tag,
+            backend_pref=args.accel,
+            install_dir=dest,
+            dry_run=args.dry_run,
+            update_only_if_newer=False,
+        )
+    if sc == "update":
+        dest = Path(args.install_dir).expanduser() if args.install_dir else None
+        return install_llama_server(
+            config,
+            console,
+            tag=None,
+            backend_pref=args.accel,
+            install_dir=dest,
+            dry_run=args.dry_run,
+            update_only_if_newer=True,
+        )
+    console.error(f"Acción de server desconocida: {sc}")
+    return 1
 
 
 def _cmd_service_action(config: AppConfig, console: Console, action: str) -> int:
@@ -717,7 +1057,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         config_path=args.config,
         ini_override=args.ini,
         api_url_override=args.api_url,
+        api_key_override=args.api_key,
         backend_override=args.backend,
+        profile_override=args.profile,
         no_color=args.no_color,
     )
     console = Console(
@@ -749,6 +1091,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 hf_file=args.hf_file,
                 cpu_moe=args.cpu_moe,
                 n_cpu_moe=args.n_cpu_moe,
+                mmproj_url=args.mmproj_url,
+                auto_mmproj=args.auto_mmproj,
+                cpu_optimize=args.cpu_optimize,
+                no_restart=args.no_restart,
+            )
+
+        if cmd == "set":
+            return _cmd_set(
+                config,
+                console,
+                alias=args.alias,
+                pairs=args.pairs,
+                unset_keys=args.unset,
                 no_restart=args.no_restart,
             )
 
@@ -764,6 +1119,31 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd in {"ls", "list"}:
             return _cmd_ls(config, console, names_only=args.names_only)
+
+        if cmd == "ps":
+            return _cmd_ps(config, console)
+
+        if cmd == "chat":
+            return run_chat(
+                args.alias,
+                config,
+                console,
+                prompt=" ".join(args.prompt).strip(),
+                system_prompt=args.system,
+                temperature=args.temp,
+                max_tokens=args.max_tokens,
+                stream=not args.no_stream,
+            )
+
+        if cmd == "bench":
+            return run_benchmark(
+                args.aliases,
+                config,
+                console,
+                runs=args.runs,
+                max_tokens=args.max_tokens,
+                prompt=args.prompt,
+            )
 
         if cmd == "pull":
             return _cmd_pull(config, console, alias=args.alias)
@@ -809,6 +1189,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "service":
             return _cmd_service_action(config, console, args.action)
+
+        if cmd == "profile":
+            return _cmd_profile(config, console, args)
+
+        if cmd == "server":
+            return _cmd_server(config, console, args)
 
         if cmd == "skill":
             return _cmd_skill(config, console, args)
