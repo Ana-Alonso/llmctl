@@ -429,3 +429,235 @@ def test_chat_multimodal_files_no_think_and_repl_commands(
     assert "# Chat with `llama3`" in md_text
     assert "hello world" in md_text
     assert "Final answer!" in md_text
+
+
+def test_remote_gguf_range_inspection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    raw_file = _write_synthetic_gguf(
+        tmp_path / "remote.gguf",
+        arch="llama",
+        name="Llama-3.1-8B-Instruct",
+        file_type=15,
+        context_length=131072,
+        block_count=32,
+        embedding_length=4096,
+        head_count=32,
+        head_count_kv=8,
+    )
+    raw_bytes = raw_file.read_bytes()
+
+    class _FakeRangeResp:
+        def __init__(self, start: int, end: int) -> None:
+            slice_bytes = raw_bytes[start : end + 1]
+            self._data = slice_bytes
+            self.headers = {
+                "Content-Range": f"bytes {start}-{start + len(slice_bytes) - 1}/{len(raw_bytes)}"
+            }
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self) -> _FakeRangeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def _fake_urlopen(req: Any, timeout: Any = None) -> _FakeRangeResp:
+        rng = req.get_header("Range") or "bytes=0-262143"
+        parts = rng.replace("bytes=", "").split("-")
+        return _FakeRangeResp(int(parts[0]), int(parts[1]))
+
+    monkeypatch.setattr(gguf.urllib.request, "urlopen", _fake_urlopen)
+
+    info = gguf.parse_remote_gguf_url(
+        "https://huggingface.co/bartowski/Llama-3.1-8B-GGUF/resolve/main/Llama-Q4_K_M.gguf"
+    )
+    assert info.architecture == "llama"
+    assert info.name == "Llama-3.1-8B-Instruct"
+    assert info.context_length == 131072
+    assert info.file_size_bytes == len(raw_bytes)
+
+    # Also test `llmctl inspect org/repo:Q4_K_M --json` via mocked HF repo listing
+    from llmctl import hf as hf_mod
+
+    monkeypatch.setattr(
+        hf_mod,
+        "get_repo_ggufs",
+        lambda repo_id, vram, ram, token=None: (
+            [hf_mod.GgufCandidate("Llama-3.1-8B-Q4_K_M.gguf", 4.6, "100% GPU")],
+            [],
+        ),
+    )
+    assert cli.main(["inspect", "bartowski/Llama-3.1-8B-GGUF:Q4_K_M", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["remote"] is True
+    assert payload["gguf"]["architecture"] == "llama"
+    assert abs(payload["gguf"]["weights_gb"] - 4.6) < 0.05
+
+
+def test_env_and_integrate_commands(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ini = tmp_path / "models.ini"
+    add_preset(ini, "qwen3", "unsloth/Qwen3-GGUF")
+    add_preset(ini, "gemma3", "google/Gemma3-GGUF")
+
+    # env for bash, fish, powershell
+    assert cli.main(["env", "--shell", "bash", "--ini", str(ini), "--api-key", "sk-demo"]) == 0
+    bash_out = capsys.readouterr().out
+    assert "export OPENAI_BASE_URL=" in bash_out
+    assert "sk-demo" in bash_out
+    assert "LLMCTL_MODEL=qwen3" in bash_out
+
+    assert cli.main(["env", "--shell", "fish", "--ini", str(ini)]) == 0
+    assert "set -gx OPENAI_BASE_URL" in capsys.readouterr().out
+
+    assert cli.main(["env", "--shell", "powershell", "--ini", str(ini)]) == 0
+    assert "$env:OPENAI_BASE_URL =" in capsys.readouterr().out
+
+    # integrate for every supported tool + --write
+    for tool in ("opencode", "continue", "cline", "aider", "zed", "claude-code"):
+        assert cli.main(["integrate", tool, "--ini", str(ini), "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["tool"] == tool
+        assert "qwen3" in data["content"]
+
+    out_file = tmp_path / "opencode.json"
+    assert cli.main(["integrate", "opencode", "--ini", str(ini), "--write", str(out_file)]) == 0
+    assert out_file.is_file()
+    written = json.loads(out_file.read_text(encoding="utf-8"))
+    assert "qwen3" in written["provider"]["llmctl"]["models"]
+
+
+def test_import_lmstudio_jan_bench_markdown_and_top_slots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Zero-copy LM Studio & Jan importers
+    lms_dir = tmp_path / ".lmstudio" / "models" / "unsloth"
+    jan_dir = tmp_path / "jan" / "models" / "gemma"
+    _write_synthetic_gguf(lms_dir / "qwen-lmstudio-Q4_K_M.gguf")
+    _write_synthetic_gguf(jan_dir / "gemma-jan-Q4_K_M.gguf")
+
+    from llmctl import bench, importer, top
+
+    assert (
+        importer.resolve_lmstudio_models_dir(env={}, home=tmp_path)
+        == tmp_path / ".lmstudio" / "models"
+    )
+    assert importer.resolve_jan_models_dir(env={}, home=tmp_path) == tmp_path / "jan" / "models"
+
+    ini = tmp_path / "models.ini"
+    assert (
+        cli.main(
+            [
+                "import",
+                "lmstudio",
+                "--dir",
+                str(tmp_path / ".lmstudio" / "models"),
+                "--all",
+                "--no-restart",
+                "--ini",
+                str(ini),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    lms_res = json.loads(capsys.readouterr().out)
+    assert len(lms_res["added"]) == 1
+
+    assert (
+        cli.main(
+            [
+                "import",
+                "jan",
+                "--dir",
+                str(tmp_path / "jan" / "models"),
+                "--all",
+                "--no-restart",
+                "--ini",
+                str(ini),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    jan_res = json.loads(capsys.readouterr().out)
+    assert len(jan_res["added"]) == 1
+
+    # Bench --prompt-tokens + --markdown
+    long_prompt = bench.build_synthetic_prompt(512)
+    assert len(long_prompt) > 1000
+    monkeypatch.setattr(
+        bench,
+        "stream_sse_json",
+        lambda url, payload, **kw: iter(
+            [
+                {
+                    "choices": [{"delta": {"content": "ok"}}],
+                    "timings": {
+                        "prompt_per_second": 420.0,
+                        "predicted_per_second": 65.5,
+                        "predicted_n": 32,
+                    },
+                }
+            ]
+        ),
+    )
+    assert (
+        cli.main(
+            [
+                "bench",
+                "qwen-demo",
+                "--prompt-tokens",
+                "512",
+                "--markdown",
+                "--ini",
+                str(ini),
+            ]
+        )
+        == 0
+    )
+    md = capsys.readouterr().out
+    assert "| `qwen-demo` |" in md
+    assert "420.0" in md
+    assert "65.5" in md
+
+    # Top /slots telemetry
+    monkeypatch.setattr(
+        top,
+        "check_json_endpoint",
+        lambda url, **kw: (
+            True,
+            [{"id": 0, "is_processing": True}, {"id": 1, "is_processing": False}],
+        ),
+    )
+    cfg = load_config(config_path=tmp_path / "c.toml", ini_override=ini)
+    slots = top.fetch_server_slots(cfg)
+    assert len(slots) == 2
+
+    hw = HardwareInfo(
+        os_name="linux",
+        arch="x86_64",
+        ram_total_gb=16.0,
+        ram_available_gb=10.0,
+        ram_usable_gb=11.0,
+        vram_total_gb=0.0,
+        vram_used_gb=None,
+        vram_safe_gb=0.0,
+        cpu_cores_physical=4,
+        cpu_cores_logical=8,
+        gpus=[],
+    )
+    from llmctl.service.base import ServiceStatus
+
+    svc = ServiceStatus("process", True, True, cfg.api_root, detail="running")
+    rendered = "\n".join(top.format_snapshot_lines(cfg, hw, svc, [], slots=slots))
+    assert "1/2 active" in rendered

@@ -94,7 +94,7 @@ llmctl top                        # panel en vivo de VRAM/RAM/CPU y modelos carg
   - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva)
 - **Modelos y presets:**
   - `llmctl add [repo|archivo.gguf]` — Añade un modelo de Hugging Face o un `.gguf` local (`-i` búsqueda en vivo con selector de flechas, auto-`mmproj` y optimización CPU-only, `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
-  - `llmctl import ollama` — Importa a `models.ini` los modelos GGUF (y proyectores de visión) ya descargados por **Ollama** sin duplicar espacio en disco (`--all`, `--dir`, `--cpu-optimize`)
+  - `llmctl import ollama | lmstudio | jan` — Importa a `models.ini` modelos GGUF (y `mmproj`) ya descargados por **Ollama, LM Studio o Jan** sin duplicar espacio en disco (`--all`, `--dir`, `--cpu-optimize`)
   - `llmctl scan <carpeta>` — Escanea recursivamente cualquier carpeta (LM Studio, Jan, descargas) en busca de `.gguf` y los registra con `--add`
   - `llmctl show [alias]` — Muestra todas las opciones configuradas, el archivo `.gguf` en disco y resumen de cabecera GGUF (`--json`)
   - `llmctl set [alias] clave=valor [...] [--unset clave]` — Edita o elimina parámetros de un preset en `models.ini` de forma atómica (p. ej. `llmctl set qwen ctx-size=16384 threads=8`)
@@ -105,11 +105,11 @@ llmctl top                        # panel en vivo de VRAM/RAM/CPU y modelos carg
   - `llmctl pull [alias]` — Pre-descarga y carga un modelo vía `llama-server` con spinner de progreso en vivo
   - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
 - **Monitor, inspector GGUF, chat, benchmark y diagnóstico:**
-  - `llmctl inspect [alias|archivo.gguf]` — Lee metadatos GGUF v2/v3 (arquitectura, cuantización, capas, MoE, chat template) y calcula VRAM + KV cache real (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)
+  - `llmctl inspect [alias|archivo.gguf|org/repo[:quant]|url]` — Lee cabeceras GGUF v2/v3 locales **o remotas en Hugging Face vía HTTP `Range`** (sin descargar el modelo) y calcula VRAM + KV cache real (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)
   - `llmctl tune [alias]` — Calcula los ajustes óptimos (`ctx-size`, `n-gpu-layers`, `flash-attn`, cuantización KV, `threads`, `cpu-moe`) para tu hardware y los aplica con `--apply`
-  - `llmctl top` — Panel en vivo de VRAM/Metal/Vulkan, RAM, CPU, estado del servicio y modelos cargados con barras de color y atajos de teclado (`-n 1.5`, `--once`, `--json`)
+  - `llmctl top` — Panel en vivo de VRAM/Metal/Vulkan, RAM, CPU, telemetría `/slots`, estado del servicio y modelos cargados con barras de color y atajos de teclado (`-n 1.5`, `--once`, `--json`)
   - `llmctl chat [alias] [prompt...]` — Chat interactivo REPL (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`) o *one-shot* con streaming SSE, `--image`, `-f/--file`, `--no-think` y soporte de pipes (`git diff | llmctl chat qwen "revisa este diff"`)
-  - `llmctl bench <alias1> [alias2 ...]` — Compara TTFT, `prompt tok/s`, `gen tok/s` y VRAM entre modelos (`--runs N`, `--max-tokens N`, `--json`)
+  - `llmctl bench <alias1> [alias2 ...]` — Compara TTFT, `prompt tok/s`, `gen tok/s` y VRAM entre modelos (`--runs N`, `--max-tokens N`, `--prompt-tokens N`, `--markdown`, `--json`)
   - `llmctl test [alias]` — Suite auto-detectada (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)
   - `llmctl gpu` — Muestra VRAM/Metal/Vulkan, CPU (núcleos físicos/lógicos) y RAM (`--json`)
   - `llmctl free` — Libera VRAM vía API router (`/models/unload`) o reiniciando el router
@@ -121,6 +121,9 @@ llmctl top                        # panel en vivo de VRAM/RAM/CPU y modelos carg
   - `llmctl on | off | restart | status | logs [-n N] [--no-follow]`
   - `llmctl service install | uninstall | info`
   - `llmctl server install | update | info`
+- **Integración con editores y agentes de código:**
+  - `eval "$(llmctl env)"` — Exporta `OPENAI_BASE_URL`, `OPENAI_API_KEY` y `LLMCTL_MODEL` (`--shell bash|zsh|fish|powershell`)
+  - `llmctl integrate <opencode|continue|cline|aider|zed|claude-code> [--model alias] [--write ruta]` — Genera configuraciones listas con tus presets de `models.ini`
 - **Skills centralizadas (sin requerir `npx`):**
   - `llmctl skill add <owner/repo|url|ruta>` (`--skill <nombre>`, `--all`, opcional `--via-npx`)
   - `llmctl skill import | list | rm <nombre> | run <skill> <alias> [-p "prompt"] [-f archivo]`

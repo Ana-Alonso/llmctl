@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.hardware import HardwareInfo, detect_hardware
+from llmctl.http_client import check_json_endpoint
 from llmctl.service import select_backend
 from llmctl.service.base import ServiceStatus, list_router_models
 from llmctl.ui import Console, read_key_timeout, terminal_width
@@ -55,12 +57,25 @@ def collect_snapshot(config: AppConfig) -> tuple[HardwareInfo, ServiceStatus, li
     return hw, svc, models
 
 
+def fetch_server_slots(config: AppConfig, *, timeout: float = 1.2) -> list[dict[str, Any]]:
+    """Best-effort query of llama-server `/slots` endpoint for live inference slot telemetry."""
+    ok, payload = check_json_endpoint(
+        f"{config.api_root.rstrip('/')}/slots",
+        token=config.api_key,
+        timeout=timeout,
+    )
+    if not ok or not isinstance(payload, list):
+        return []
+    return [item for item in payload if isinstance(item, dict)]
+
+
 def format_snapshot_lines(
     config: AppConfig,
     hw: HardwareInfo,
     svc: ServiceStatus,
     models: list[dict[str, str]],
     *,
+    slots: list[dict[str, Any]] | None = None,
     console: Console | None = None,
     now_str: str | None = None,
     status_note: str = "",
@@ -137,6 +152,18 @@ def format_snapshot_lines(
             )
             lines.append(f"  {marker} {m['id']:<36}  {badge}")
 
+    if slots:
+        busy = sum(1 for s in slots if bool(s.get("is_processing")))
+        total_slots = len(slots)
+        slot_tone = "yellow" if busy > 0 else "dim"
+        slot_badge = (
+            console.badge(f"{busy}/{total_slots} active", slot_tone)
+            if console
+            else f"[{busy}/{total_slots} active]"
+        )
+        lines.append("")
+        lines.append(f"{_bold('Slots de inferencia')}  {slot_badge}")
+
     if status_note:
         lines.append("")
         lines.append(console.yellow(f"  {status_note}") if console else f"  {status_note}")
@@ -156,6 +183,7 @@ def run_top(
 
     if console.json_mode or once or not console.is_interactive():
         hw, svc, models = collect_snapshot(config)
+        slots = fetch_server_slots(config) if svc.api_reachable else []
         if console.json_mode:
             console.emit_json(
                 {
@@ -163,10 +191,11 @@ def run_top(
                     "hardware": hw.to_dict(),
                     "service": svc.to_dict(),
                     "models": models,
+                    "slots": slots,
                 }
             )
             return 0
-        for line in format_snapshot_lines(config, hw, svc, models, console=console):
+        for line in format_snapshot_lines(config, hw, svc, models, slots=slots, console=console):
             console.line(line)
         return 0
 
@@ -179,8 +208,9 @@ def run_top(
 
         while True:
             hw, svc, models = collect_snapshot(config)
+            slots = fetch_server_slots(config) if svc.api_reachable else []
             lines = format_snapshot_lines(
-                config, hw, svc, models, console=console, status_note=status_note
+                config, hw, svc, models, slots=slots, console=console, status_note=status_note
             )
             footer = console.dim("Teclas: [q] salir  [r] refrescar  [f] liberar VRAM")
             frame = "\n".join(lines) + f"\n\n{footer}\n"

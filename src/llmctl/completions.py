@@ -33,6 +33,8 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
     ("service", "Instalar, desinstalar o inspeccionar el backend de servicio"),
     ("skill", "Gestionar, importar y ejecutar skills centralizadas"),
+    ("env", "Exportar variables OPENAI_BASE_URL / OPENAI_API_KEY para tu shell"),
+    ("integrate", "Generar config para opencode, continue, cline, aider, zed, claude-code"),
     ("init", "Asistente interactivo de configuración inicial"),
     ("completion", "Generar autocompletado para bash, zsh, fish o powershell"),
     ("help", "Mostrar ayuda agrupada de comandos"),
