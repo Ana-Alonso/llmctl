@@ -17,18 +17,14 @@ Descarga el paquete desde la pestaña **Releases** de GitHub (`v0.1.0`) o instá
 
 ```bash
 sudo dnf install ./llmctl-0.1.0-1.fc44.noarch.rpm
-
 ```
 
-Si compilaste los paquetes en local desde el repositorio:
+Si compilaste el paquete en local desde el repositorio:
 
 ```bash
 ~/llmctl/packaging/build.sh
 sudo dnf install ./packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm
-
 ```
-
-*(En sistemas Debian/Ubuntu con un `.deb` generado o descargado: `sudo apt install ./llmctl_0.1.0_all.deb`.)*
 
 ### 2. Instalar desde el repositorio con `install.sh`
 
@@ -36,14 +32,12 @@ sudo dnf install ./packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm
 git clone [https://github.com/Ana-Alonso/llmctl.git](https://github.com/Ana-Alonso/llmctl.git) ~/llmctl
 cd ~/llmctl
 ./install.sh
-
 ```
 
 Opciones de `install.sh`:
-
-* `./install.sh` — Copia binarios a `~/.local/bin`, autocompletado Zsh a `~/.zsh/completions/_llmctl` y crea `~/.config/llama.cpp/models.ini` si no existe.
-* `./install.sh --link` — Crea enlaces simbólicos en lugar de copiar archivos.
-* `./install.sh --uninstall` — Elimina binarios y autocompletado (conserva `models.ini` y caché).
+- `./install.sh` — Copia binarios a `~/.local/bin`, autocompletado Zsh a `~/.zsh/completions/_llmctl` y crea `~/.config/llama.cpp/models.ini` si no existe.
+- `./install.sh --link` — Crea enlaces simbólicos en lugar de copiar archivos.
+- `./install.sh --uninstall` — Elimina binarios y autocompletado (conserva `models.ini` y caché).
 
 ## Verificación tras instalar
 
@@ -51,15 +45,28 @@ Opciones de `install.sh`:
 llmctl --help
 llmctl doctor
 llmctl status
-
 ```
 
 ## Comandos principales
 
-* **Modelos:** `llmctl add [repo]`, `llmctl rm [alias] [--purge]`, `llmctl ls`, `llmctl pull <alias>`, `llmctl clean`
-* **Pruebas y hardware:** `llmctl test <alias>`, `llmctl gpu`, `llmctl doctor`, `llmctl free`
-* **Servicio (`systemd --user`):** `llmctl on`, `llmctl off`, `llmctl restart`, `llmctl status`, `llmctl logs`, `llmctl config`
-* **Interactivo y ayuda:** `llmctl -i` / `--interactive`, `llmctl -h` / `--help`
+- **Modelos:** `llmctl add [repo]`, `llmctl rm [alias] [--purge]`, `llmctl ls`, `llmctl pull <alias>`, `llmctl clean`
+- **Pruebas y hardware:** `llmctl test <alias>`, `llmctl gpu`, `llmctl doctor`, `llmctl free`
+- **Servicio (`systemd --user`):** `llmctl on`, `llmctl off`, `llmctl restart`, `llmctl status`, `llmctl logs`, `llmctl config`
+- **Interactivo y ayuda:** `llmctl -i` / `--interactive`, `llmctl -h` / `--help`
+
+## Uso con Cline
+
+`llmctl` gestiona `llama-server` y los presets de `~/.config/llama.cpp/models.ini`, por lo que puedes conectar **Cline** al endpoint local del servidor:
+
+1. Inicia el servicio y comprueba su estado:
+
+```bash
+llmctl on
+llmctl status
+```
+
+2. En los ajustes de proveedor de **Cline**, selecciona un proveedor compatible con API local/OpenAI (`OpenAI Compatible` o similar según tu versión de Cline) y apunta la **Base URL** a tu instancia de `llama-server` (por ejemplo `http://127.0.0.1:8080/v1`, ajustando host y puerto según tu configuración de `systemd`).
+3. Indica el nombre o alias del modelo configurado en `~/.config/llama.cpp/models.ini` (por ejemplo `qwen3-coder-30b` o `qwen3.6-35b-vision`) y prueba la conexión desde el chat de Cline.
 
 ## Estructura del repositorio
 
@@ -74,9 +81,7 @@ llmctl/
 ├── systemd/
 │   └── llama-server.service
 ├── packaging/
-│   ├── build.sh        # Construcción de artefactos .rpm y .deb
-│   ├── rpm/llmctl.spec
-│   └── deb/DEBIAN/control
+│   ├── build.sh        # Construcción de artefactos de empaquetado
+│   └── rpm/llmctl.spec
 └── install.sh
-
 ```
