@@ -11,7 +11,26 @@ Gestor CLI en Bash y Python para administrar modelos GGUF, presets del router de
 
 ## Instalación nativa
 
-### Desde el repositorio (`install.sh`)
+### 1. Instalar desde la release `v0.1.0` (RPM en Fedora)
+
+Descarga el paquete desde la pestaña **Releases** de GitHub (`v0.1.0`) o instálalo directamente:
+
+```bash
+sudo dnf install ./llmctl-0.1.0-1.fc44.noarch.rpm
+
+```
+
+Si compilaste los paquetes en local desde el repositorio:
+
+```bash
+~/llmctl/packaging/build.sh
+sudo dnf install ./packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm
+
+```
+
+*(En sistemas Debian/Ubuntu con un `.deb` generado o descargado: `sudo apt install ./llmctl_0.1.0_all.deb`.)*
+
+### 2. Instalar desde el repositorio con `install.sh`
 
 ```bash
 git clone [https://github.com/Ana-Alonso/llmctl.git](https://github.com/Ana-Alonso/llmctl.git) ~/llmctl
@@ -26,17 +45,14 @@ Opciones de `install.sh`:
 * `./install.sh --link` — Crea enlaces simbólicos en lugar de copiar archivos.
 * `./install.sh --uninstall` — Elimina binarios y autocompletado (conserva `models.ini` y caché).
 
-### Empaquetado (`.rpm` y `.deb`)
-
-Genera los paquetes desde el repositorio con:
+## Verificación tras instalar
 
 ```bash
-~/llmctl/packaging/build.sh
+llmctl --help
+llmctl doctor
+llmctl status
 
 ```
-
-* **Fedora / RPM:** `sudo dnf install ./packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm`
-* **Debian / Ubuntu (`.deb`):** `sudo apt install ./packaging/dist/llmctl_0.1.0_all.deb`
 
 ## Comandos principales
 
