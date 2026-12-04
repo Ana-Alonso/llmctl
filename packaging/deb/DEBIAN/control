@@ -1,0 +1,8 @@
+Package: llmctl
+Version: 0.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: bash, python3, curl, procps
+Maintainer: Ana Alonso <ana@example.com>
+Description: CLI helper to manage local LLM presets and llama-server via systemd

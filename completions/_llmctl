@@ -1,0 +1,91 @@
+#compdef llmctl
+
+_llmctl_aliases() {
+  local ini="${LLM_INI_PATH:-$HOME/.config/llama.cpp/models.ini}"
+  [ -f "$ini" ] || return 0
+  local -a aliases
+  aliases=(${(f)"$(awk -F'[][]' '/^\[[^]]+\]/{print $2}' "$ini")"})
+  (( ${#aliases} )) && _describe 'modelo' aliases
+}
+
+_llmctl_skills() {
+  local store="$HOME/.config/llmctl/skills"
+  [ -d "$store" ] || return 0
+  local -a skills
+  for d in "$store"/*(/N); do
+    [ -f "$d/SKILL.md" ] && skills+=("${d:t}")
+  done
+  (( ${#skills} )) && _describe 'skill' skills
+}
+
+_llmctl() {
+  local curcontext="$curcontext" state line
+  typeset -A opt_args
+
+  _arguments -C \
+    '1:comando:->cmds' \
+    '*::arg:->args'
+
+  case "$state" in
+    cmds)
+      local -a subcmds
+      subcmds=(
+        'on:Iniciar el servicio llama-server'
+        'off:Detener el servicio llama-server'
+        'restart:Reiniciar el servicio llama-server'
+        'status:Ver estado del servicio y modelos'
+        'ps:Ver modelos cargados y procesos'
+        'logs:Ver logs de llama-server'
+        'add:Añadir o buscar modelos en Hugging Face'
+        'rm:Eliminar un modelo configurado'
+        'test:Probar capacidades y rendimiento de un modelo'
+        'skill:Gestionar e importar skills centralizadas'
+        'gpu:Ver uso actual de VRAM y RAM'
+        'doctor:Comprobar dependencias y entorno'
+        'clean:Limpiar caché o temporales'
+      )
+      _describe 'subcomando' subcmds
+      ;;
+    args)
+      case "$line[1]" in
+        test)
+          if (( CURRENT == 2 )); then
+            _llmctl_aliases
+          else
+            local -a flags
+            flags=(
+              '--text:Probar generación de texto o razonamiento'
+              '--vision:Probar visión con imagen y mmproj'
+              '--tools:Probar tool calling / function calling'
+              '--embed:Probar embeddings en /v1/embeddings'
+              '--fim:Probar autocompletado en /infill'
+              '--all:Ejecutar toda la batería de tests'
+            )
+            _describe 'flag' flags
+          fi
+          ;;
+        rm)
+          (( CURRENT == 2 )) && _llmctl_aliases
+          ;;
+        skill)
+          if (( CURRENT == 2 )); then
+            local -a s_cmds
+            s_cmds=(
+              'add:Descargar skill desde repo o URL'
+              'list:Listar skills centralizadas'
+              'import:Importar skills locales existentes al almacén central'
+              'run:Ejecutar una skill contra el servidor LLM'
+            )
+            _describe 'acción' s_cmds
+          elif (( CURRENT == 3 )) && [[ "$line[2]" == "run" ]]; then
+            _llmctl_skills
+          elif (( CURRENT == 4 )) && [[ "$line[2]" == "run" ]]; then
+            _llmctl_aliases
+          fi
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_llmctl "$@"
