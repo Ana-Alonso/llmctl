@@ -43,7 +43,7 @@ jobs:
           sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${WHL_SHA}/g" \
             packaging/scoop/llmctl.json.in > release-artifacts/llmctl.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-artifacts
           path: release-artifacts/*
@@ -58,7 +58,7 @@ jobs:
       - name: Build .deb
         run: ./packaging/build.sh deb
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: deb-artifacts
           path: packaging/dist/*.deb
@@ -78,7 +78,7 @@ jobs:
       - name: Build .rpm
         run: ./packaging/build.sh rpm
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rpm-artifacts
           path: packaging/dist/*.rpm
