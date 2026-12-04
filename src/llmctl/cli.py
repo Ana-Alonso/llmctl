@@ -1525,9 +1525,18 @@ def _cmd_ps(config: AppConfig, console: Console) -> int:
 
 
 def _redact_profile_entry(entry: dict[str, object]) -> dict[str, object]:
-    safe = dict(entry)
-    if safe.get("api_key"):
-        safe["api_key"] = "***REDACTED***"
+    allowed = (
+        "api_url",
+        "backend",
+        "host",
+        "port",
+        "models_ini",
+        "binary",
+        "models_max",
+        "extra_args",
+    )
+    safe: dict[str, object] = {k: entry[k] for k in allowed if k in entry and entry[k] is not None}
+    safe["has_api_key"] = bool(entry.get("has_api_key") or entry.get("api_key"))
     return safe
 
 

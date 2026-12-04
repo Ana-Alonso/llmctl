@@ -475,6 +475,27 @@ def list_profiles(config_file: Path) -> tuple[str, dict[str, dict[str, Any]]]:
     return active, profiles
 
 
+_PUBLIC_PROFILE_KEYS = (
+    "api_url",
+    "backend",
+    "host",
+    "port",
+    "models_ini",
+    "binary",
+    "models_max",
+    "extra_args",
+)
+
+
+def _public_profile_summary(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a new dict with only non-sensitive profile fields (never exposes api_key)."""
+    summary: dict[str, Any] = {
+        key: entry[key] for key in _PUBLIC_PROFILE_KEYS if key in entry and entry[key] is not None
+    }
+    summary["has_api_key"] = bool(entry.get("api_key"))
+    return summary
+
+
 def save_profile(
     config_file: Path,
     name: str,
@@ -487,7 +508,7 @@ def save_profile(
     models_ini: str | None = None,
     activate: bool = False,
 ) -> dict[str, Any]:
-    """Create or update a named profile in config.toml."""
+    """Create or update a named profile in config.toml and return a redacted summary."""
     clean = name.strip()
     if not clean or clean in {"active", "default"} or any(c.isspace() or c in ".[]" for c in clean):
         raise ValueError(f"Nombre de perfil inválido: {name!r}")
@@ -515,7 +536,7 @@ def save_profile(
         profiles_sec["active"] = clean
     raw["profiles"] = profiles_sec
     _save_toml_file(config_file, raw)
-    return entry
+    return _public_profile_summary(entry)
 
 
 def set_active_profile(config_file: Path, name: str) -> str:
