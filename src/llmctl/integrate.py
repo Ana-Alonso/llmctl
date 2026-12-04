@@ -11,7 +11,15 @@ from llmctl.i18n import tr
 from llmctl.presets import list_presets
 from llmctl.ui import Console
 
-SUPPORTED_INTEGRATIONS = ("opencode", "continue", "cline", "aider", "zed", "claude-code")
+SUPPORTED_INTEGRATIONS = (
+    "opencode",
+    "continue",
+    "cline",
+    "aider",
+    "zed",
+    "claude-code",
+    "llama-swap",
+)
 
 
 def render_shell_env(
@@ -136,6 +144,30 @@ def render_tool_integration(
             "claude",
         ]
         return "shell environment (llama-server Anthropic endpoint)", "sh", "\n".join(lines) + "\n"
+
+    if name == "llama-swap":
+        srv_bin = str(config.server_binary) if config.server_binary else "llama-server"
+        lines = ["healthCheckTimeout: 120", "models:"]
+        for p in presets:
+            cmd_parts = [srv_bin, "--port", "${PORT}"]
+            if p.model_path:
+                cmd_parts.extend(["-m", p.model_path])
+            elif p.hf_repo:
+                cmd_parts.extend(["-hf", p.hf_repo])
+            if p.hf_file:
+                cmd_parts.extend(["--hf-file", p.hf_file])
+            for opt_k, opt_v in p.options.items():
+                if opt_k in {"model", "hf-repo", "hf-file"}:
+                    continue
+                if opt_v.lower() == "true":
+                    cmd_parts.append(f"--{opt_k}")
+                else:
+                    cmd_parts.extend([f"--{opt_k}", opt_v])
+            cmd_str = " ".join(shlex.quote(tok) if " " in tok else tok for tok in cmd_parts)
+            lines.extend([f"  {p.name}:", f"    cmd: {cmd_str}"])
+        if not presets:
+            lines.extend([f"  {primary}:", f"    cmd: {srv_bin} --port ${{PORT}}"])
+        return "config.yaml (llama-swap)", "yaml", "\n".join(lines) + "\n"
 
     raise ValueError(
         tr(

@@ -9,6 +9,7 @@ from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.hardware import HardwareInfo, detect_hardware
+from llmctl.history import get_previous_bench, record_bench_result
 from llmctl.http_client import HttpError, stream_sse_json
 from llmctl.ui import Console
 
@@ -81,6 +82,7 @@ class BenchResult:
     gen_tps: float
     tokens_generated: int
     vram_used_gb: float | None = None
+    delta_gen_pct: float | None = None
     error: str = ""
 
     def to_dict(self) -> dict[str, object]:
@@ -209,11 +211,25 @@ def run_benchmark(
     for alias in aliases:
         if not console.json_mode and not markdown:
             console.info(f"Midendo [{alias}] ({runs} ejecución/es, max_tokens={max_tokens})...")
-        results.append(
-            benchmark_alias(
-                alias, config, runs=runs, max_tokens=max_tokens, prompt=effective_prompt
-            )
+        prev = get_previous_bench(config, alias)
+        res = benchmark_alias(
+            alias, config, runs=runs, max_tokens=max_tokens, prompt=effective_prompt
         )
+        if res.ok:
+            if prev is not None and prev.gen_tps > 0:
+                res.delta_gen_pct = round(((res.gen_tps - prev.gen_tps) / prev.gen_tps) * 100.0, 1)
+            record_bench_result(
+                config,
+                alias=res.alias,
+                runs=res.runs,
+                max_tokens=max_tokens,
+                prompt_tokens=prompt_tokens,
+                ttft_s=res.ttft_s,
+                prompt_tps=res.prompt_tps,
+                gen_tps=res.gen_tps,
+                vram_used_gb=res.vram_used_gb,
+            )
+        results.append(res)
 
     all_ok = all(r.ok for r in results)
     if console.json_mode:
@@ -245,12 +261,16 @@ def run_benchmark(
             rows.append([r.alias, "ERROR", "-", "-", "-", r.error[:40]])
             continue
         vram_str = f"{r.vram_used_gb:.2f} GiB" if r.vram_used_gb is not None else "N/A"
+        delta_s = ""
+        if r.delta_gen_pct is not None:
+            sign = "+" if r.delta_gen_pct >= 0 else ""
+            delta_s = f" ({sign}{r.delta_gen_pct:.1f}%)"
         rows.append(
             [
                 r.alias,
                 f"{r.ttft_s:.2f}s",
                 f"{r.prompt_tps:.1f} tok/s",
-                f"{r.gen_tps:.1f} tok/s",
+                f"{r.gen_tps:.1f} tok/s{delta_s}",
                 f"{r.elapsed_s:.2f}s",
                 vram_str,
             ]

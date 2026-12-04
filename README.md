@@ -108,8 +108,11 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl inspect [alias|file.gguf|org/repo[:quant]|url]` — Parse local **or remote Hugging Face** GGUF v2/v3 headers via HTTP `Range` (zero download!) and compute exact VRAM + KV-cache fit (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)
   - `llmctl tune [alias]` — Compute optimal `ctx-size`, `n-gpu-layers`, `flash-attn`, KV quantization, `threads`, and `cpu-moe` for your hardware and apply with `--apply`
   - `llmctl top` — Live dashboard for VRAM/Metal/Vulkan, RAM, CPU, `/slots` telemetry, service status, and loaded models with color-coded bars and live hotkeys (`-n 1.5`, `--once`, `--json`)
-  - `llmctl chat [alias] [prompt...]` — Interactive REPL (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`) or one-shot SSE streaming chat with `--image`, `-f/--file`, `--no-think`, and pipe support (`git diff | llmctl chat qwen "review this diff"`)
-  - `llmctl bench <alias1> [alias2 ...]` — Compare TTFT, `prompt tok/s`, `gen tok/s`, and VRAM across models (`--runs N`, `--max-tokens N`, `--prompt-tokens N`, `--markdown`, `--json`)
+  - `llmctl chat [alias] [prompt...]` — Interactive REPL (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`) or one-shot SSE streaming chat with `--image`, `-f/--file`, `--no-think`, `--no-log`, and pipe support (`git diff | llmctl chat qwen "review this diff"`)
+  - `llmctl cmd <task...>` — Natural-language shell command assistant tailored to your OS/shell with `--explain` and safe confirmation before running
+  - `llmctl history [--search text] [--bench] [--clear]` — Search local SQLite (`0600`) chat and benchmark history
+  - `llmctl validate` — Static linter for `models.ini` catching router-only CLI flags, key typos, missing files, and VRAM OOM risks
+  - `llmctl bench <alias1> [alias2 ...]` — Compare TTFT, `prompt tok/s`, `gen tok/s` (with delta vs previous run), and VRAM across models (`--runs N`, `--max-tokens N`, `--prompt-tokens N`, `--markdown`, `--json`)
   - `llmctl test [alias]` — Auto-detected capability test suite (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)
   - `llmctl gpu` — Inspect VRAM/Metal/Vulkan, physical/logical CPU cores, and RAM (`--json`)
   - `llmctl free` — Unload models via `/models/unload` or restart the router to reclaim VRAM
@@ -123,7 +126,7 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl server install | update | info`
 - **Editor & Coding-Agent Integrations:**
   - `eval "$(llmctl env)"` — Export `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `LLMCTL_MODEL` (`--shell bash|zsh|fish|powershell`)
-  - `llmctl integrate <opencode|continue|cline|aider|zed|claude-code> [--model alias] [--write path]` — Generate ready-to-use configs populated from your `models.ini` presets
+  - `llmctl integrate <opencode|continue|cline|aider|zed|claude-code|llama-swap> [--model alias] [--write path]` — Generate ready-to-use configs populated from your `models.ini` presets
 - **Centralized Skills (no `npx` required):**
   - `llmctl skill add <owner/repo|url|path>` (`--skill <name>`, `--all`, optional `--via-npx`)
   - `llmctl skill import | list | rm <name> | run <skill> <alias> [-p "prompt"] [-f file]`

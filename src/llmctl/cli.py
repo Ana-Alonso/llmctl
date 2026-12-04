@@ -43,6 +43,7 @@ from llmctl.gguf import (
 )
 from llmctl.hardware import detect_hardware
 from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
+from llmctl.history import run_history
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import resolve_lang, set_lang, tr
 from llmctl.importer import (
@@ -63,10 +64,12 @@ from llmctl.presets import (
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
 from llmctl.service.base import list_router_models
+from llmctl.shell_cmd import run_shell_cmd_assistant
 from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
 from llmctl.tester import run_test_suite
 from llmctl.top import run_top
 from llmctl.ui import Console, SelectOption, open_in_editor, suggest_closest
+from llmctl.validator import run_validate
 
 ALL_KNOWN_COMMANDS = [
     "add",
@@ -76,6 +79,9 @@ ALL_KNOWN_COMMANDS = [
     "clone",
     "inspect",
     "tune",
+    "validate",
+    "cmd",
+    "history",
     "rm",
     "borrar",
     "ls",
@@ -209,6 +215,20 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     ),
                 ),
                 (
+                    "cmd <tarea>",
+                    tr(
+                        "Asistente de comandos shell en lenguaje natural (con confirmación)",
+                        "Natural-language shell command generator (with safe confirmation)",
+                    ),
+                ),
+                (
+                    "history",
+                    tr(
+                        "Buscar historial local SQLite de chats y benchmarks",
+                        "Search local SQLite chat & benchmark history",
+                    ),
+                ),
+                (
                     "test [alias]",
                     tr(
                         "Suite auto-detectada (texto, visión, tools, embed, FIM)",
@@ -267,6 +287,13 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Diagnosticar entorno, binario, hardware y servicio",
                         "Diagnose environment, binary, hardware, and service",
+                    ),
+                ),
+                (
+                    "validate",
+                    tr(
+                        "Auditar models.ini (flags de router, typos, rutas y riesgo OOM)",
+                        "Lint models.ini (router flags, typos, broken paths & OOM risks)",
                     ),
                 ),
             ],
@@ -748,6 +775,46 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--no-stream", action="store_true", help="Desactivar streaming SSE")
     p_chat.add_argument(
         "--no-think", action="store_true", help="Ocultar bloques de razonamiento [Thinking]"
+    )
+    p_chat.add_argument(
+        "--no-log", action="store_true", help="No guardar este turno en el historial SQLite"
+    )
+
+    # cmd (shell assistant)
+    p_cmd = sub.add_parser(
+        "cmd",
+        parents=[shared],
+        help="Traducir lenguaje natural a un comando de shell para tu SO",
+    )
+    p_cmd.add_argument("task", nargs="+", help="Descripción de la tarea en lenguaje natural")
+    p_cmd.add_argument("-m", "--model", dest="cmd_model", help="Alias del modelo a usar")
+    p_cmd.add_argument("--run", dest="execute", action="store_true", help="Confirmar y ejecutar")
+    p_cmd.add_argument("--explain", action="store_true", help="Pedir explicación breve del comando")
+
+    # history
+    p_hist = sub.add_parser(
+        "history",
+        parents=[shared],
+        help="Consultar o buscar en el historial local SQLite (chats y benchmarks)",
+    )
+    p_hist.add_argument("-n", "--limit", type=int, default=20, help="Máximo de entradas")
+    p_hist.add_argument("-m", "--model", dest="hist_model", help="Filtrar por alias de modelo")
+    p_hist.add_argument("-s", "--search", help="Buscar texto en prompts y respuestas")
+    p_hist.add_argument(
+        "--bench", dest="show_bench", action="store_true", help="Mostrar historial de benchmarks"
+    )
+    p_hist.add_argument("--clear", action="store_true", help="Borrar base de datos de historial")
+
+    # validate
+    p_val = sub.add_parser(
+        "validate",
+        parents=[shared],
+        help="Auditar models.ini contra flags ignorados, typos, rutas rotas y riesgo OOM",
+    )
+    p_val.add_argument(
+        "--no-vram",
+        action="store_true",
+        help="Omitir comprobación de ajuste VRAM/GGUF",
     )
 
     # bench
@@ -2439,9 +2506,42 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_tokens=args.max_tokens,
                 stream=not args.no_stream,
                 show_thinking=not args.no_think,
+                log_history=not args.no_log,
                 files=[Path(f).expanduser() for f in args.files],
                 images=[Path(i).expanduser() for i in args.images],
             )
+
+        if cmd == "cmd":
+            alias = _pick_alias_if_missing(
+                config,
+                console,
+                args.cmd_model,
+                title=tr("Elige modelo para generar el comando", "Choose model for shell command"),
+            )
+            if not alias:
+                return 1
+            return run_shell_cmd_assistant(
+                alias,
+                " ".join(args.task),
+                config,
+                console,
+                execute=args.execute,
+                explain=args.explain,
+            )
+
+        if cmd == "history":
+            return run_history(
+                config,
+                console,
+                limit=args.limit,
+                alias=args.hist_model,
+                search=args.search,
+                show_bench=args.show_bench,
+                clear=args.clear,
+            )
+
+        if cmd == "validate":
+            return run_validate(config, console, check_vram=not args.no_vram)
 
         if cmd == "bench":
             return run_benchmark(
