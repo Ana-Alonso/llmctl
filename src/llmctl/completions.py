@@ -1,0 +1,272 @@
+"""Shell completion generators for Bash, Zsh, Fish, and PowerShell."""
+
+from __future__ import annotations
+
+SUBCOMMANDS: list[tuple[str, str]] = [
+    ("add", "Añadir o buscar modelos GGUF en Hugging Face"),
+    ("rm", "Eliminar un preset y opcionalmente su caché"),
+    ("ls", "Listar presets configurados y tamaño de caché"),
+    ("pull", "Pre-descargar y cargar un modelo vía llama-server"),
+    ("clean", "Detectar y limpiar modelos huérfanos en caché"),
+    ("test", "Probar capacidades y velocidad de un modelo"),
+    ("gpu", "Mostrar uso de VRAM/Metal y RAM"),
+    ("doctor", "Comprobar dependencias, hardware y servicio"),
+    ("free", "Descargar modelo activo de la VRAM"),
+    ("on", "Iniciar llama-server"),
+    ("off", "Detener llama-server"),
+    ("restart", "Reiniciar llama-server"),
+    ("status", "Ver estado del servicio y del endpoint"),
+    ("logs", "Mostrar logs de llama-server"),
+    ("config", "Abrir o inspeccionar models.ini / config.toml"),
+    ("service", "Instalar, desinstalar o inspeccionar el backend de servicio"),
+    ("skill", "Gestionar, importar y ejecutar skills centralizadas"),
+    ("completion", "Generar autocompletado para bash, zsh, fish o powershell"),
+]
+
+TEST_FLAGS = ["--text", "--vision", "--tools", "--embed", "--fim", "--all"]
+SKILL_SUBCOMMANDS = ["add", "import", "list", "rm", "run"]
+SERVICE_SUBCOMMANDS = ["install", "uninstall", "info"]
+SHELLS = ["bash", "zsh", "fish", "powershell"]
+
+
+def generate_bash() -> str:
+    cmds = " ".join(name for name, _ in SUBCOMMANDS)
+    test_flags = " ".join(TEST_FLAGS)
+    skill_cmds = " ".join(SKILL_SUBCOMMANDS)
+    service_cmds = " ".join(SERVICE_SUBCOMMANDS)
+    shells = " ".join(SHELLS)
+    return f"""# Bash completion for llmctl
+_llmctl_aliases() {{
+    llmctl ls --names-only 2>/dev/null
+}}
+
+_llmctl_skills() {{
+    llmctl skill list --names-only 2>/dev/null
+}}
+
+_llmctl_complete() {{
+    local cur prev cmd
+    COMPREPLY=()
+    cur="${{COMP_WORDS[COMP_CWORD]}}"
+    prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+    cmd="${{COMP_WORDS[1]}}"
+
+    if [[ $COMP_CWORD -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "{cmds} --help --version --interactive --json" -- "$cur") )
+        return 0
+    fi
+
+    case "$cmd" in
+        rm|borrar|pull)
+            COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
+            ;;
+        test)
+            if [[ $COMP_CWORD -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "{test_flags}" -- "$cur") )
+            fi
+            ;;
+        skill)
+            if [[ $COMP_CWORD -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "{skill_cmds}" -- "$cur") )
+            elif [[ $COMP_CWORD -eq 3 && ( "${{COMP_WORDS[2]}}" == "run" || "${{COMP_WORDS[2]}}" == "rm" ) ]]; then
+                COMPREPLY=( $(compgen -W "$(_llmctl_skills)" -- "$cur") )
+            elif [[ $COMP_CWORD -eq 4 && "${{COMP_WORDS[2]}}" == "run" ]]; then
+                COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
+            fi
+            ;;
+        service)
+            COMPREPLY=( $(compgen -W "{service_cmds}" -- "$cur") )
+            ;;
+        completion)
+            COMPREPLY=( $(compgen -W "{shells}" -- "$cur") )
+            ;;
+    esac
+}}
+
+complete -F _llmctl_complete llmctl
+"""
+
+
+def generate_zsh() -> str:
+    entries = "\n".join(f"        '{name}:{desc}'" for name, desc in SUBCOMMANDS)
+    return f"""#compdef llmctl
+
+_llmctl_aliases() {{
+  local -a aliases
+  aliases=(${{(f)"$(llmctl ls --names-only 2>/dev/null)"}})
+  (( ${{#aliases}} )) && _describe 'modelo' aliases
+}}
+
+_llmctl_skills() {{
+  local -a skills
+  skills=(${{(f)"$(llmctl skill list --names-only 2>/dev/null)"}})
+  (( ${{#skills}} )) && _describe 'skill' skills
+}}
+
+_llmctl() {{
+  local curcontext="$curcontext" state line
+  typeset -A opt_args
+
+  _arguments -C \\
+    '1:comando:->cmds' \\
+    '*::arg:->args'
+
+  case "$state" in
+    cmds)
+      local -a subcmds
+      subcmds=(
+{entries}
+      )
+      _describe 'subcomando' subcmds
+      ;;
+    args)
+      case "$line[1]" in
+        rm|borrar|pull)
+          (( CURRENT == 2 )) && _llmctl_aliases
+          ;;
+        test)
+          if (( CURRENT == 2 )); then
+            _llmctl_aliases
+          else
+            local -a flags
+            flags=(
+              '--text:Probar generación de texto o razonamiento'
+              '--vision:Probar visión con imagen y mmproj'
+              '--tools:Probar tool calling / function calling'
+              '--embed:Probar embeddings en /v1/embeddings'
+              '--fim:Probar autocompletado en /infill'
+              '--all:Ejecutar toda la batería de tests'
+            )
+            _describe 'flag' flags
+          fi
+          ;;
+        skill)
+          if (( CURRENT == 2 )); then
+            local -a s_cmds
+            s_cmds=(
+              'add:Instalar skill desde GitHub o ruta local'
+              'import:Importar skills locales al almacén central'
+              'list:Listar skills instaladas'
+              'rm:Eliminar una skill instalada'
+              'run:Ejecutar una skill contra el servidor LLM'
+            )
+            _describe 'acción' s_cmds
+          elif (( CURRENT == 3 )) && [[ "$line[2]" == "run" || "$line[2]" == "rm" ]]; then
+            _llmctl_skills
+          elif (( CURRENT == 4 )) && [[ "$line[2]" == "run" ]]; then
+            _llmctl_aliases
+          fi
+          ;;
+        service)
+          local -a svc_cmds
+          svc_cmds=(
+            'install:Instalar definición de servicio del SO'
+            'uninstall:Eliminar definición de servicio del SO'
+            'info:Mostrar detalles del backend activo'
+          )
+          _describe 'servicio' svc_cmds
+          ;;
+        completion)
+          local -a shells
+          shells=('bash' 'zsh' 'fish' 'powershell')
+          _describe 'shell' shells
+          ;;
+      esac
+      ;;
+  esac
+}}
+
+_llmctl "$@"
+"""
+
+
+def generate_fish() -> str:
+    lines = ["# Fish completion for llmctl"]
+    for name, desc in SUBCOMMANDS:
+        escaped = desc.replace("'", "\\'")
+        lines.append(f"complete -c llmctl -n '__fish_use_subcommand' -a '{name}' -d '{escaped}'")
+    lines.extend(
+        [
+            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull test' -a '(llmctl ls --names-only 2>/dev/null)'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from test' -l text -d 'Test de texto'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from test' -l vision -d 'Test de visión'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from test' -l tools -d 'Test de tools'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from test' -l embed -d 'Test de embeddings'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from test' -l fim -d 'Test FIM /infill'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from test' -l all -d 'Todos los tests'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from skill' -a 'add import list rm run'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from service' -a 'install uninstall info'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish powershell'",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def generate_powershell() -> str:
+    cmds_ps = ", ".join(f"'{name}'" for name, _ in SUBCOMMANDS)
+    test_flags_ps = ", ".join(f"'{flag}'" for flag in TEST_FLAGS)
+    skill_ps = ", ".join(f"'{c}'" for c in SKILL_SUBCOMMANDS)
+    service_ps = ", ".join(f"'{c}'" for c in SERVICE_SUBCOMMANDS)
+    shells_ps = ", ".join(f"'{s}'" for s in SHELLS)
+    return f"""# PowerShell completion for llmctl
+Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $tokens = $commandAst.CommandElements | ForEach-Object {{ $_.ToString() }}
+    $count = $tokens.Count
+
+    $commands = @({cmds_ps})
+    if ($count -le 2 -and ($count -eq 1 -or $wordToComplete -ne '')) {{
+        $commands | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }}
+        return
+    }}
+
+    $cmd = $tokens[1]
+    switch ($cmd) {{
+        {{ $_ -in 'rm', 'pull', 'test' }} {{
+            if ($count -le 3) {{
+                $aliases = @(llmctl ls --names-only 2>$null)
+                $aliases | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }}
+            }} elseif ($cmd -eq 'test') {{
+                @({test_flags_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+                }}
+            }}
+        }}
+        'skill' {{
+            @({skill_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'service' {{
+            @({service_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'completion' {{
+            @({shells_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+    }}
+}}
+"""
+
+
+def generate_completion(shell: str) -> str:
+    """Return completion script text for the requested shell."""
+    normalized = shell.strip().lower()
+    if normalized == "bash":
+        return generate_bash()
+    if normalized == "zsh":
+        return generate_zsh()
+    if normalized == "fish":
+        return generate_fish()
+    if normalized in {"powershell", "pwsh"}:
+        return generate_powershell()
+    raise ValueError(f"Shell no soportada: {shell!r}. Usa bash, zsh, fish o powershell.")

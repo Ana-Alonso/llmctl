@@ -1,0 +1,520 @@
+"""Cross-platform configuration, path resolution, and settings loading."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8080
+DEFAULT_MODELS_MAX = 1
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}  # noqa: S104
+
+
+def _env_map(env: Mapping[str, str] | None) -> Mapping[str, str]:
+    return os.environ if env is None else env
+
+
+def _platform(sys_platform: str | None) -> str:
+    return sys.platform if sys_platform is None else sys_platform
+
+
+def _home_dir(home: Path | None) -> Path:
+    return Path.home() if home is None else home
+
+
+def platform_config_dir(
+    app: str,
+    *,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the OS-idiomatic user configuration directory for *app*."""
+    plat = _platform(sys_platform)
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    if plat == "win32":
+        appdata = environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else user_home / "AppData" / "Roaming"
+        return base / app
+    if plat == "darwin":
+        return user_home / "Library" / "Application Support" / app
+
+    xdg = environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg else user_home / ".config"
+    return base / app
+
+
+def platform_state_dir(
+    app: str,
+    *,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the OS-idiomatic runtime state directory (PIDs, metadata)."""
+    plat = _platform(sys_platform)
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    if plat == "win32":
+        local = environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local) if local else user_home / "AppData" / "Local"
+        return base / app
+    if plat == "darwin":
+        return user_home / "Library" / "Application Support" / app / "state"
+
+    xdg = environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg) if xdg else user_home / ".local" / "state"
+    return base / app
+
+
+def platform_log_dir(
+    app: str,
+    *,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Return the OS-idiomatic user log directory."""
+    plat = _platform(sys_platform)
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    if plat == "win32":
+        local = environ.get("LOCALAPPDATA", "").strip()
+        base = Path(local) if local else user_home / "AppData" / "Local"
+        return base / app / "logs"
+    if plat == "darwin":
+        return user_home / "Library" / "Logs" / app
+
+    return platform_state_dir(app, sys_platform=plat, env=environ, home=user_home) / "logs"
+
+
+def default_models_ini(
+    *,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve models.ini path, preserving legacy ~/.config/llama.cpp/models.ini if present."""
+    user_home = _home_dir(home)
+    legacy = user_home / ".config" / "llama.cpp" / "models.ini"
+    if legacy.exists():
+        return legacy
+    return (
+        platform_config_dir("llama.cpp", sys_platform=sys_platform, env=env, home=user_home)
+        / "models.ini"
+    )
+
+
+def default_hf_cache(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve Hugging Face Hub cache directory following official HF env vars."""
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    hub_cache = environ.get("HF_HUB_CACHE", "").strip()
+    if hub_cache:
+        return Path(hub_cache).expanduser()
+    hf_home = environ.get("HF_HOME", "").strip()
+    if hf_home:
+        return Path(hf_home).expanduser() / "hub"
+    return user_home / ".cache" / "huggingface" / "hub"
+
+
+def resolve_hf_token(
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Read HF token from HF_TOKEN env var or token file on disk."""
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    token = environ.get("HF_TOKEN", "").strip()
+    if token:
+        return token
+
+    candidates: list[Path] = []
+    hf_home = environ.get("HF_HOME", "").strip()
+    if hf_home:
+        candidates.append(Path(hf_home).expanduser() / "token")
+    candidates.append(user_home / ".cache" / "huggingface" / "token")
+
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                content = candidate.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if content:
+                return content
+    return None
+
+
+def default_skills_dir(
+    *,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Resolve central skills store, preserving legacy ~/.config/llmctl/skills if present."""
+    user_home = _home_dir(home)
+    legacy = user_home / ".config" / "llmctl" / "skills"
+    if legacy.is_dir():
+        return legacy
+    return (
+        platform_config_dir("llmctl", sys_platform=sys_platform, env=env, home=user_home) / "skills"
+    )
+
+
+def normalize_api_root(raw_url: str) -> str:
+    """Normalize an API URL (accepting full endpoint URLs like .../v1/chat/completions)."""
+    cleaned = raw_url.strip().rstrip("/")
+    if not cleaned:
+        return f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+    if "://" not in cleaned:
+        cleaned = f"http://{cleaned}"
+    parsed = urlparse(cleaned)
+    path = parsed.path
+    if "/v1/" in path:
+        path = path.split("/v1/", 1)[0]
+    elif path.endswith("/v1"):
+        path = path[:-3]
+    elif path in {"/infill", "/health", "/models"}:
+        path = ""
+    path = path.rstrip("/")
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
+def is_remote_api_url(api_root: str) -> bool:
+    """Return True if *api_root* targets a non-loopback host."""
+    parsed = urlparse(api_root)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    return host not in LOOPBACK_HOSTS
+
+
+def find_llama_server(
+    configured: str = "",
+    *,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path | None:
+    """Locate the llama-server executable across Linux, macOS, and Windows."""
+    plat = _platform(sys_platform)
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    explicit = configured.strip() or environ.get("LLMCTL_SERVER_BIN", "").strip()
+    if explicit:
+        explicit_path = Path(explicit).expanduser()
+        if explicit_path.is_file():
+            return explicit_path
+        found_explicit = shutil.which(explicit)
+        if found_explicit:
+            return Path(found_explicit)
+
+    exe_name = "llama-server.exe" if plat == "win32" else "llama-server"
+    in_path = shutil.which(exe_name) or shutil.which("llama-server")
+    if in_path:
+        return Path(in_path)
+
+    candidates = [
+        user_home / "llama.cpp" / "build" / "bin" / exe_name,
+        user_home / "llama.cpp" / "build" / "bin" / "Release" / exe_name,
+        user_home / ".local" / "bin" / exe_name,
+    ]
+    if plat == "darwin":
+        candidates.extend(
+            [
+                Path("/opt/homebrew/bin/llama-server"),
+                Path("/usr/local/bin/llama-server"),
+            ]
+        )
+    elif plat == "win32":
+        local = environ.get("LOCALAPPDATA", "").strip()
+        if local:
+            candidates.append(Path(local) / "llama.cpp" / exe_name)
+    else:
+        candidates.extend(
+            [
+                Path("/usr/local/bin/llama-server"),
+                Path("/usr/bin/llama-server"),
+            ]
+        )
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+@dataclass
+class AppConfig:
+    """Resolved runtime configuration for llmctl."""
+
+    config_file: Path
+    models_ini: Path
+    hf_cache: Path
+    skills_dir: Path
+    state_dir: Path
+    log_dir: Path
+    host: str = DEFAULT_HOST
+    port: int = DEFAULT_PORT
+    models_max: int = DEFAULT_MODELS_MAX
+    extra_args: list[str] = field(default_factory=list)
+    backend: str = "auto"
+    api_root: str = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+    server_binary: Path | None = None
+    editor: str = ""
+    color: str = "auto"
+    hf_token: str | None = None
+    sys_platform: str = field(default_factory=lambda: sys.platform)
+
+    @property
+    def chat_completions_url(self) -> str:
+        return f"{self.api_root}/v1/chat/completions"
+
+    @property
+    def embeddings_url(self) -> str:
+        return f"{self.api_root}/v1/embeddings"
+
+    @property
+    def infill_url(self) -> str:
+        return f"{self.api_root}/infill"
+
+    @property
+    def models_url(self) -> str:
+        return f"{self.api_root}/v1/models"
+
+    @property
+    def router_models_url(self) -> str:
+        return f"{self.api_root}/models"
+
+    @property
+    def health_url(self) -> str:
+        return f"{self.api_root}/health"
+
+    @property
+    def is_remote(self) -> bool:
+        return self.backend == "remote" or is_remote_api_url(self.api_root)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "config_file": str(self.config_file),
+            "models_ini": str(self.models_ini),
+            "hf_cache": str(self.hf_cache),
+            "skills_dir": str(self.skills_dir),
+            "state_dir": str(self.state_dir),
+            "log_dir": str(self.log_dir),
+            "host": self.host,
+            "port": self.port,
+            "models_max": self.models_max,
+            "extra_args": list(self.extra_args),
+            "backend": self.backend,
+            "api_root": self.api_root,
+            "server_binary": str(self.server_binary) if self.server_binary else None,
+            "editor": self.editor,
+            "color": self.color,
+            "has_hf_token": bool(self.hf_token),
+            "is_remote": self.is_remote,
+        }
+
+
+DEFAULT_CONFIG_TEMPLATE = """# llmctl configuration file
+[server]
+# Path to llama-server binary (empty = auto-detect in PATH / common directories)
+binary = ""
+host = "127.0.0.1"
+port = 8080
+models_max = 1
+extra_args = []
+# Service backend: auto | systemd | launchd | process | remote
+backend = "auto"
+# Optional API URL override (e.g. "http://192.168.1.50:8080" for remote servers)
+api_url = ""
+
+[paths]
+# Leave empty to use platform defaults
+models_ini = ""
+hf_cache = ""
+skills_dir = ""
+
+[ui]
+# Preferred editor (empty = $VISUAL / $EDITOR / OS default)
+editor = ""
+# auto | always | never
+color = "auto"
+"""
+
+
+def write_default_config(path: Path, *, overwrite: bool = False) -> Path:
+    """Create a starter config.toml if it does not already exist."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if overwrite or not path.exists():
+        path.write_text(DEFAULT_CONFIG_TEMPLATE, encoding="utf-8")
+    return path
+
+
+def _load_toml_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _toml_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
+    val = raw.get(key)
+    return val if isinstance(val, dict) else {}
+
+
+def load_config(
+    *,
+    config_path: str | Path | None = None,
+    ini_override: str | Path | None = None,
+    api_url_override: str | None = None,
+    backend_override: str | None = None,
+    no_color: bool = False,
+    sys_platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> AppConfig:
+    """Load merged configuration: CLI overrides > env vars > config.toml > OS defaults."""
+    plat = _platform(sys_platform)
+    environ = _env_map(env)
+    user_home = _home_dir(home)
+
+    cfg_env = environ.get("LLMCTL_CONFIG", "").strip()
+    if config_path is not None:
+        cfg_file = Path(config_path).expanduser()
+    elif cfg_env:
+        cfg_file = Path(cfg_env).expanduser()
+    else:
+        cfg_file = (
+            platform_config_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
+            / "config.toml"
+        )
+
+    raw = _load_toml_file(cfg_file)
+    server_sec = _toml_section(raw, "server")
+    paths_sec = _toml_section(raw, "paths")
+    ui_sec = _toml_section(raw, "ui")
+
+    host = str(environ.get("LLMCTL_HOST") or server_sec.get("host") or DEFAULT_HOST).strip()
+
+    port_raw = environ.get("LLMCTL_PORT") or server_sec.get("port") or DEFAULT_PORT
+    try:
+        port = int(port_raw)
+    except (TypeError, ValueError):
+        port = DEFAULT_PORT
+
+    models_max_raw = (
+        environ.get("LLMCTL_MODELS_MAX") or server_sec.get("models_max") or DEFAULT_MODELS_MAX
+    )
+    try:
+        models_max = max(1, int(models_max_raw))
+    except (TypeError, ValueError):
+        models_max = DEFAULT_MODELS_MAX
+
+    raw_extra = server_sec.get("extra_args", [])
+    extra_args = [str(item) for item in raw_extra] if isinstance(raw_extra, list) else []
+
+    backend = (
+        str(
+            backend_override or environ.get("LLMCTL_BACKEND") or server_sec.get("backend") or "auto"
+        )
+        .strip()
+        .lower()
+    )
+
+    raw_api_url = (
+        api_url_override
+        or environ.get("LLMCTL_API_URL")
+        or environ.get("LLM_API_URL")
+        or str(server_sec.get("api_url") or "")
+    ).strip()
+    api_root = (
+        normalize_api_root(raw_api_url)
+        if raw_api_url
+        else normalize_api_root(f"http://{host}:{port}")
+    )
+
+    if ini_override is not None:
+        models_ini = Path(ini_override).expanduser()
+    else:
+        ini_env = (environ.get("LLMCTL_INI_PATH") or environ.get("LLM_INI_PATH") or "").strip()
+        ini_cfg = str(paths_sec.get("models_ini") or "").strip()
+        if ini_env:
+            models_ini = Path(ini_env).expanduser()
+        elif ini_cfg:
+            models_ini = Path(ini_cfg).expanduser()
+        else:
+            models_ini = default_models_ini(sys_platform=plat, env=environ, home=user_home)
+
+    hf_cache_cfg = str(paths_sec.get("hf_cache") or "").strip()
+    if environ.get("HF_HUB_CACHE") or environ.get("HF_HOME"):
+        hf_cache = default_hf_cache(env=environ, home=user_home)
+    elif hf_cache_cfg:
+        hf_cache = Path(hf_cache_cfg).expanduser()
+    else:
+        hf_cache = default_hf_cache(env=environ, home=user_home)
+
+    skills_cfg = str(paths_sec.get("skills_dir") or "").strip()
+    skills_env = environ.get("LLMCTL_SKILLS_DIR", "").strip()
+    if skills_env:
+        skills_dir = Path(skills_env).expanduser()
+    elif skills_cfg:
+        skills_dir = Path(skills_cfg).expanduser()
+    else:
+        skills_dir = default_skills_dir(sys_platform=plat, env=environ, home=user_home)
+
+    state_dir = platform_state_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
+    log_dir = platform_log_dir("llmctl", sys_platform=plat, env=environ, home=user_home)
+
+    configured_bin = str(server_sec.get("binary") or "").strip()
+    server_binary = find_llama_server(
+        configured_bin, sys_platform=plat, env=environ, home=user_home
+    )
+
+    editor = str(ui_sec.get("editor") or "").strip()
+    color_setting = "never" if no_color else str(ui_sec.get("color") or "auto").strip().lower()
+
+    return AppConfig(
+        config_file=cfg_file,
+        models_ini=models_ini,
+        hf_cache=hf_cache,
+        skills_dir=skills_dir,
+        state_dir=state_dir,
+        log_dir=log_dir,
+        host=host,
+        port=port,
+        models_max=models_max,
+        extra_args=extra_args,
+        backend=backend,
+        api_root=api_root,
+        server_binary=server_binary,
+        editor=editor,
+        color=color_setting,
+        hf_token=resolve_hf_token(env=environ, home=user_home),
+        sys_platform=plat,
+    )

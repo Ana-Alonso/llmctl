@@ -1,0 +1,229 @@
+"""Base service backend abstraction, API helpers, and portable log tailing."""
+
+from __future__ import annotations
+
+import sys
+import time
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import TextIO
+
+from llmctl.config import AppConfig
+from llmctl.http_client import HttpError, check_json_endpoint, request_json
+
+
+@dataclass
+class ServiceStatus:
+    """Normalized status of llama-server across backends."""
+
+    backend: str
+    running: bool
+    api_reachable: bool
+    api_root: str
+    pid: int | None = None
+    detail: str = ""
+    loaded_models: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+@dataclass
+class ServiceActionResult:
+    """Result returned by lifecycle actions (start/stop/restart/install/free)."""
+
+    ok: bool
+    message: str
+    backend: str
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+
+def is_in_container() -> bool:
+    """Detect common container runtimes (Docker, Podman, Kubernetes, LXC)."""
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return True
+    cgroup = Path("/proc/1/cgroup")
+    if cgroup.is_file():
+        try:
+            text = cgroup.read_text(encoding="utf-8", errors="ignore").lower()
+            if any(tok in text for tok in ("docker", "podman", "kubepods", "containerd", "lxc")):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def build_server_argv(config: AppConfig) -> list[str]:
+    """Construct the argv list to launch llama-server in router mode."""
+    if not config.server_binary:
+        raise FileNotFoundError(
+            "No se encontró el binario 'llama-server'. Configúralo en PATH, "
+            "LLMCTL_SERVER_BIN o [server].binary en config.toml."
+        )
+    return [
+        str(config.server_binary),
+        "--models-preset",
+        str(config.models_ini),
+        "--models-max",
+        str(config.models_max),
+        "--host",
+        config.host,
+        "--port",
+        str(config.port),
+        *config.extra_args,
+    ]
+
+
+def probe_api_status(config: AppConfig, *, timeout: float = 2.0) -> tuple[bool, list[str]]:
+    """Check whether llama-server HTTP API responds and list any reported models."""
+    reachable, payload = check_json_endpoint(config.models_url, timeout=timeout)
+    if reachable and isinstance(payload, dict):
+        data = payload.get("data")
+        models = (
+            [str(entry["id"]) for entry in data if isinstance(entry, dict) and entry.get("id")]
+            if isinstance(data, list)
+            else []
+        )
+        return True, models
+
+    health_ok, _ = check_json_endpoint(config.health_url, timeout=timeout)
+    return health_ok, []
+
+
+def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, str]:
+    """Try unloading active models via llama-server router API before falling back to restart."""
+    reachable, payload = check_json_endpoint(config.router_models_url, timeout=timeout)
+    if not reachable or not isinstance(payload, dict):
+        return False, "Endpoint /models no disponible."
+
+    entries = payload.get("data") if isinstance(payload.get("data"), list) else []
+    loaded_ids: list[str] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        status_obj = item.get("status")
+        status_val = (
+            str(status_obj.get("value") if isinstance(status_obj, dict) else status_obj or "")
+            .strip()
+            .lower()
+        )
+        if model_id and status_val == "loaded":
+            loaded_ids.append(model_id)
+
+    if not loaded_ids:
+        return True, "No había modelos cargados en VRAM (router activo)."
+
+    unload_url = f"{config.api_root}/models/unload"
+    unloaded: list[str] = []
+    for model_id in loaded_ids:
+        try:
+            request_json(
+                unload_url,
+                method="POST",
+                payload={"model": model_id},
+                timeout=timeout,
+            )
+            unloaded.append(model_id)
+        except HttpError:
+            return False, f"El servidor no soportó /models/unload para {model_id}."
+
+    return True, f"VRAM liberada vía API (descargados: {', '.join(unloaded)})."
+
+
+def tail_file(
+    log_path: Path,
+    *,
+    lines: int = 50,
+    follow: bool = False,
+    stream: TextIO | None = None,
+    poll_interval: float = 0.25,
+) -> int:
+    """Portable pure-Python implementation of `tail -n <lines> [-f]`."""
+    out = sys.stdout if stream is None else stream
+    if not log_path.is_file():
+        print(f"No existe el archivo de logs: {log_path}", file=sys.stderr)
+        return 1
+
+    with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+        recent = deque(fh, maxlen=max(0, lines))
+        for line in recent:
+            out.write(line)
+        out.flush()
+
+        if not follow:
+            return 0
+
+        try:
+            while True:
+                chunk = fh.readline()
+                if chunk:
+                    out.write(chunk)
+                    out.flush()
+                else:
+                    time.sleep(poll_interval)
+        except KeyboardInterrupt:
+            return 0
+
+
+class ServiceBackend(ABC):
+    """Abstract interface implemented by platform-specific service backends."""
+
+    name: str = "base"
+
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+
+    @abstractmethod
+    def start(self) -> ServiceActionResult:
+        """Start llama-server."""
+
+    @abstractmethod
+    def stop(self) -> ServiceActionResult:
+        """Stop llama-server."""
+
+    @abstractmethod
+    def restart(self) -> ServiceActionResult:
+        """Restart llama-server."""
+
+    @abstractmethod
+    def status(self) -> ServiceStatus:
+        """Return normalized service & API status."""
+
+    @abstractmethod
+    def logs(self, *, follow: bool = True, lines: int = 50) -> int:
+        """Stream or print server logs and return an exit code."""
+
+    @abstractmethod
+    def install(self) -> ServiceActionResult:
+        """Install/write OS service definition if applicable."""
+
+    @abstractmethod
+    def uninstall(self) -> ServiceActionResult:
+        """Remove OS service definition if applicable."""
+
+    def info(self) -> dict[str, object]:
+        """Return diagnostic metadata about this backend."""
+        return {
+            "backend": self.name,
+            "api_root": self.config.api_root,
+            "server_binary": str(self.config.server_binary) if self.config.server_binary else None,
+        }
+
+    def free_vram(self) -> ServiceActionResult:
+        """Unload active model from VRAM via router API, falling back to restart."""
+        ok, msg = try_api_unload(self.config)
+        if ok:
+            return ServiceActionResult(ok=True, message=msg, backend=self.name)
+        res = self.restart()
+        if res.ok:
+            return ServiceActionResult(
+                ok=True,
+                message="VRAM liberada reiniciando el router (listo bajo demanda).",
+                backend=self.name,
+            )
+        return res

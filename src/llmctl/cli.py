@@ -1,0 +1,836 @@
+"""Main CLI entrypoint, command dispatch, and interactive menu for llmctl."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+from llmctl import __version__
+from llmctl.cache import (
+    delete_cached_models,
+    dir_size_bytes,
+    find_orphan_models,
+    find_repo_cache_matches,
+    format_bytes,
+    is_repo_shared,
+)
+from llmctl.completions import generate_completion
+from llmctl.config import AppConfig, load_config, write_default_config
+from llmctl.doctor import run_doctor
+from llmctl.hardware import detect_hardware
+from llmctl.hf import add_model_preset, run_interactive_add
+from llmctl.http_client import HttpError, request_json
+from llmctl.presets import ensure_ini, list_presets, remove_preset
+from llmctl.service import select_backend
+from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
+from llmctl.tester import run_test_suite
+from llmctl.ui import Console, open_in_editor
+
+
+def _add_global_flags(parser: argparse.ArgumentParser, *, suppress_defaults: bool = False) -> None:
+    default_bool = argparse.SUPPRESS if suppress_defaults else False
+    default_none = argparse.SUPPRESS if suppress_defaults else None
+    parser.add_argument(
+        "--json",
+        dest="json_mode",
+        action="store_true",
+        default=default_bool,
+        help="Formatear salida como JSON",
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        dest="assume_yes",
+        action="store_true",
+        default=default_bool,
+        help="Confirmar automáticamente",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        default=default_bool,
+        help="Desactivar colores ANSI en la salida",
+    )
+    parser.add_argument("--config", default=default_none, help="Ruta alternativa a config.toml")
+    parser.add_argument("--ini", default=default_none, help="Ruta alternativa a models.ini")
+    parser.add_argument(
+        "--api-url",
+        default=default_none,
+        help="URL base de llama-server (ej: http://127.0.0.1:8080 o servidor remoto)",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=["auto", "systemd", "launchd", "process", "remote"],
+        default=default_none,
+        help="Forzar backend de servicio",
+    )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="llmctl",
+        description=(
+            "Gestor CLI multiplataforma para presets de llama-server (modo router), "
+            "modelos GGUF de Hugging Face, hardware y skills."
+        ),
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"llmctl {__version__}")
+    parser.add_argument(
+        "-i", "--interactive", action="store_true", help="Abrir el menú interactivo principal"
+    )
+    _add_global_flags(parser, suppress_defaults=False)
+
+    shared = argparse.ArgumentParser(add_help=False)
+    _add_global_flags(shared, suppress_defaults=True)
+
+    sub = parser.add_subparsers(dest="command", metavar="<comando>")
+
+    # add / buscar
+    p_add = sub.add_parser(
+        "add", aliases=["buscar"], parents=[shared], help="Añadir o buscar un modelo GGUF"
+    )
+    p_add.add_argument(
+        "repo",
+        nargs="?",
+        help="Repositorio HF (ej: unsloth/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M)",
+    )
+    p_add.add_argument(
+        "-i", "--interactive", action="store_true", help="Búsqueda interactiva en vivo en HF"
+    )
+    p_add.add_argument("-n", "--name", help="Alias personalizado para el preset")
+    p_add.add_argument("--file", dest="hf_file", help="Nombre exacto de archivo .gguf (hf-file)")
+    p_add.add_argument(
+        "--cpu-moe", action="store_true", help="Activar offload automático de expertos MoE a RAM"
+    )
+    p_add.add_argument("--n-cpu-moe", type=int, help="Número exacto de capas MoE en RAM (ej: 30)")
+    p_add.add_argument(
+        "--no-restart", action="store_true", help="No reiniciar el router tras editar models.ini"
+    )
+
+    # rm / borrar
+    p_rm = sub.add_parser(
+        "rm", aliases=["borrar"], parents=[shared], help="Eliminar un preset de models.ini"
+    )
+    p_rm.add_argument("alias", nargs="?", help="Alias del preset a eliminar")
+    p_rm.add_argument(
+        "-i", "--interactive", action="store_true", help="Elegir modelo de forma interactiva"
+    )
+    p_rm.add_argument(
+        "-p", "--purge", action="store_true", help="Borrar también su carpeta de caché HF"
+    )
+    p_rm.add_argument(
+        "--no-restart", action="store_true", help="No reiniciar el router tras eliminar"
+    )
+
+    # ls / list
+    p_ls = sub.add_parser(
+        "ls", aliases=["list"], parents=[shared], help="Listar presets y espacio en caché"
+    )
+    p_ls.add_argument(
+        "--names-only",
+        action="store_true",
+        help="Imprimir solo los nombres de alias (útil para autocompletado)",
+    )
+
+    # pull
+    p_pull = sub.add_parser(
+        "pull", parents=[shared], help="Pre-descargar y cargar un modelo vía llama-server"
+    )
+    p_pull.add_argument("alias", help="Alias del modelo configurado en models.ini")
+
+    # clean
+    p_clean = sub.add_parser(
+        "clean", parents=[shared], help="Detectar y borrar modelos huérfanos en caché"
+    )
+    p_clean.add_argument("--dry-run", action="store_true", help="Mostrar huérfanos sin borrar nada")
+
+    # test
+    p_test = sub.add_parser(
+        "test", parents=[shared], help="Probar capacidades, rendimiento y VRAM de un modelo"
+    )
+    p_test.add_argument("alias", help="Alias del modelo a probar")
+    mode_grp = p_test.add_mutually_exclusive_group()
+    mode_grp.add_argument("--text", action="store_const", dest="mode", const="text")
+    mode_grp.add_argument("--vision", action="store_const", dest="mode", const="vision")
+    mode_grp.add_argument("--tools", action="store_const", dest="mode", const="tools")
+    mode_grp.add_argument("--embed", action="store_const", dest="mode", const="embed")
+    mode_grp.add_argument("--fim", action="store_const", dest="mode", const="fim")
+    mode_grp.add_argument("--all", action="store_const", dest="mode", const="all")
+    p_test.set_defaults(mode="auto")
+
+    # gpu / vram
+    sub.add_parser(
+        "gpu", aliases=["vram"], parents=[shared], help="Ver uso actual de VRAM/Metal y RAM"
+    )
+
+    # doctor
+    sub.add_parser(
+        "doctor", parents=[shared], help="Comprobar dependencias, hardware, rutas y servicio"
+    )
+
+    # free / unload
+    sub.add_parser(
+        "free", aliases=["unload"], parents=[shared], help="Descargar modelo activo de la VRAM"
+    )
+
+    # service lifecycle shortcuts
+    sub.add_parser("on", aliases=["start"], parents=[shared], help="Iniciar llama-server")
+    sub.add_parser("off", aliases=["stop"], parents=[shared], help="Detener llama-server")
+    sub.add_parser("restart", parents=[shared], help="Reiniciar llama-server")
+    sub.add_parser("status", parents=[shared], help="Ver estado del servicio y del endpoint")
+
+    p_logs = sub.add_parser("logs", parents=[shared], help="Mostrar logs de llama-server")
+    p_logs.add_argument("-n", "--lines", type=int, default=50, help="Número inicial de líneas")
+    p_logs.add_argument(
+        "--no-follow", action="store_true", help="Mostrar últimas líneas y salir sin seguir"
+    )
+
+    # config
+    p_cfg = sub.add_parser(
+        "config", parents=[shared], help="Editar o inspeccionar models.ini / config.toml"
+    )
+    p_cfg.add_argument(
+        "--app", action="store_true", help="Abrir config.toml en lugar de models.ini"
+    )
+    p_cfg.add_argument(
+        "--init", action="store_true", help="Crear config.toml por defecto si no existe"
+    )
+    p_cfg.add_argument(
+        "--show", action="store_true", help="Mostrar la configuración efectiva resuelta"
+    )
+
+    # service management
+    p_svc = sub.add_parser(
+        "service", parents=[shared], help="Gestionar la definición del servicio del SO"
+    )
+    p_svc.add_argument("action", choices=["install", "uninstall", "info"])
+
+    # skill
+    p_skill = sub.add_parser(
+        "skill", parents=[shared], help="Gestionar y ejecutar skills centralizadas"
+    )
+    skill_sub = p_skill.add_subparsers(dest="skill_cmd", metavar="<acción>")
+
+    p_sk_add = skill_sub.add_parser(
+        "add", parents=[shared], help="Instalar skill desde GitHub o ruta local"
+    )
+    p_sk_add.add_argument("source", help="owner/repo[/subpath], URL de GitHub o carpeta local")
+    p_sk_add.add_argument(
+        "--skill", dest="skill_name", help="Nombre de skill si el repo tiene varias"
+    )
+    p_sk_add.add_argument(
+        "--all",
+        dest="install_all",
+        action="store_true",
+        help="Instalar todas las skills encontradas",
+    )
+    p_sk_add.add_argument(
+        "--via-npx",
+        action="store_true",
+        help="Usar 'npx skills add' en lugar del descargador nativo",
+    )
+    p_sk_add.add_argument("extra_args", nargs="*", help="Flags extra para --via-npx")
+
+    skill_sub.add_parser(
+        "import", parents=[shared], help="Importar skills locales existentes al almacén central"
+    )
+
+    p_sk_ls = skill_sub.add_parser(
+        "list", aliases=["ls"], parents=[shared], help="Listar skills centralizadas"
+    )
+    p_sk_ls.add_argument("--names-only", action="store_true", help="Imprimir solo nombres")
+
+    p_sk_rm = skill_sub.add_parser("rm", parents=[shared], help="Eliminar una skill instalada")
+    p_sk_rm.add_argument("name", help="Nombre de la skill a eliminar")
+
+    p_sk_run = skill_sub.add_parser(
+        "run", parents=[shared], help="Ejecutar una skill contra el servidor LLM"
+    )
+    p_sk_run.add_argument("skill_ref", help="Nombre de skill o ruta a SKILL.md")
+    p_sk_run.add_argument("alias", help="Alias del modelo configurado")
+    p_sk_run.add_argument("-p", "--prompt", default="", help="Instrucción del usuario")
+    p_sk_run.add_argument("-f", "--file", dest="file_ctx", help="Archivo de contexto a adjuntar")
+    p_sk_run.add_argument("extra_prompt", nargs="*", help="Texto adicional para el prompt")
+
+    # completion
+    p_comp = sub.add_parser(
+        "completion", parents=[shared], help="Generar script de autocompletado de shell"
+    )
+    p_comp.add_argument("shell", choices=["bash", "zsh", "fish", "powershell"])
+
+    return parser
+
+
+def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) -> int:
+    presets = list_presets(config.models_ini)
+    if names_only:
+        for p in presets:
+            console.line(p.name)
+        return 0
+
+    cache_bytes = dir_size_bytes(config.hf_cache)
+    if console.json_mode:
+        console.emit_json(
+            {
+                "models_ini": str(config.models_ini),
+                "presets": [p.to_dict() for p in presets],
+                "cache_dir": str(config.hf_cache),
+                "cache_bytes": cache_bytes,
+                "cache_human": format_bytes(cache_bytes),
+            }
+        )
+        return 0
+
+    console.header(f"Presets en {config.models_ini}")
+    if not presets:
+        console.line("  (Ninguno)")
+    else:
+        rows = [
+            [p.name, p.hf_repo or "-", p.hf_file or "-", "sí" if p.mmproj else "-"] for p in presets
+        ]
+        console.print_table(["ALIAS", "HF-REPO", "HF-FILE", "MMPROJ"], rows)
+
+    console.line("")
+    console.header(f"Espacio en caché ({config.hf_cache})")
+    console.line(f"  {format_bytes(cache_bytes)}")
+    return 0
+
+
+def _cmd_rm(
+    config: AppConfig,
+    console: Console,
+    *,
+    alias: str | None,
+    interactive: bool,
+    purge: bool,
+    no_restart: bool,
+) -> int:
+    if not config.models_ini.is_file():
+        console.error(f"No existe {config.models_ini}")
+        return 1
+
+    presets = list_presets(config.models_ini)
+    if not presets:
+        console.warn("No hay presets configurados para borrar.")
+        return 0
+
+    ask_cache = False
+    if interactive:
+        console.header(f"Presets en {config.models_ini}")
+        for idx, p in enumerate(presets, 1):
+            console.line(f"  [{idx}] {p.name}  ({p.hf_repo or 'sin hf-repo'})")
+        try:
+            choice = int(console.prompt("\n¿Qué modelo quieres borrar? (número)")) - 1
+            target = presets[choice]
+        except (ValueError, IndexError, KeyboardInterrupt):
+            console.line("Cancelado.")
+            return 0
+        ask_cache = True
+    else:
+        if not alias:
+            console.error("Uso: llmctl rm <alias> [--purge] o llmctl rm -i")
+            return 1
+        match = next((p for p in presets if p.name == alias), None)
+        if not match:
+            available = ", ".join(p.name for p in presets)
+            console.error(f"No existe el alias [{alias}] en {config.models_ini}.")
+            console.info(f"Alias disponibles: {available}")
+            return 1
+        target = match
+
+    shared = bool(target.hf_repo) and is_repo_shared(
+        config.models_ini, target.hf_repo, exclude_alias=target.name
+    )
+    remove_preset(config.models_ini, target.name)
+
+    freed_bytes = 0
+    cache_note = ""
+    if target.hf_repo and config.hf_cache.is_dir():
+        matches = find_repo_cache_matches(target.hf_repo, config.hf_cache)
+        if matches:
+            total_bytes = sum(m.size_bytes for m in matches)
+            if shared:
+                cache_note = (
+                    f"Caché conservada ({format_bytes(total_bytes)}): otro preset sigue "
+                    f"usando {target.repo_id}."
+                )
+            else:
+                do_delete = purge
+                if ask_cache and not purge:
+                    console.line(f"Encontrada caché en disco (~{format_bytes(total_bytes)}):")
+                    for item in matches:
+                        console.line(f"  - {item.name}")
+                    do_delete = console.confirm(
+                        "¿Borrar también esta carpeta del disco?", default=False
+                    )
+                if do_delete:
+                    freed_bytes = delete_cached_models(matches)
+                    cache_note = f"Caché eliminada ({format_bytes(freed_bytes)} liberados)."
+                else:
+                    cache_note = (
+                        f"Nota: hay ~{format_bytes(total_bytes)} en caché. "
+                        "Usa '--purge' si quieres borrarlos también."
+                    )
+
+    restarted = False
+    restart_note = ""
+    if not no_restart:
+        backend = select_backend(config)
+        if backend.name != "remote":
+            res = backend.restart()
+            restarted = res.ok
+            restart_note = res.message
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "removed": target.name,
+                "freed_bytes": freed_bytes,
+                "shared_cache_preserved": shared,
+                "cache_note": cache_note,
+                "restarted": restarted,
+            }
+        )
+        return 0
+
+    console.ok(f"Preset [{target.name}] eliminado de {config.models_ini}.")
+    if cache_note:
+        console.info(cache_note)
+    if restart_note:
+        if restarted:
+            console.ok(restart_note)
+        else:
+            console.warn(restart_note)
+    return 0
+
+
+def _cmd_pull(config: AppConfig, console: Console, *, alias: str) -> int:
+    if not console.json_mode:
+        console.line(f"Descargando/cargando [{alias}] vía {config.api_root}...")
+        console.info("Puedes ver el progreso en tiempo real en otra terminal con: llmctl logs")
+
+    payload = {
+        "model": alias,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+    }
+    try:
+        request_json(
+            config.chat_completions_url,
+            method="POST",
+            payload=payload,
+            timeout=None,
+        )
+    except HttpError as exc:
+        console.error(str(exc))
+        return 1
+
+    if console.json_mode:
+        console.emit_json({"ok": True, "alias": alias, "api_root": config.api_root})
+    else:
+        console.ok(f"Listo: [{alias}] descargado y cargado correctamente.")
+    return 0
+
+
+def _cmd_clean(config: AppConfig, console: Console, *, dry_run: bool = False) -> int:
+    if not config.hf_cache.is_dir():
+        if console.json_mode:
+            console.emit_json({"orphans": [], "freed_bytes": 0, "dry_run": dry_run})
+        else:
+            console.info(f"La carpeta de caché no existe ({config.hf_cache}).")
+        return 0
+
+    orphans = find_orphan_models(config.models_ini, config.hf_cache)
+    if not orphans:
+        if console.json_mode:
+            console.emit_json({"orphans": [], "freed_bytes": 0, "dry_run": dry_run})
+        else:
+            console.ok("Caché limpia: no hay modelos huérfanos.")
+        return 0
+
+    total_bytes = sum(o.size_bytes for o in orphans)
+    if dry_run:
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "dry_run": True,
+                    "orphans": [o.to_dict() for o in orphans],
+                    "reclaimable_bytes": total_bytes,
+                }
+            )
+        else:
+            console.line(
+                f"Encontrados {len(orphans)} modelo(s) huérfanos (~{format_bytes(total_bytes)}):"
+            )
+            for item in orphans:
+                console.line(f"  - {item.name}  ({format_bytes(item.size_bytes)})")
+            console.info("Modo --dry-run: no se eliminó ningún archivo.")
+        return 0
+
+    if not console.json_mode:
+        console.line(
+            f"Encontrados {len(orphans)} modelo(s) huérfanos (~{format_bytes(total_bytes)}):"
+        )
+        for item in orphans:
+            console.line(f"  - {item.name}  ({format_bytes(item.size_bytes)})")
+
+    if not console.confirm("\n¿Eliminar estas carpetas del disco?", default=False):
+        if console.json_mode:
+            console.emit_json({"cancelled": True, "freed_bytes": 0})
+        else:
+            console.line("Cancelado.")
+        return 0
+
+    freed = delete_cached_models(orphans)
+    if console.json_mode:
+        console.emit_json(
+            {"deleted": [o.name for o in orphans], "freed_bytes": freed, "dry_run": False}
+        )
+    else:
+        console.ok(f"Eliminados (~{format_bytes(freed)} liberados).")
+    return 0
+
+
+def _cmd_gpu(config: AppConfig, console: Console) -> int:
+    hw = detect_hardware(sys_platform=config.sys_platform)
+    if console.json_mode:
+        console.emit_json(hw.to_dict())
+        return 0
+
+    console.header("Acelerador / VRAM")
+    if hw.gpus:
+        rows = []
+        for g in hw.gpus:
+            used_str = f"{g.vram_used_gb:.2f} GiB" if g.vram_used_gb is not None else "N/A"
+            util_str = f"{g.utilization_pct:.0f}%" if g.utilization_pct is not None else "N/A"
+            rows.append(
+                [g.vendor.upper(), g.name, used_str, f"{g.vram_total_gb:.2f} GiB", util_str]
+            )
+        console.print_table(["VENDOR", "DISPOSITIVO", "USADA", "TOTAL", "USO"], rows)
+        if hw.unified_memory:
+            console.info(
+                f"Memoria unificada Apple Silicon: presupuesto Metal ~{hw.vram_safe_gb:.1f} GiB."
+            )
+    else:
+        console.line("  Sin GPU dedicada/Metal detectada (modo CPU/RAM).")
+
+    console.line("")
+    console.header("RAM (Sistema)")
+    avail_str = f"{hw.ram_available_gb:.2f} GiB" if hw.ram_available_gb is not None else "N/A"
+    console.line(
+        f"  Total: {hw.ram_total_gb:.2f} GiB | Disponible: {avail_str} | "
+        f"Presupuesto seguro modelos: ~{hw.ram_usable_gb:.2f} GiB"
+    )
+    return 0
+
+
+def _cmd_service_action(config: AppConfig, console: Console, action: str) -> int:
+    backend = select_backend(config)
+    if action == "status":
+        st = backend.status()
+        if console.json_mode:
+            console.emit_json(st.to_dict())
+            return 0 if (st.running or st.api_reachable) else 1
+        console.line(f"Backend:  {st.backend}")
+        console.line(f"Estado:   {st.detail}")
+        console.line(
+            f"Endpoint: {st.api_root} ({'accesible' if st.api_reachable else 'no accesible'})"
+        )
+        if st.pid:
+            console.line(f"PID:      {st.pid}")
+        if st.loaded_models:
+            console.line(f"Modelos:  {', '.join(st.loaded_models)}")
+        return 0 if (st.running or st.api_reachable) else 1
+
+    if action == "info":
+        info = backend.info()
+        if console.json_mode:
+            console.emit_json(info)
+        else:
+            console.header(f"Servicio ({backend.name})")
+            for key, val in info.items():
+                console.line(f"  {key}: {val}")
+        return 0
+
+    fn = getattr(backend, action)
+    res = fn()
+    if console.json_mode:
+        console.emit_json(res.to_dict())
+    elif res.ok:
+        console.ok(res.message)
+    else:
+        console.error(res.message)
+    return 0 if res.ok else 1
+
+
+def _cmd_config(
+    config: AppConfig,
+    console: Console,
+    *,
+    app_cfg: bool,
+    init_cfg: bool,
+    show_cfg: bool,
+) -> int:
+    if init_cfg:
+        created = write_default_config(config.config_file)
+        if console.json_mode:
+            console.emit_json({"config_file": str(created)})
+        else:
+            console.ok(f"Archivo de configuración listo en {created}.")
+        return 0
+
+    if show_cfg:
+        data = config.to_dict()
+        if console.json_mode:
+            console.emit_json(data)
+        else:
+            console.header("Configuración efectiva")
+            for k, v in data.items():
+                console.line(f"  {k}: {v}")
+        return 0
+
+    target = write_default_config(config.config_file) if app_cfg else ensure_ini(config.models_ini)
+    return open_in_editor(
+        target,
+        configured_editor=config.editor,
+        console=console,
+        sys_platform=config.sys_platform,
+    )
+
+
+def _cmd_skill(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    sc = args.skill_cmd or "list"
+    if sc == "add":
+        return add_skill(
+            args.source,
+            config.skills_dir,
+            console,
+            skill_filter=args.skill_name,
+            install_all=args.install_all,
+            via_npx=args.via_npx,
+            npx_extra_args=args.extra_args,
+        )
+    if sc == "import":
+        imported = import_local_skills(config.skills_dir)
+        if console.json_mode:
+            console.emit_json({"imported": imported, "skills_dir": str(config.skills_dir)})
+        elif imported:
+            console.ok(f"Importadas {len(imported)} skills en {config.skills_dir}:")
+            for name in imported:
+                console.line(f"  - {name}")
+        else:
+            console.info(f"No se encontraron skills locales para importar en {config.skills_dir}.")
+        return 0
+    if sc in {"list", "ls"}:
+        entries = list_skills(config.skills_dir)
+        if getattr(args, "names_only", False):
+            for entry in entries:
+                console.line(entry.name)
+            return 0
+        if console.json_mode:
+            console.emit_json(
+                {"skills_dir": str(config.skills_dir), "skills": [e.to_dict() for e in entries]}
+            )
+            return 0
+        if not entries:
+            console.info(f"No hay skills centralizadas en {config.skills_dir}.")
+            console.info("Usa 'llmctl skill add <owner/repo>' o 'llmctl skill import'.")
+            return 0
+        rows = [[e.name, e.description or str(e.path)] for e in entries]
+        console.print_table(["SKILL", "DESCRIPCIÓN / RUTA"], rows)
+        return 0
+    if sc == "rm":
+        removed = remove_skill(config.skills_dir, args.name)
+        if console.json_mode:
+            console.emit_json({"removed": removed, "name": args.name})
+        elif removed:
+            console.ok(f"Skill '{args.name}' eliminada.")
+        else:
+            console.error(f"No se encontró la skill '{args.name}' en {config.skills_dir}.")
+        return 0 if removed else 1
+    if sc == "run":
+        extra = " ".join(args.extra_prompt).strip()
+        full_prompt = " ".join(p for p in (args.prompt, extra) if p).strip()
+        return run_skill(
+            args.skill_ref,
+            args.alias,
+            config,
+            console,
+            prompt=full_prompt,
+            file_ctx=args.file_ctx,
+        )
+
+    console.error(f"Subcomando skill desconocido: {sc}")
+    return 1
+
+
+def _run_interactive_menu(config: AppConfig, console: Console) -> int:
+    console.header("Gestor IA Local (llama-server)")
+    console.line("  [1] Buscar / añadir modelos (llmctl add -i)")
+    console.line("  [2] Borrar un modelo (llmctl rm -i)")
+    console.line("  [3] Listar modelos y espacio en disco (llmctl ls)")
+    console.line("  [4] Ver uso de VRAM y RAM (llmctl gpu)")
+    console.line("  [5] Limpiar caché huérfana (llmctl clean)")
+    console.line("  [6] Vaciar VRAM sin apagar el router (llmctl free)")
+    console.line("  [7] Encender / Apagar servidor (llmctl on / llmctl off)")
+    console.line("  [8] Ver logs en directo (llmctl logs)")
+    console.line("  [9] Diagnóstico del entorno (llmctl doctor)")
+    console.line("")
+    opt = console.prompt("Opción")
+
+    if opt == "1":
+        return run_interactive_add(config, console)
+    if opt == "2":
+        return _cmd_rm(config, console, alias=None, interactive=True, purge=False, no_restart=False)
+    if opt == "3":
+        return _cmd_ls(config, console)
+    if opt == "4":
+        return _cmd_gpu(config, console)
+    if opt == "5":
+        return _cmd_clean(config, console)
+    if opt == "6":
+        return _cmd_service_action(config, console, "free_vram")
+    if opt == "7":
+        backend = select_backend(config)
+        st = backend.status()
+        return _cmd_service_action(config, console, "stop" if st.running else "start")
+    if opt == "8":
+        return select_backend(config).logs(follow=True, lines=50)
+    if opt == "9":
+        return run_doctor(config, console)
+
+    console.line("Cancelado.")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint returning a POSIX-style exit code."""
+    parser = _build_parser()
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if not raw_args:
+        parser.print_help()
+        return 0
+
+    args = parser.parse_args(raw_args)
+    config = load_config(
+        config_path=args.config,
+        ini_override=args.ini,
+        api_url_override=args.api_url,
+        backend_override=args.backend,
+        no_color=args.no_color,
+    )
+    console = Console(
+        json_mode=args.json_mode,
+        color_mode=config.color,
+        assume_yes=args.assume_yes,
+    )
+
+    try:
+        if args.interactive and not args.command:
+            return _run_interactive_menu(config, console)
+
+        cmd = args.command
+        if not cmd:
+            parser.print_help()
+            return 0
+
+        if cmd in {"add", "buscar"}:
+            if args.interactive:
+                return run_interactive_add(config, console, no_restart=args.no_restart)
+            if not args.repo:
+                console.line("Uso: llmctl add <repo> [-n alias] [--cpu-moe] o llmctl add -i")
+                return 0
+            return add_model_preset(
+                config,
+                console,
+                repo=args.repo,
+                name=args.name,
+                hf_file=args.hf_file,
+                cpu_moe=args.cpu_moe,
+                n_cpu_moe=args.n_cpu_moe,
+                no_restart=args.no_restart,
+            )
+
+        if cmd in {"rm", "borrar"}:
+            return _cmd_rm(
+                config,
+                console,
+                alias=args.alias,
+                interactive=args.interactive,
+                purge=args.purge,
+                no_restart=args.no_restart,
+            )
+
+        if cmd in {"ls", "list"}:
+            return _cmd_ls(config, console, names_only=args.names_only)
+
+        if cmd == "pull":
+            return _cmd_pull(config, console, alias=args.alias)
+
+        if cmd == "clean":
+            return _cmd_clean(config, console, dry_run=args.dry_run)
+
+        if cmd == "test":
+            return run_test_suite(args.alias, config, console, mode=args.mode)
+
+        if cmd in {"gpu", "vram"}:
+            return _cmd_gpu(config, console)
+
+        if cmd == "doctor":
+            return run_doctor(config, console)
+
+        if cmd in {"free", "unload"}:
+            return _cmd_service_action(config, console, "free_vram")
+
+        if cmd in {"on", "start"}:
+            return _cmd_service_action(config, console, "start")
+
+        if cmd in {"off", "stop"}:
+            return _cmd_service_action(config, console, "stop")
+
+        if cmd == "restart":
+            return _cmd_service_action(config, console, "restart")
+
+        if cmd == "status":
+            return _cmd_service_action(config, console, "status")
+
+        if cmd == "logs":
+            return select_backend(config).logs(follow=not args.no_follow, lines=args.lines)
+
+        if cmd == "config":
+            return _cmd_config(
+                config,
+                console,
+                app_cfg=args.app,
+                init_cfg=args.init,
+                show_cfg=args.show,
+            )
+
+        if cmd == "service":
+            return _cmd_service_action(config, console, args.action)
+
+        if cmd == "skill":
+            return _cmd_skill(config, console, args)
+
+        if cmd == "completion":
+            console.line(generate_completion(args.shell).rstrip("\n"))
+            return 0
+
+        parser.print_help()
+        return 1
+    except KeyboardInterrupt:
+        console.line("\nCancelado.")
+        return 130
+
+
+def main_add_compat(argv: Sequence[str] | None = None) -> int:
+    """Backwards-compatible console script entrypoint for `llmctl-hf`."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    return main(["add", *raw])
+
+
+def main_rm_compat(argv: Sequence[str] | None = None) -> int:
+    """Backwards-compatible console script entrypoint for `llmctl-rm`."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    return main(["rm", *raw])

@@ -1,0 +1,123 @@
+"""Zero-dependency HTTP client helpers for Hugging Face and llama-server APIs."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import urllib.error
+import urllib.request
+from typing import Any
+from urllib.parse import urlparse
+
+from llmctl import __version__
+
+
+class HttpError(Exception):
+    """Raised when an HTTP request fails or returns a non-2xx status."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        url: str,
+        status: int | None = None,
+        body: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.url = url
+        self.status = status
+        self.body = body
+
+
+def validate_http_url(url: str) -> str:
+    """Ensure *url* uses http or https before opening it with urllib."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"URL HTTP inválida: {url!r}")
+    return url
+
+
+def default_headers(
+    token: str | None = None, *, extra: dict[str, str] | None = None
+) -> dict[str, str]:
+    headers = {"User-Agent": f"llmctl/{__version__}"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def request_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: Any | None = None,
+    headers: dict[str, str] | None = None,
+    token: str | None = None,
+    timeout: float | None = 30.0,
+) -> Any:
+    """Send an HTTP request and parse the JSON response."""
+    safe_url = validate_http_url(url)
+    req_headers = default_headers(token=token, extra=headers)
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    req = urllib.request.Request(safe_url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        body = ""
+        with contextlib.suppress(Exception):
+            body = exc.read().decode("utf-8", errors="replace")
+        raise HttpError(
+            f"HTTP {exc.code}: {body or exc.reason}",
+            url=safe_url,
+            status=exc.code,
+            body=body,
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise HttpError(f"Error de conexión con {safe_url}: {exc.reason}", url=safe_url) from exc
+    except TimeoutError as exc:
+        raise HttpError(f"Timeout consultando {safe_url}", url=safe_url) from exc
+    except json.JSONDecodeError as exc:
+        raise HttpError(f"Respuesta JSON inválida desde {safe_url}: {exc}", url=safe_url) from exc
+
+
+def download_bytes(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    token: str | None = None,
+    timeout: float = 60.0,
+) -> bytes:
+    """Download raw bytes from an HTTP(S) endpoint."""
+    safe_url = validate_http_url(url)
+    req = urllib.request.Request(safe_url, headers=default_headers(token=token, extra=headers))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        body = ""
+        with contextlib.suppress(Exception):
+            body = exc.read().decode("utf-8", errors="replace")
+        raise HttpError(
+            f"HTTP {exc.code}: {body or exc.reason}",
+            url=safe_url,
+            status=exc.code,
+            body=body,
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise HttpError(f"Error descargando {safe_url}: {exc.reason}", url=safe_url) from exc
+
+
+def check_json_endpoint(url: str, *, timeout: float = 2.5) -> tuple[bool, Any]:
+    """Probe a JSON endpoint, returning (reachable, data_or_error_message)."""
+    try:
+        return True, request_json(url, timeout=timeout)
+    except (HttpError, ValueError) as exc:
+        return False, str(exc)

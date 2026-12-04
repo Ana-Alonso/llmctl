@@ -1,0 +1,30 @@
+{
+  "version": "@VERSION@",
+  "description": "Cross-platform CLI for llama-server router presets, GGUF models, and skills",
+  "homepage": "https://github.com/Ana-Alonso/llmctl",
+  "license": "MIT",
+  "url": "https://github.com/Ana-Alonso/llmctl/releases/download/v@VERSION@/llmctl-@VERSION@-py3-none-any.whl",
+  "hash": "@SHA256@",
+  "suggest": {
+    "Python": ["python"]
+  },
+  "installer": {
+    "script": [
+      "$whl = \"$dir\\llmctl-@VERSION@-py3-none-any.whl\"",
+      "if (Get-Command uv -ErrorAction SilentlyContinue) {",
+      "  uv tool install --force $whl",
+      "} else {",
+      "  python -m pip install --user --upgrade --no-deps $whl",
+      "}"
+    ]
+  },
+  "uninstaller": {
+    "script": [
+      "if (Get-Command uv -ErrorAction SilentlyContinue) {",
+      "  uv tool uninstall llmctl",
+      "} else {",
+      "  python -m pip uninstall -y llmctl",
+      "}"
+    ]
+  }
+}

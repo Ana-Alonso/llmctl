@@ -1,0 +1,300 @@
+"""Portable background-process backend (Windows, containers, WSL, and POSIX fallback)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from llmctl.config import AppConfig
+from llmctl.presets import ensure_ini
+from llmctl.service.base import (
+    ServiceActionResult,
+    ServiceBackend,
+    ServiceStatus,
+    build_server_argv,
+    probe_api_status,
+    tail_file,
+)
+
+
+def is_pid_alive(pid: int, *, sys_platform: str | None = None) -> bool:
+    """Check whether *pid* is currently running on POSIX or Windows."""
+    if pid <= 0:
+        return False
+    plat = sys.platform if sys_platform is None else sys_platform
+    if plat == "win32":
+        try:
+            import ctypes
+
+            windll = getattr(ctypes, "windll", None)
+            if windll is None:
+                return False
+            kernel32 = windll.kernel32
+            process_query_limited_info = 0x1000
+            still_active = 259
+            handle = kernel32.OpenProcess(process_query_limited_info, False, pid)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return exit_code.value == still_active
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+    # On Linux, a terminated but unreaped child (zombie) still responds to os.kill(pid, 0).
+    stat_path = Path(f"/proc/{pid}/status")
+    if stat_path.is_file():
+        try:
+            for line in stat_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if (line.startswith("State:") and "\tZ" in line) or line.startswith("State: Z"):
+                    return False
+        except OSError:
+            pass
+    return True
+
+
+def _reap_if_child(pid: int) -> None:
+    if hasattr(os, "waitpid") and hasattr(os, "WNOHANG"):
+        with contextlib.suppress(ChildProcessError, OSError):
+            os.waitpid(pid, os.WNOHANG)
+
+
+def terminate_pid(pid: int, *, timeout: float = 5.0, sys_platform: str | None = None) -> bool:
+    """Gracefully terminate *pid*, escalating to force-kill if needed."""
+    plat = sys.platform if sys_platform is None else sys_platform
+    if not is_pid_alive(pid, sys_platform=plat):
+        return True
+
+    if plat == "win32":
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+        )
+        return not is_pid_alive(pid, sys_platform=plat)
+
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        _reap_if_child(pid)
+        return not is_pid_alive(pid, sys_platform=plat)
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        _reap_if_child(pid)
+        if not is_pid_alive(pid, sys_platform=plat):
+            return True
+        time.sleep(0.1)
+
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    with contextlib.suppress(OSError):
+        os.kill(pid, sigkill)
+    time.sleep(0.1)
+    _reap_if_child(pid)
+    return not is_pid_alive(pid, sys_platform=plat)
+
+
+class ProcessBackend(ServiceBackend):
+    """Manage llama-server as a detached user process with PID file and log file."""
+
+    name = "process"
+
+    def __init__(self, config: AppConfig) -> None:
+        super().__init__(config)
+
+    @property
+    def pid_file(self) -> Path:
+        return self.config.state_dir / "llama-server.pid.json"
+
+    @property
+    def log_path(self) -> Path:
+        return self.config.log_dir / "llama-server.log"
+
+    def _read_pid_state(self) -> dict[str, object] | None:
+        if not self.pid_file.is_file():
+            return None
+        try:
+            data = json.loads(self.pid_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def _active_pid(self) -> int | None:
+        state = self._read_pid_state()
+        if not state:
+            return None
+        raw_pid = state.get("pid")
+        if not isinstance(raw_pid, int):
+            return None
+        if is_pid_alive(raw_pid, sys_platform=self.config.sys_platform):
+            return raw_pid
+        # Clean up stale PID file
+        self.pid_file.unlink(missing_ok=True)
+        return None
+
+    def _write_pid_state(self, pid: int, argv: list[str]) -> None:
+        self.pid_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "pid": pid,
+            "argv": argv,
+            "api_root": self.config.api_root,
+            "log_path": str(self.log_path),
+            "started_at": time.time(),
+        }
+        self.pid_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def start(self) -> ServiceActionResult:
+        existing = self._active_pid()
+        if existing is not None:
+            return ServiceActionResult(
+                ok=True,
+                message=(
+                    f"llama-server ya está en ejecución (PID {existing}, {self.config.api_root})."
+                ),
+                backend=self.name,
+            )
+
+        ensure_ini(self.config.models_ini)
+        try:
+            argv = build_server_argv(self.config)
+        except FileNotFoundError as exc:
+            return ServiceActionResult(ok=False, message=str(exc), backend=self.name)
+
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with self.log_path.open("a", encoding="utf-8") as log_fh:
+                if self.config.sys_platform == "win32":
+                    create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                    proc = subprocess.Popen(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                        close_fds=True,
+                        creationflags=create_new_group | detached,
+                    )
+                else:
+                    proc = subprocess.Popen(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                        close_fds=True,
+                        start_new_session=True,
+                    )
+        except OSError as exc:
+            return ServiceActionResult(
+                ok=False,
+                message=f"No se pudo lanzar llama-server: {exc}",
+                backend=self.name,
+            )
+
+        self._write_pid_state(proc.pid, argv)
+        return ServiceActionResult(
+            ok=True,
+            message=(
+                f"llama-server iniciado en segundo plano (PID {proc.pid}, {self.config.api_root})."
+            ),
+            backend=self.name,
+        )
+
+    def stop(self) -> ServiceActionResult:
+        pid = self._active_pid()
+        if pid is None:
+            self.pid_file.unlink(missing_ok=True)
+            return ServiceActionResult(
+                ok=True,
+                message="llama-server ya estaba detenido.",
+                backend=self.name,
+            )
+
+        stopped = terminate_pid(pid, sys_platform=self.config.sys_platform)
+        self.pid_file.unlink(missing_ok=True)
+        if not stopped:
+            return ServiceActionResult(
+                ok=False,
+                message=f"No se pudo detener el proceso PID {pid}.",
+                backend=self.name,
+            )
+        return ServiceActionResult(
+            ok=True,
+            message=f"llama-server detenido (PID {pid}).",
+            backend=self.name,
+        )
+
+    def restart(self) -> ServiceActionResult:
+        stop_res = self.stop()
+        if not stop_res.ok:
+            return stop_res
+        return self.start()
+
+    def status(self) -> ServiceStatus:
+        pid = self._active_pid()
+        api_ok, models = probe_api_status(self.config)
+        running = pid is not None
+        if running:
+            detail = f"activo (proceso gestionado PID {pid})"
+        elif api_ok:
+            detail = "endpoint accesible (proceso externo)"
+        else:
+            detail = "detenido (modo proceso)"
+        return ServiceStatus(
+            backend=self.name,
+            running=running,
+            api_reachable=api_ok,
+            api_root=self.config.api_root,
+            pid=pid,
+            detail=detail,
+            loaded_models=models,
+        )
+
+    def logs(self, *, follow: bool = True, lines: int = 50) -> int:
+        return tail_file(self.log_path, lines=lines, follow=follow)
+
+    def install(self) -> ServiceActionResult:
+        self.config.state_dir.mkdir(parents=True, exist_ok=True)
+        self.config.log_dir.mkdir(parents=True, exist_ok=True)
+        ensure_ini(self.config.models_ini)
+        return ServiceActionResult(
+            ok=True,
+            message=(
+                f"Backend 'process' listo (estado: {self.pid_file}, logs: {self.log_path}). "
+                "No requiere instalación de servicio del sistema."
+            ),
+            backend=self.name,
+        )
+
+    def uninstall(self) -> ServiceActionResult:
+        res = self.stop()
+        self.pid_file.unlink(missing_ok=True)
+        return ServiceActionResult(
+            ok=res.ok,
+            message="Estado del backend 'process' limpiado.",
+            backend=self.name,
+        )
+
+    def info(self) -> dict[str, object]:
+        base = super().info()
+        base["pid_file"] = str(self.pid_file)
+        base["log_path"] = str(self.log_path)
+        return base

@@ -4,10 +4,37 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG_DIR="$REPO_DIR/packaging"
 OUT_DIR="$PKG_DIR/dist"
-VERSION="0.1.0"
 NAME="llmctl"
 
+VERSION="$(python3 - "$REPO_DIR/pyproject.toml" << 'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as fh:
+    print(tomllib.load(fh)["project"]["version"])
+PY
+)"
+
 mkdir -p "$OUT_DIR"
+
+write_launcher() {
+  local dst="$1" entry="$2"
+  cat > "$dst" << EOF
+#!/usr/bin/env python3
+import sys
+from llmctl.cli import ${entry}
+
+if __name__ == "__main__":
+    sys.exit(${entry}())
+EOF
+  chmod 0755 "$dst"
+}
+
+generate_completions_into() {
+  local target_dir="$1"
+  mkdir -p "$target_dir"
+  PYTHONPATH="$REPO_DIR/src" python3 -m llmctl completion bash > "$target_dir/llmctl.bash"
+  PYTHONPATH="$REPO_DIR/src" python3 -m llmctl completion zsh > "$target_dir/_llmctl"
+  PYTHONPATH="$REPO_DIR/src" python3 -m llmctl completion fish > "$target_dir/llmctl.fish"
+}
 
 build_deb() {
   if ! command -v dpkg-deb >/dev/null 2>&1; then
@@ -16,25 +43,33 @@ build_deb() {
   fi
 
   local stage="$OUT_DIR/deb-stage"
-  rm -rf "$stage"
+  local comp_tmp="$OUT_DIR/completions-tmp"
+  rm -rf "$stage" "$comp_tmp"
+  generate_completions_into "$comp_tmp"
+
   mkdir -p "$stage/DEBIAN" \
            "$stage/usr/bin" \
-           "$stage/usr/lib/systemd/user" \
+           "$stage/usr/lib/python3/dist-packages" \
            "$stage/usr/share/zsh/vendor-completions" \
            "$stage/usr/share/bash-completion/completions" \
+           "$stage/usr/share/fish/vendor_completions.d" \
            "$stage/usr/share/doc/llmctl"
 
-  cp "$PKG_DIR/deb/DEBIAN/control" "$stage/DEBIAN/control"
-  cp "$REPO_DIR/bin/llmctl" "$REPO_DIR/bin/llmctl-hf" "$REPO_DIR/bin/llmctl-rm" "$stage/usr/bin/"
-  chmod 0755 "$stage/usr/bin/llmctl" "$stage/usr/bin/llmctl-hf" "$stage/usr/bin/llmctl-rm"
+  sed "s/@VERSION@/${VERSION}/g" "$PKG_DIR/deb/DEBIAN/control" > "$stage/DEBIAN/control"
+  cp -r "$REPO_DIR/src/llmctl" "$stage/usr/lib/python3/dist-packages/llmctl"
+  find "$stage/usr/lib/python3/dist-packages/llmctl" -name "__pycache__" -type d -exec rm -rf {} +
 
-  [ -d "$REPO_DIR/systemd" ] && cp -r "$REPO_DIR/systemd/." "$stage/usr/lib/systemd/user/" || true
-  [ -f "$REPO_DIR/completions/_llmctl" ] && cp "$REPO_DIR/completions/_llmctl" "$stage/usr/share/zsh/vendor-completions/_llmctl" || true
-  [ -f "$REPO_DIR/completions/llmctl.bash" ] && cp "$REPO_DIR/completions/llmctl.bash" "$stage/usr/share/bash-completion/completions/llmctl" || true
+  write_launcher "$stage/usr/bin/llmctl" "main"
+  write_launcher "$stage/usr/bin/llmctl-hf" "main_add_compat"
+  write_launcher "$stage/usr/bin/llmctl-rm" "main_rm_compat"
+
+  cp "$comp_tmp/_llmctl" "$stage/usr/share/zsh/vendor-completions/_llmctl"
+  cp "$comp_tmp/llmctl.bash" "$stage/usr/share/bash-completion/completions/llmctl"
+  cp "$comp_tmp/llmctl.fish" "$stage/usr/share/fish/vendor_completions.d/llmctl.fish"
   [ -f "$REPO_DIR/README.md" ] && cp "$REPO_DIR/README.md" "$stage/usr/share/doc/llmctl/README.md" || true
 
   dpkg-deb --build "$stage" "$OUT_DIR/${NAME}_${VERSION}_all.deb"
-  rm -rf "$stage"
+  rm -rf "$stage" "$comp_tmp"
   echo "[OK] Generado $OUT_DIR/${NAME}_${VERSION}_all.deb"
 }
 
@@ -45,19 +80,24 @@ build_rpm() {
   fi
 
   local topdir="$OUT_DIR/rpmbuild"
-  mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+  rm -rf "$topdir"
+  mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS,TMP}
 
   local src_tar="$topdir/SOURCES/${NAME}-${VERSION}.tar.gz"
   tar --exclude="packaging/dist" \
       --exclude=".git" \
+      --exclude=".venv" \
       --exclude="__pycache__" \
+      --exclude=".pytest_cache" \
+      --exclude=".ruff_cache" \
+      --exclude="dist" \
       -czf "$src_tar" \
       -C "$(dirname "$REPO_DIR")" \
       --transform "s|^$(basename "$REPO_DIR")|${NAME}-${VERSION}|" \
       "$(basename "$REPO_DIR")"
 
-  cp "$PKG_DIR/rpm/llmctl.spec" "$topdir/SPECS/llmctl.spec"
-  rpmbuild --define "_topdir $topdir" -ba "$topdir/SPECS/llmctl.spec"
+  sed "s/@VERSION@/${VERSION}/g" "$PKG_DIR/rpm/llmctl.spec" > "$topdir/SPECS/llmctl.spec"
+  rpmbuild --define "_topdir $topdir" --define "_tmppath $topdir/TMP" -ba "$topdir/SPECS/llmctl.spec"
   find "$topdir/RPMS" -name "*.rpm" -exec cp {} "$OUT_DIR/" \;
   echo "[OK] RPMs copiados a $OUT_DIR/"
 }

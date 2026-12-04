@@ -1,0 +1,417 @@
+"""Hugging Face live search, capability profiling, and model addition."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import re
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any
+
+from llmctl.config import AppConfig
+from llmctl.hardware import HardwareInfo, detect_hardware
+from llmctl.http_client import HttpError, request_json
+from llmctl.presets import add_preset
+from llmctl.service import select_backend
+from llmctl.ui import Console
+
+GIB = 1024**3
+
+TRUSTED_ORGS = {
+    "unsloth",
+    "qwen",
+    "ggml-org",
+    "bartowski",
+    "lmstudio-community",
+    "google",
+    "mistralai",
+    "deepseek-ai",
+}
+
+NOISE_PREFIXES = (
+    "arxiv:",
+    "license:",
+    "region:",
+    "base_model:",
+    "dataset:",
+    "doi:",
+    "eval_results",
+    "autotrain",
+    "endpoints_",
+)
+
+NOISE_TAGS = {
+    "gguf",
+    "transformers",
+    "safetensors",
+    "pytorch",
+    "text-generation",
+    "text-generation-inference",
+    "conversational",
+    "custom_code",
+    "en",
+    "zh",
+    "multilingual",
+    "llama-cpp",
+    "imatrix",
+    "quantized",
+}
+
+
+@dataclass
+class GgufCandidate:
+    """A compatible GGUF file in a Hugging Face repository."""
+
+    path: str
+    size_gb: float
+    fit_tag: str
+
+
+def default_alias_for_repo(repo_spec: str) -> str:
+    """Derive a clean preset alias from a repo ID like 'org/Qwen2.5-Coder-7B-Instruct-GGUF:Q4'."""
+    base = repo_spec.split(":", 1)[0].split("/")[-1].lower()
+    alias = re.sub(r"(-gguf|-instruct|\.gguf)$", "", base)
+    return alias or base
+
+
+def get_repo_ggufs(
+    repo_id: str,
+    vram_safe_gb: float,
+    ram_max_gb: float,
+    *,
+    token: str | None = None,
+) -> tuple[list[GgufCandidate], bool]:
+    """Fetch GGUF files from a Hugging Face repo filtered by host memory budget."""
+    try:
+        tree = request_json(
+            f"https://huggingface.co/api/models/{repo_id}/tree/main",
+            token=token,
+            timeout=15.0,
+        )
+    except HttpError:
+        return [], False
+
+    if not isinstance(tree, list):
+        return [], False
+
+    has_mmproj = any("mmproj" in str(entry.get("path", "")).lower() for entry in tree)
+    valid: list[GgufCandidate] = []
+    max_limit = ram_max_gb if ram_max_gb > 0 else float("inf")
+
+    for entry in tree:
+        if not isinstance(entry, dict):
+            continue
+        path = str(entry.get("path", ""))
+        if not path.endswith(".gguf") or "mmproj" in path.lower():
+            continue
+        size_bytes = entry.get("size", 0)
+        if not isinstance(size_bytes, (int, float)) or size_bytes <= 0:
+            continue
+        size_gb = size_bytes / GIB
+        if size_gb <= max_limit:
+            if vram_safe_gb > 0 and size_gb <= vram_safe_gb:
+                tag = "100% GPU"
+            elif vram_safe_gb > 0:
+                tag = "GPU + RAM"
+            else:
+                tag = "CPU / RAM"
+            valid.append(GgufCandidate(path=path, size_gb=size_gb, fit_tag=tag))
+
+    valid.sort(key=lambda item: item.size_gb)
+    return valid, has_mmproj
+
+
+def extract_profile(model_meta: dict[str, Any], has_mmproj: bool) -> tuple[str, str]:
+    """Infer human-readable capabilities and cleaned tags from Hugging Face metadata."""
+    repo_id = str(model_meta.get("id", "")).lower()
+    pipeline = str(model_meta.get("pipeline_tag") or "").lower()
+    raw_tags = [str(t).lower() for t in model_meta.get("tags", [])]
+    blob = " ".join([*raw_tags, pipeline, repo_id])
+
+    caps: list[str] = []
+    if (
+        has_mmproj
+        or pipeline == "image-text-to-text"
+        or any(k in blob for k in ("vision", "multimodal", "-vl-", "vlm"))
+    ):
+        caps.append("Visión")
+    if any(k in blob for k in ("thinking", "reasoning", "deepseek-r1", "qwq")):
+        caps.append("Thinking")
+    if any(k in blob for k in ("tool", "function-calling", "function_calling", "agent")):
+        caps.append("Tools")
+    if any(k in blob for k in ("coder", "coding", "code-generation", "programming")):
+        caps.append("Código")
+    if "math" in raw_tags or "-math" in repo_id:
+        caps.append("Mates")
+    if "moe" in raw_tags or re.search(r"a\d+b", repo_id):
+        caps.append("MoE")
+
+    useful_tags = [
+        t
+        for t in raw_tags
+        if t not in NOISE_TAGS and not t.startswith(NOISE_PREFIXES) and len(t) <= 24
+    ][:6]
+
+    caps_str = " ".join(f"[{c}]" for c in caps) if caps else "[Chat / General]"
+    tags_str = ", ".join(useful_tags) if useful_tags else (pipeline or "sin etiquetas")
+    return caps_str, tags_str
+
+
+def add_model_preset(
+    config: AppConfig,
+    console: Console,
+    *,
+    repo: str,
+    name: str | None = None,
+    hf_file: str | None = None,
+    cpu_moe: bool = False,
+    n_cpu_moe: int | None = None,
+    no_restart: bool = False,
+) -> int:
+    """Add a model preset to models.ini and optionally restart the local router."""
+    alias = (name or default_alias_for_repo(repo)).strip()
+    try:
+        preset = add_preset(
+            config.models_ini,
+            alias,
+            repo,
+            hf_file=hf_file,
+            cpu_moe=cpu_moe,
+            n_cpu_moe=n_cpu_moe,
+        )
+    except ValueError as exc:
+        console.error(str(exc))
+        return 1
+
+    restarted = False
+    restart_note = ""
+    if not no_restart:
+        backend = select_backend(config)
+        if backend.name == "remote":
+            restart_note = (
+                f"Backend remoto ({config.api_root}): reinicia el router en el host remoto "
+                "para cargar el nuevo preset."
+            )
+        else:
+            res = backend.restart()
+            restarted = res.ok
+            restart_note = res.message
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "added": preset.to_dict(),
+                "models_ini": str(config.models_ini),
+                "restarted": restarted,
+                "note": restart_note,
+            }
+        )
+        return 0
+
+    console.ok(f"Preset [{preset.name}] añadido a {config.models_ini}.")
+    if restart_note:
+        if restarted:
+            console.ok(restart_note)
+        else:
+            console.warn(restart_note)
+    console.info("Recarga la lista de modelos en tu cliente OpenAI-compatible para usarlo.")
+    return 0
+
+
+def query_hf_live(
+    config: AppConfig,
+    console: Console,
+    hw: HardwareInfo,
+    *,
+    search: str | None = None,
+    sort: str = "trendingScore",
+    pipeline_tag: str | None = None,
+    only_trusted: bool = True,
+    no_restart: bool = False,
+) -> int:
+    """Query Hugging Face Hub interactively and add the selected GGUF preset."""
+    params: dict[str, str] = {
+        "filter": "gguf",
+        "sort": sort,
+        "direction": "-1",
+        "limit": "40",
+    }
+    if search:
+        params["search"] = search
+    if pipeline_tag:
+        params["pipeline_tag"] = pipeline_tag
+
+    url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(params)
+    console.line("\nConsultando Hugging Face en vivo...")
+    try:
+        models = request_json(url, token=config.hf_token, timeout=15.0)
+    except HttpError as exc:
+        console.error(f"Error consultando Hugging Face: {exc}")
+        return 1
+
+    if not isinstance(models, list):
+        console.error("Respuesta inesperada de la API de Hugging Face.")
+        return 1
+
+    if only_trusted:
+        models = [
+            m
+            for m in models
+            if isinstance(m, dict) and str(m.get("id", "")).split("/")[0].lower() in TRUSTED_ORGS
+        ]
+
+    if not models:
+        console.warn("0 resultados en Hugging Face con los filtros aplicados.")
+        return 0
+
+    candidates = [m for m in models[:20] if isinstance(m, dict) and m.get("id")]
+    compatible: list[tuple[dict[str, Any], list[GgufCandidate], bool]] = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+        futures = {
+            executor.submit(
+                get_repo_ggufs,
+                str(m["id"]),
+                hw.vram_safe_gb,
+                hw.ram_usable_gb,
+                token=config.hf_token,
+            ): m
+            for m in candidates
+        }
+        for fut in concurrent.futures.as_completed(futures):
+            ggufs, has_mmproj = fut.result()
+            if ggufs:
+                compatible.append((futures[fut], ggufs, has_mmproj))
+
+    if not compatible:
+        limit = f"{hw.ram_usable_gb:.1f}"
+        console.warn(
+            f"Ninguno de los {len(candidates)} modelos devueltos tiene un GGUF <= {limit} GB."
+        )
+        return 0
+
+    order = {str(m["id"]): idx for idx, m in enumerate(candidates)}
+    compatible.sort(key=lambda item: order[str(item[0]["id"])])
+    compatible = compatible[:12]
+
+    console.line(
+        f"\n--- {len(compatible)} modelos compatibles en vivo (<= {hw.ram_usable_gb:.1f} GB) ---"
+    )
+    for i, (meta, ggufs, has_mmproj) in enumerate(compatible, 1):
+        repo_id = str(meta["id"])
+        org = repo_id.split("/")[0].lower()
+        badge = "★" if org in TRUSTED_ORGS else " "
+        min_gb, max_gb = ggufs[0].size_gb, ggufs[-1].size_gb
+        caps_str, tags_str = extract_profile(meta, has_mmproj)
+        dl_count = meta.get("downloads", 0)
+        console.line(f"  [{i:2d}] {badge} {repo_id}  ({min_gb:.1f}-{max_gb:.1f} GB | ↓ {dl_count})")
+        console.line(f"       Capacidades: {caps_str}  |  HF tags: {tags_str}")
+
+    try:
+        idx = int(console.prompt("\nElige un repositorio (número)")) - 1
+        meta, ggufs, _ = compatible[idx]
+    except (ValueError, IndexError, KeyboardInterrupt):
+        console.line("Cancelado.")
+        return 0
+
+    repo_id = str(meta["id"])
+    console.line(f"\n--- Archivos GGUF compatibles en {repo_id} ---")
+    for i, item in enumerate(ggufs, 1):
+        console.line(f"  [{i:2d}] {item.path}  —  {item.size_gb:.1f} GB  [{item.fit_tag}]")
+
+    try:
+        f_idx = int(console.prompt("\nElige el archivo a añadir (número)")) - 1
+        chosen = ggufs[f_idx]
+    except (ValueError, IndexError, KeyboardInterrupt):
+        console.line("Cancelado.")
+        return 0
+
+    suggested = default_alias_for_repo(repo_id)
+    alias = console.prompt("\nAlias/ID del modelo", default=suggested)
+    use_cpu_moe = (
+        (hw.vram_safe_gb > 0) and (chosen.size_gb > hw.vram_safe_gb) and (not hw.unified_memory)
+    )
+    return add_model_preset(
+        config,
+        console,
+        repo=repo_id,
+        name=alias,
+        hf_file=chosen.path,
+        cpu_moe=use_cpu_moe,
+        no_restart=no_restart,
+    )
+
+
+def run_interactive_add(
+    config: AppConfig,
+    console: Console,
+    *,
+    no_restart: bool = False,
+) -> int:
+    """Interactive Hugging Face search wizard."""
+    hw = detect_hardware(sys_platform=config.sys_platform)
+    vram_label = "Memoria unificada" if hw.unified_memory else "VRAM"
+    console.line(
+        f"Hardware: {hw.vram_total_gb:.1f} GB {vram_label} (útil ~{hw.vram_safe_gb:.1f} GB) | "
+        f"{hw.ram_total_gb:.1f} GB RAM (útil ~{hw.ram_usable_gb:.1f} GB)"
+    )
+    console.line("\n=== Búsqueda en vivo en Hugging Face ===")
+    console.line("  [1] Trending ahora (sort=trendingScore)")
+    console.line("  [2] Más descargados (sort=downloads)")
+    console.line("  [3] Más recientes (sort=lastModified)")
+    console.line("  [4] Visión / Multimodal (pipeline_tag=image-text-to-text)")
+    console.line("  [5] Búsqueda libre (en vivo)")
+
+    opt = console.prompt("\nOpción")
+    if opt not in {"1", "2", "3", "4", "5"}:
+        console.line("Cancelado.")
+        return 0
+
+    only_trusted = console.confirm("¿Filtrar estrictamente por repos fiables ★?", default=True)
+
+    if opt == "1":
+        return query_hf_live(
+            config,
+            console,
+            hw,
+            sort="trendingScore",
+            only_trusted=only_trusted,
+            no_restart=no_restart,
+        )
+    if opt == "2":
+        return query_hf_live(
+            config, console, hw, sort="downloads", only_trusted=only_trusted, no_restart=no_restart
+        )
+    if opt == "3":
+        return query_hf_live(
+            config,
+            console,
+            hw,
+            sort="lastModified",
+            only_trusted=only_trusted,
+            no_restart=no_restart,
+        )
+    if opt == "4":
+        return query_hf_live(
+            config,
+            console,
+            hw,
+            sort="trendingScore",
+            pipeline_tag="image-text-to-text",
+            only_trusted=only_trusted,
+            no_restart=no_restart,
+        )
+
+    query = console.prompt("Término de búsqueda")
+    if not query:
+        console.line("Cancelado.")
+        return 0
+    return query_hf_live(
+        config,
+        console,
+        hw,
+        search=query,
+        sort="downloads",
+        only_trusted=only_trusted,
+        no_restart=no_restart,
+    )

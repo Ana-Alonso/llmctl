@@ -1,0 +1,20 @@
+class Llmctl < Formula
+  include Language::Python::Virtualenv
+
+  desc "Cross-platform CLI for llama-server router presets, GGUF models, and skills"
+  homepage "https://github.com/Ana-Alonso/llmctl"
+  url "https://github.com/Ana-Alonso/llmctl/releases/download/v@VERSION@/llmctl-@VERSION@.tar.gz"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  depends_on "python@3.13"
+
+  def install
+    virtualenv_install_with_resources
+    generate_completions_from_executable(bin/"llmctl", "completion")
+  end
+
+  test do
+    assert_match "llmctl @VERSION@", shell_output("#{bin}/llmctl --version")
+  end
+end

@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-python:
+    name: Build sdist, wheel, Homebrew & Scoop manifests
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Verify tag matches pyproject.toml
+        id: meta
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag version ($TAG_VER) != pyproject.toml version ($PKG_VER)" >&2
+            exit 1
+          fi
+          echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build sdist and wheel
+        run: uv build --out-dir release-artifacts
+
+      - name: Generate Homebrew formula and Scoop manifest
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          SDIST_SHA="$(sha256sum "release-artifacts/llmctl-${VER}.tar.gz" | awk '{print $1}')"
+          WHL_SHA="$(sha256sum "release-artifacts/llmctl-${VER}-py3-none-any.whl" | awk '{print $1}')"
+          sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${SDIST_SHA}/g" \
+            packaging/homebrew/llmctl.rb.in > release-artifacts/llmctl.rb
+          sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${WHL_SHA}/g" \
+            packaging/scoop/llmctl.json.in > release-artifacts/llmctl.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-artifacts
+          path: release-artifacts/*
+
+  build-deb:
+    name: Build Debian package (.deb)
+    runs-on: ubuntu-latest
+    needs: build-python
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .deb
+        run: ./packaging/build.sh deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-artifacts
+          path: packaging/dist/*.deb
+
+  build-rpm:
+    name: Build Fedora/RPM package (.rpm)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    needs: build-python
+    steps:
+      - name: Install rpm-build and python3
+        run: dnf install -y rpm-build python3 git
+
+      - uses: actions/checkout@v4
+
+      - name: Build .rpm
+        run: ./packaging/build.sh rpm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm-artifacts
+          path: packaging/dist/*.rpm
+
+  publish-github-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-python, build-deb, build-rpm]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd all-artifacts
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: all-artifacts/*
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publishing)
+    runs-on: ubuntu-latest
+    needs: [build-python, publish-github-release]
+    environment:
+      name: pypi
+      url: https://pypi.org/p/llmctl
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-artifacts
+          path: dist
+
+      - name: Keep only wheel and sdist for PyPI
+        run: find dist -type f ! -name "*.whl" ! -name "*.tar.gz" -delete
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

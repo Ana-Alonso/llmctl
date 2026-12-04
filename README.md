@@ -1,88 +1,120 @@
 # llmctl
 
-Gestor CLI en Bash y Python para administrar modelos GGUF, presets del router de `llama-server` y el servicio `systemd --user` en equipos Linux locales (con soporte para GPU NVIDIA vía `nvidia-smi` y memoria del host).
+CLI multiplataforma (Linux, macOS y Windows) en Python puro (sin dependencias externas en runtime) para gestionar presets del router de `llama-server`, modelos GGUF de Hugging Face, hardware (NVIDIA, Apple Silicon/Metal, AMD, CPU), skills centralizadas (`SKILL.md`) y servidores locales o remotos.
 
 ## Requisitos
 
-- `bash`, `python3`, `curl`
-- `llama-server` (`llama.cpp`) y archivo de configuración `~/.config/llama.cpp/models.ini`
-- `systemd --user` para gestionar el ciclo de vida del servicio (`on`, `off`, `restart`, `status`, `logs`, `free`)
-- Opcional: `nvidia-smi` para consultar VRAM y ajustar sugerencias de descarga/carga
+- **Python >= 3.11** (biblioteca estándar; cero dependencias externas en runtime)
+- **`llama-server`** (`llama.cpp`) en `PATH` o configurado en `config.toml` / `LLMCTL_SERVER_BIN` (no requerido en modo remoto)
+- Opcional: `nvidia-smi` (NVIDIA), `rocm-smi`/`amd-smi` (AMD), o Apple Silicon (`sysctl` integrado en macOS)
 
-## Instalación nativa
+## Instalación
 
-### 1. Instalar desde la release `v0.1.0` (RPM en Fedora, sin clonar el repo)
-
-Descarga `llmctl-0.1.0-1.fc44.noarch.rpm` desde la pestaña **Releases** de GitHub (`v0.1.0`) y, desde la carpeta donde se haya descargado (por ejemplo `~/Descargas`), instálalo con `dnf`:
+### Recomendado (Linux, macOS y Windows) con `uv` o `pipx`
 
 ```bash
-cd ~/Descargas
-sudo dnf install ./llmctl-0.1.0-1.fc44.noarch.rpm
+# Desde el repositorio clonado
+git clone https://github.com/Ana-Alonso/llmctl.git
+cd llmctl
+uv tool install .
+# o en modo editable para desarrollo:
+uv tool install --editable .
 ```
 
-Si compilaste el paquete en local desde el repositorio:
+También funciona con `pipx install .` o `python -m pip install --user .`.
+
+### Paquetes nativos (desde GitHub Releases)
+
+- **Fedora / RHEL (`.rpm`):**
+  ```bash
+  sudo dnf install ./llmctl-0.2.0-1.*.noarch.rpm
+  ```
+- **Debian / Ubuntu (`.deb`):**
+  ```bash
+  sudo apt install ./llmctl_0.2.0_all.deb
+  ```
+- **macOS / Linux (Homebrew):** usa la fórmula `llmctl.rb` incluida en cada release.
+- **Windows (Scoop):** usa el manifiesto `llmctl.json` incluido en cada release, o `uv tool install`.
+- **Script POSIX local:** `./install.sh` (`--link` para modo editable, `--uninstall` para desinstalar).
+
+## Verificación inicial
 
 ```bash
-~/llmctl/packaging/build.sh
-sudo dnf install ~/llmctl/packaging/dist/llmctl-0.1.0-1.fc44.noarch.rpm
-```
-
-### 2. Instalar desde el repositorio con `install.sh`
-
-```bash
-git clone [https://github.com/Ana-Alonso/llmctl.git](https://github.com/Ana-Alonso/llmctl.git) ~/llmctl
-cd ~/llmctl
-./install.sh
-```
-
-Opciones de `install.sh`:
-- `./install.sh` — Copia binarios a `~/.local/bin`, autocompletado Zsh a `~/.zsh/completions/_llmctl` y crea `~/.config/llama.cpp/models.ini` si no existe.
-- `./install.sh --link` — Crea enlaces simbólicos en lugar de copiar archivos.
-- `./install.sh --uninstall` — Elimina binarios y autocompletado (conserva `models.ini` y caché).
-
-## Verificación tras instalar
-
-```bash
-llmctl --help
+llmctl --version
 llmctl doctor
+llmctl gpu
 llmctl status
 ```
+
+## Backends de servicio multiplataforma
+
+`llmctl` selecciona automáticamente el backend adecuado (o puedes forzarlo con `--backend` / `LLMCTL_BACKEND` / `config.toml`):
+
+| Plataforma / Entorno | Backend | Gestión |
+| :--- | :--- | :--- |
+| **Linux (host)** | `systemd` | `systemd --user` + `journalctl` (`llmctl service install` genera la unit con la ruta real de `llama-server`) |
+| **macOS** | `launchd` | `LaunchAgent` en `~/Library/LaunchAgents/` + logs en `~/Library/Logs/llmctl/` |
+| **Windows / Contenedores / WSL** | `process` | Proceso en segundo plano con PID file + logs con `tail -f` nativo en Python |
+| **Servidor remoto** | `remote` | Activado al usar `--backend remote` o una URL remota en `LLMCTL_API_URL` |
 
 ## Comandos principales
 
-- **Modelos:** `llmctl add [repo]`, `llmctl rm [alias] [--purge]`, `llmctl ls`, `llmctl pull <alias>`, `llmctl clean`
-- **Pruebas y hardware:** `llmctl test <alias>`, `llmctl gpu`, `llmctl doctor`, `llmctl free`
-- **Servicio (`systemd --user`):** `llmctl on`, `llmctl off`, `llmctl restart`, `llmctl status`, `llmctl logs`, `llmctl config`
-- **Interactivo y ayuda:** `llmctl -i` / `--interactive`, `llmctl -h` / `--help`
+- **Modelos:**
+  - `llmctl add [repo]` — Añade un modelo HF (`-i` búsqueda en vivo filtrada por VRAM/RAM, `-n <alias>`, `--file`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
+  - `llmctl rm [alias]` — Elimina un preset (`-i` interactivo, `--purge` borra caché solo si ningún otro preset comparte el repo)
+  - `llmctl ls` — Lista presets y tamaño de caché (`--json`, `--names-only`)
+  - `llmctl pull <alias>` — Pre-descarga y carga un modelo vía `llama-server`
+  - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
+- **Diagnóstico y hardware:**
+  - `llmctl test <alias>` — Suite auto-detectada (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)
+  - `llmctl gpu` — Muestra VRAM/Metal y RAM (`--json`)
+  - `llmctl doctor` — Comprueba entorno, binario, `models.ini`, hardware y servicio (`--json`)
+  - `llmctl free` — Libera VRAM vía API router (`/models/unload`) o reiniciando el router
+- **Servicio y configuración:**
+  - `llmctl on | off | restart | status | logs [-n N] [--no-follow]`
+  - `llmctl service install | uninstall | info`
+  - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva)
+- **Skills centralizadas (sin requerir `npx`):**
+  - `llmctl skill add <owner/repo|url|ruta>` (`--skill <nombre>`, `--all`, opcional `--via-npx`)
+  - `llmctl skill import` | `llmctl skill list` | `llmctl skill rm <nombre>`
+  - `llmctl skill run <skill> <alias> [-p "prompt"] [-f archivo]`
+- **Autocompletado e interactivo:**
+  - `llmctl completion bash | zsh | fish | powershell`
+  - `llmctl -i` / `--interactive`
 
-## Uso con Cline
-
-`llmctl` gestiona `llama-server` y los presets de `~/.config/llama.cpp/models.ini`, por lo que puedes conectar **Cline** al endpoint local del servidor:
-
-1. Inicia el servicio y comprueba su estado:
+### Activar autocompletado
 
 ```bash
-llmctl on
-llmctl status
+# Bash
+eval "$(llmctl completion bash)"
+
+# Zsh
+llmctl completion zsh > ~/.zsh/completions/_llmctl
+
+# Fish
+llmctl completion fish > ~/.config/fish/completions/llmctl.fish
 ```
 
-2. En los ajustes de proveedor de **Cline**, selecciona un proveedor compatible con API local/OpenAI (`OpenAI Compatible` o similar según tu versión de Cline) y apunta la **Base URL** a tu instancia de `llama-server` (por ejemplo `http://127.0.0.1:8080/v1`, ajustando host y puerto según tu configuración de `systemd`).
-3. Indica el nombre o alias del modelo configurado en `~/.config/llama.cpp/models.ini` (por ejemplo `qwen3-coder-30b` o `qwen3.6-35b-vision`) y prueba la conexión desde el chat de Cline.
+```powershell
+# PowerShell (añadir a $PROFILE)
+llmctl completion powershell | Out-String | Invoke-Expression
+```
 
-## Estructura del repositorio
+## Uso con clientes OpenAI-compatible (Cline, Continue, Open WebUI, etc.)
 
-```text
-llmctl/
-├── bin/
-│   ├── llmctl          # CLI principal y gestión de servicio/VRAM
-│   ├── llmctl-hf       # Búsqueda y alta de modelos desde Hugging Face
-│   └── llmctl-rm       # Eliminación de presets y limpieza de caché
-├── completions/
-│   └── _llmctl         # Autocompletado para Zsh
-├── systemd/
-│   └── llama-server.service
-├── packaging/
-│   ├── build.sh        # Construcción de artefactos de empaquetado
-│   └── rpm/llmctl.spec
-└── install.sh
+1. Inicia el servidor y comprueba su estado:
+   ```bash
+   llmctl on
+   llmctl status
+   ```
+2. Configura tu cliente apuntando la **Base URL** a `http://127.0.0.1:8080/v1` (o tu `LLMCTL_API_URL`) y selecciona el alias configurado en `models.ini`.
+
+## Desarrollo y empaquetado local
+
+```bash
+uv sync --all-groups
+make lint        # ruff format --check, ruff check, ty check
+make test-cov    # pytest con cobertura
+uv build         # sdist + wheel en dist/
+./packaging/build.sh rpm   # o deb / all
 ```
