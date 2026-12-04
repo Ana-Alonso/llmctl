@@ -33,7 +33,16 @@ from llmctl.attachments import (
 )
 from llmctl.config import LOOPBACK_HOSTS, AppConfig, normalize_api_root, parse_rigor_level
 from llmctl.exporter import build_docx_bytes
-from llmctl.history import get_research_report, list_research_reports
+from llmctl.history import (
+    CONVERSATION_RETENTION_DAYS,
+    delete_research_report,
+    delete_web_conversation,
+    get_research_report,
+    get_web_conversation,
+    list_research_reports,
+    list_web_conversations,
+    save_web_conversation,
+)
 from llmctl.http_client import (
     HttpError,
     check_json_endpoint,
@@ -52,6 +61,13 @@ from llmctl.mcp_client import (
     save_mcp_server,
     test_and_discover_mcp,
     toggle_mcp_server,
+)
+from llmctl.notifications import (
+    get_notification_bus,
+    load_notification_settings,
+    save_notification_settings,
+    send_discord_notification,
+    send_telegram_notification,
 )
 from llmctl.presets import ensure_ini
 from llmctl.research import (
@@ -471,6 +487,53 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/conversations":
+                q_term = (qs.get("q", [""])[0] or "").strip() or None
+                convs = list_web_conversations(state.config, limit=80, search=q_term)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "conversations": [c.to_dict(include_messages=False) for c in convs],
+                        "retention_days": CONVERSATION_RETENTION_DAYS,
+                    },
+                )
+                return
+
+            m_conv = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
+            if m_conv:
+                conv = get_web_conversation(state.config, m_conv.group(1))
+                if conv is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Conversation not found"})
+                    return
+                self._send_json(HTTPStatus.OK, conv.to_dict(include_messages=True))
+                return
+
+            if path == "/api/notifications/config":
+                ns = load_notification_settings(state.config)
+                self._send_json(HTTPStatus.OK, {"notifications": ns.to_public_dict()})
+                return
+
+            if path == "/api/notifications/events":
+                self._send_sse_headers()
+                bus = get_notification_bus()
+                sub_q = bus.subscribe()
+                try:
+                    if not self._write_sse("ready", {"ts": int(time.time())}):
+                        return
+                    while True:
+                        try:
+                            ev = sub_q.get(timeout=20.0)
+                        except queue.Empty:
+                            if not self._write_sse("ping", {"ts": int(time.time())}):
+                                return
+                            continue
+                        ev_name = str(ev.get("event") or "scheduled_done")
+                        if not self._write_sse(ev_name, ev):
+                            return
+                finally:
+                    bus.unsubscribe(sub_q)
+                return
+
             if path == "/api/research/history":
                 entries = list_research_reports(state.config, limit=30)
                 self._send_json(
@@ -562,6 +625,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 removed = delete_mcp_server(state.config, m_mcp.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_conv = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_conv:
+                removed = delete_web_conversation(state.config, m_conv.group(1))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_rep = re.match(r"^/api/research/history/(\d+)$", parsed.path)
+            if m_rep:
+                removed = delete_research_report(state.config, int(m_rep.group(1)))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:
@@ -648,6 +721,80 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, {"run": run_res.to_dict()})
+                return
+
+            if path == "/api/conversations":
+                raw_msgs = body.get("messages")
+                if not isinstance(raw_msgs, list):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing messages list"})
+                    return
+                saved_conv = save_web_conversation(
+                    state.config,
+                    conv_id=str(body.get("id") or "").strip() or None,
+                    title=str(body.get("title") or "").strip() or "Conversación",
+                    model=str(body.get("model") or state.default_model).strip(),
+                    messages=raw_msgs,
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"conversation": saved_conv.to_dict(include_messages=False)},
+                )
+                return
+
+            if path == "/api/notifications/config":
+                try:
+                    updated_ns = save_notification_settings(state.config, body)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"notifications": updated_ns.to_public_dict()})
+                return
+
+            if path == "/api/notifications/test":
+                channel = str(body.get("channel") or "").strip().lower()
+                ns = load_notification_settings(state.config)
+                if channel == "telegram":
+                    tok = str(body.get("telegram_bot_token") or "").strip() or ns.telegram_bot_token
+                    cid = str(body.get("telegram_chat_id") or "").strip() or ns.telegram_chat_id
+                    ok, detail = send_telegram_notification(
+                        tok,
+                        cid,
+                        title="llmctl · Prueba de notificación",
+                        body="Bot de Telegram conectado con tus tareas programadas.",
+                    )
+                    self._send_json(
+                        HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                        {"ok": ok, "detail": detail},
+                    )
+                    return
+                if channel == "discord":
+                    hook = (
+                        str(body.get("discord_webhook_url") or "").strip() or ns.discord_webhook_url
+                    )
+                    ok, detail = send_discord_notification(
+                        hook,
+                        title="llmctl · Prueba de notificación",
+                        body="Webhook de Discord conectado con tus tareas programadas.",
+                    )
+                    self._send_json(
+                        HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                        {"ok": ok, "detail": detail},
+                    )
+                    return
+                if channel == "browser":
+                    delivered = get_notification_bus().publish(
+                        {
+                            "event": "scheduled_done",
+                            "task_id": 0,
+                            "title": "llmctl · Prueba de notificación",
+                            "status": "ok",
+                            "ran_at": time.strftime("%Y-%m-%d %H:%M"),
+                            "preview": "Las notificaciones push del navegador están activas.",
+                        }
+                    )
+                    self._send_json(HTTPStatus.OK, {"ok": True, "subscribers": delivered})
+                    return
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown channel: {channel}"})
                 return
 
             if path == "/api/mcps":
@@ -883,10 +1030,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     prompt=str(body.get("prompt") or ""),
                     schedule_expr=expr,
                     schedule_label=label,
-                    mode=str(body.get("mode") or "chat"),
+                    mode="chat",
                     model=str(body.get("model") or state.default_model),
-                    rigor_level=parse_rigor_level(body.get("rigor_level"), default=3),
-                    depth=str(body.get("depth") or "quick"),
+                    rigor_level=3,
+                    depth="quick",
                 )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

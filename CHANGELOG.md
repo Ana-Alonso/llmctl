@@ -12,11 +12,12 @@ All notable changes to `llmctl` are documented in this file.
   - Native pure-Python **`.md` and valid OOXML `.docx` export** (`--out`, `--export`, `/export`, and 1-click Web UI download) with headings, tables, code blocks, lists, blockquotes, and clickable superscript `<w:hyperlink>` citations.
   - Persistent SQLite Deep Research report archive (`llmctl research --list | --show <id> | --export <id>`).
 - **Local Web UI + Automatic Transparent Reverse Proxy (`llmctl web` & `llmctl service install --web-proxy`)**:
-  - Clean dark-studio Web UI with fluid animations, custom SVG favicon, live streaming caret/typing dots, drag-and-drop multimodal uploads, model inspector popover, and inline citation previews.
+  - Minimalist responsive dark-studio Web UI with typewriter greeting, collapsible report/conversation filters, 3-state model status dots (green active, red unavailable, gray unselected), custom SVG favicon, fluid animations, and drag-and-drop multimodal uploads.
+  - Persistent SQLite chat conversations (`web_conversations`) with automatic **90-day retention cleanup** alongside persistent Deep Research reports.
   - Transparent reverse proxy mode (`http://localhost:8080` -> `llama-server` on `:8081`) forwarding `/v1/*`, `/models*`, `/slots`, `/health`, `/infill`, and `/props` (including SSE streaming) so **Cline, OpenCode, Continue, Aider, `llmctl top`, and `llmctl chat` keep working on `:8080` with zero reconfiguration**.
   - Automatic login/boot startup across `systemd --user` (`llmctl-web.service` + `llama-server.service`), `launchd`, and `process` backends via `llmctl service install --web-proxy`.
-- **Scheduled Tasks (`Programado` view & background cron daemon)**:
-  - Create recurring **Chat** or **Deep Research** tasks with hourly, daily, weekly, or 5-field custom cron schedules, ready-made suggestions, active/paused filter, run-now trigger, and run history with `.docx`/`.md` export.
+- **Scheduled Tasks & Multi-Channel Notifications (`Programado` view & background cron daemon)**:
+  - Streamlined recurring chat routines with hourly, daily, weekly, or 5-field custom cron schedules, suggestions, run history with `.docx`/`.md` export, and automatic completion alerts via **Telegram Bot, Discord Webhooks, and Browser Push Notifications (SSE + Notification API)**.
 - **MCP Connectors (`Conectores MCP` view & zero-dependency JSON-RPC 2.0 client)**:
   - Add, test, toggle, and delete **Stdio** and **HTTP (JSON & Streamable SSE)** MCP servers (`0600` `mcps.json` with redacted API output), discover tools automatically, and invoke enabled MCP tools live during Web UI chat with streaming tool status pills.
 - **Upgraded `llmctl chat`**: multi-format `-f/--file` extraction, `/attach <path>`, `/research <topic>`, `/export [path.docx|md]`, and `.docx` export in `/save`.

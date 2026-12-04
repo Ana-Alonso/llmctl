@@ -82,11 +82,17 @@ SPA_HTML = r"""<!DOCTYPE html>
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    height: 100vh;
-    transition: width .28s var(--ease), opacity .22s ease;
+    height: 100dvh;
+    transition: width .28s var(--ease), transform .28s var(--ease), opacity .22s ease;
     overflow: hidden;
   }
   aside.collapsed { width: 0; border-right: none; opacity: 0; pointer-events: none; }
+  .sb-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 45;
+    background: rgba(0, 0, 0, 0.58); backdrop-filter: blur(2px);
+    animation: fadeIn .2s ease;
+  }
+  .sb-backdrop.open { display: block; }
 
   .sb-top { padding: 15px 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
@@ -123,13 +129,30 @@ SPA_HTML = r"""<!DOCTYPE html>
   .sb-section-title {
     font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
     color: var(--muted); padding: 0 6px; margin-bottom: 6px;
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
   }
+  .sb-section-actions { display: flex; align-items: center; gap: 4px; }
+  .sb-mini-btn {
+    width: 22px; height: 22px; border-radius: 6px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center;
+    transition: background .14s ease, color .14s ease, border-color .14s ease;
+  }
+  .sb-mini-btn:hover, .sb-mini-btn.active { background: var(--bg-surface); color: var(--text); border-color: var(--border); }
+  .collapsible-filter {
+    max-height: 0; opacity: 0; overflow: hidden; margin-bottom: 0;
+    transition: max-height .22s var(--ease), opacity .18s ease, margin-bottom .2s ease;
+  }
+  .collapsible-filter.open { max-height: 46px; opacity: 1; margin-bottom: 7px; }
   .count-pill {
     font-family: var(--font-mono); font-size: 10px; padding: 1px 6px; border-radius: 99px;
     background: rgba(255,255,255,0.06); color: var(--text-soft);
   }
   .count-pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .notif-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--accent-solid);
+    display: none; box-shadow: 0 0 8px rgba(59, 130, 246, 0.8);
+  }
+  .notif-dot.show { display: inline-block; animation: pulseDot 1.6s ease-in-out infinite; }
 
   .model-list { display: flex; flex-direction: column; gap: 4px; }
   .model-row {
@@ -167,11 +190,24 @@ SPA_HTML = r"""<!DOCTYPE html>
   }
   .search-box:focus { border-color: var(--border-strong); }
 
-  .history-list { display: flex; flex-direction: column; gap: 4px; }
-  .history-item { padding: 8px 10px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; transition: background .15s ease, border-color .15s ease; }
+  .history-list { display: flex; flex-direction: column; gap: 3px; }
+  .history-item {
+    padding: 7.5px 9px; border-radius: 9px; cursor: pointer; border: 1px solid transparent;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    transition: background .15s ease, border-color .15s ease;
+  }
   .history-item:hover { background: var(--bg-surface); border-color: var(--border); }
+  .history-item.active { background: var(--bg-surface); border-color: rgba(110, 168, 254, 0.35); }
+  .history-body { min-width: 0; flex: 1; }
   .history-title { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .history-meta { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .history-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .history-del {
+    opacity: 0; width: 22px; height: 22px; border-radius: 6px; border: none; background: transparent;
+    color: var(--muted); cursor: pointer; display: grid; place-items: center; flex-shrink: 0;
+    transition: opacity .14s ease, background .14s ease, color .14s ease;
+  }
+  .history-item:hover .history-del, .history-del:focus { opacity: 1; }
+  .history-del:hover { background: var(--err-bg); color: var(--err); }
 
   .sb-footer {
     border-top: 1px solid var(--border); padding: 11px 14px; font-size: 11.5px; color: var(--muted);
@@ -183,7 +219,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .sb-footer a:hover { color: var(--accent); }
 
   /* Main Stage & Views */
-  main { flex: 1; display: flex; flex-direction: column; height: 100vh; min-width: 0; position: relative; }
+  main { flex: 1; display: flex; flex-direction: column; height: 100dvh; min-width: 0; position: relative; }
   .topbar {
     height: 52px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
     border-bottom: 1px solid transparent; flex-shrink: 0; transition: border-color .2s ease, background .2s ease;
@@ -208,18 +244,12 @@ SPA_HTML = r"""<!DOCTYPE html>
   .feed { flex: 1; overflow-y: auto; padding: 24px 24px 12px; width: 100%; max-width: 860px; margin: 0 auto; scroll-behavior: smooth; }
   main.empty-state .feed { flex: 0 0 auto; overflow: visible; padding: 0 24px 18px; }
 
-  .hero { text-align: center; animation: fadeUp .42s var(--ease); }
-  .hero h1 { font-size: clamp(28px, 3.2vw, 38px); font-weight: 500; letter-spacing: -0.03em; margin: 0 0 8px; }
-  .hero p { color: var(--muted); margin: 0 auto; font-size: 14px; max-width: 560px; line-height: 1.5; }
-  .hero-models { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
-  .hero-model-chip {
-    display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 99px;
-    border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-soft); font-size: 12px;
-    cursor: pointer; transition: border-color .16s ease, background .16s ease, color .16s ease, transform .15s var(--ease);
+  .hero { text-align: center; animation: fadeUp .42s var(--ease); min-height: 54px; display: flex; align-items: center; justify-content: center; }
+  .hero h1 { font-size: clamp(26px, 3.6vw, 40px); font-weight: 500; letter-spacing: -0.03em; margin: 0; display: inline-flex; align-items: center; gap: 2px; }
+  .type-caret {
+    display: inline-block; width: 2.5px; height: 0.92em; background: var(--accent);
+    border-radius: 2px; margin-left: 2px; animation: caretBlink .85s steps(1) infinite;
   }
-  .hero-model-chip:hover { border-color: var(--border-strong); color: var(--text); background: var(--bg-surface); transform: translateY(-1px); }
-  .hero-model-chip.active { border-color: rgba(110,168,254,0.48); background: rgba(59,130,246,0.1); color: var(--text); }
-  .hero-model-chip.locked { opacity: .45; }
 
   /* Messages & Streaming continuity */
   .msg { margin-bottom: 18px; line-height: 1.66; animation: fadeUp .24s var(--ease); }
@@ -514,17 +544,41 @@ SPA_HTML = r"""<!DOCTYPE html>
   @keyframes bounceDot { 0%, 80%, 100% { opacity: 0.3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-4px); } }
   @keyframes caretBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
   @keyframes shimmerBar { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
   @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   }
-  @media (max-width: 820px) {
-    aside { position: fixed; left: 0; top: 0; z-index: 50; box-shadow: 20px 0 40px rgba(0,0,0,0.6); }
+  @media (max-width: 860px) {
+    aside {
+      position: fixed; left: 0; top: 0; bottom: 0; z-index: 50; width: 280px;
+      box-shadow: 20px 0 48px rgba(0, 0, 0, 0.72);
+      transform: translateX(0);
+    }
+    aside.collapsed { width: 280px; transform: translateX(-104%); opacity: 1; }
+    .topbar { padding: 0 12px; }
+    .feed { padding: 16px 14px 10px; }
+    .composer-wrap { padding: 0 12px 14px; }
+    .view-scroll { padding: 18px 14px 30px; }
+    .msg.user { max-width: 90%; }
+    .rigor-segmented { grid-template-columns: repeat(3, 1fr); }
+    .tools-popover, .models-popover { left: 12px; right: 12px; width: auto; max-width: none; }
+    .md table { display: block; overflow-x: auto; white-space: nowrap; }
+    .history-del { opacity: 0.75; }
+  }
+  @media (max-width: 540px) {
+    .rigor-segmented { grid-template-columns: repeat(2, 1fr); }
+    .model-trigger { max-width: 155px; }
+    .tool-pill span { font-size: 11.5px; }
+    .view-head h1 { font-size: 22px; }
+    .form-grid { grid-template-columns: 1fr; }
+    .toast-stack { left: 12px; right: 12px; bottom: 12px; }
   }
 </style>
 </head>
 <body>
+  <div class="sb-backdrop" id="sbBackdrop"></div>
   <aside id="sidebar">
     <div class="sb-top">
       <div class="brand">
@@ -550,7 +604,10 @@ SPA_HTML = r"""<!DOCTYPE html>
           <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
           <span>Programado</span>
         </span>
-        <span class="count-pill" id="schedCount">0</span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span class="notif-dot" id="schedNotifDot" title="Nueva ejecución completada"></span>
+          <span class="count-pill" id="schedCount">0</span>
+        </span>
       </button>
       <button class="nav-btn" id="navMcps" data-view="mcps">
         <span class="nav-btn-left">
@@ -563,21 +620,39 @@ SPA_HTML = r"""<!DOCTYPE html>
 
     <div class="sb-scroll">
       <div>
-        <div class="sb-section-title">
-          <span>Modelos</span>
-          <span class="count-pill" id="modelCount">0</span>
+        <div class="sb-section-title" title="Historial persistente en SQLite (limpieza automática a los 90 días)">
+          <span>Conversaciones</span>
+          <div class="sb-section-actions">
+            <button type="button" class="sb-mini-btn" id="convFilterToggle" title="Filtrar conversaciones">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <span class="count-pill" id="convCount">0</span>
+          </div>
         </div>
-        <div class="model-list" id="sidebarModels"></div>
+        <div class="collapsible-filter" id="convFilterWrap">
+          <div class="search-wrap" style="margin-bottom:0;">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="search-box" id="convFilter" placeholder="Buscar conversación..." />
+          </div>
+        </div>
+        <div class="history-list" id="convList"></div>
       </div>
 
       <div>
         <div class="sb-section-title">
           <span>Informes Deep Research</span>
-          <span class="count-pill" id="reportCount">0</span>
+          <div class="sb-section-actions">
+            <button type="button" class="sb-mini-btn" id="reportFilterToggle" title="Filtrar informes">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <span class="count-pill" id="reportCount">0</span>
+          </div>
         </div>
-        <div class="search-wrap">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input class="search-box" id="historyFilter" placeholder="Filtrar informes..." />
+        <div class="collapsible-filter" id="reportFilterWrap">
+          <div class="search-wrap" style="margin-bottom:0;">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="search-box" id="historyFilter" placeholder="Filtrar informes..." />
+          </div>
         </div>
         <div class="history-list" id="historyList"></div>
       </div>
@@ -608,9 +683,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     <section class="view-panel active" id="chatView">
       <div class="feed" id="feed">
         <div class="hero" id="hero">
-          <h1>¿Por dónde empezamos?</h1>
-          <p>Chatea con tus modelos locales y conectores MCP, o activa <strong>Deep Research</strong> con baremo académico, adjuntos multiformato y exportación a Word (.docx) y Markdown.</p>
-          <div class="hero-models" id="heroModels"></div>
+          <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
         </div>
       </div>
 
@@ -748,7 +821,7 @@ SPA_HTML = r"""<!DOCTYPE html>
         <div class="view-head">
           <div>
             <h1>Programado</h1>
-            <p>Deja que llmctl ejecute rutinas automáticas de Chat o Deep Research según horario (cron) y guarde los resultados listos para leer o exportar a .docx / .md.</p>
+            <p>Rutinas automáticas en segundo plano con aviso por navegador, Telegram o Discord cuando se ejecutan.</p>
           </div>
           <div class="seg-mini" id="schedFilterSeg">
             <button type="button" data-filter="all" class="active">Todas</button>
@@ -787,29 +860,75 @@ SPA_HTML = r"""<!DOCTYPE html>
               <input class="clean-input" id="schedCron" placeholder="0 9 * * 1-5" />
             </div>
             <div class="field">
-              <label>Modo</label>
-              <select class="clean-select" id="schedMode">
-                <option value="chat">Chat / Rutina</option>
-                <option value="research">Deep Research</option>
-              </select>
-            </div>
-            <div class="field">
               <label>Modelo</label>
               <select class="clean-select" id="schedModel"></select>
-            </div>
-            <div class="field">
-              <label>Baremo (Deep Research)</label>
-              <select class="clean-select" id="schedRigor">
-                <option value="1">1 · Divulgativo</option>
-                <option value="2">2 · Equilibrado</option>
-                <option value="3" selected>3 · Técnico</option>
-                <option value="4">4 · Académico</option>
-                <option value="5">5 · Estricto</option>
-              </select>
             </div>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;">
             <button class="btn btn-primary" id="saveSchedBtn">Guardar tarea programada</button>
+          </div>
+        </div>
+
+        <div class="card" id="notifCard">
+          <div class="card-title">
+            <span>Avisos al ejecutarse (Navegador, Telegram, Discord)</span>
+            <button type="button" class="btn btn-sm" id="toggleNotifFormBtn">Configurar</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-soft);" id="notifSummaryBar">
+            <span class="tag-soft" id="notifPushBadge">Navegador: pendiente</span>
+            <span class="tag-soft" id="notifTgBadge">Telegram: inactivo</span>
+            <span class="tag-soft" id="notifDcBadge">Discord: inactivo</span>
+          </div>
+          <div id="notifFormBody" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+              <div>
+                <div style="font-size:13px;font-weight:500;">Notificaciones Push del navegador</div>
+                <div style="font-size:11.5px;color:var(--muted);">Aviso nativo del sistema operativo cuando termina una tarea programada.</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label class="switch"><input type="checkbox" id="notifPushChk" checked /><span class="slider"></span></label>
+                <button type="button" class="btn btn-sm" id="reqPushPermBtn">Activar permiso</button>
+                <button type="button" class="btn btn-sm" id="testPushBtn">Probar</button>
+              </div>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--border);margin-bottom:14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <span style="font-size:13px;font-weight:500;">Telegram Bot</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <label class="switch"><input type="checkbox" id="notifTgChk" /><span class="slider"></span></label>
+                  <button type="button" class="btn btn-sm" id="testTgBtn">Probar Telegram</button>
+                </div>
+              </div>
+              <div class="form-grid" style="margin-top:0;">
+                <div class="field">
+                  <label>Bot Token (@BotFather)</label>
+                  <input class="clean-input" type="password" id="notifTgToken" placeholder="123456:ABC-DEF... (vacío para conservar)" />
+                </div>
+                <div class="field">
+                  <label>Chat ID</label>
+                  <input class="clean-input" id="notifTgChatId" placeholder="ej: 987654321" />
+                </div>
+              </div>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--border);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <span style="font-size:13px;font-weight:500;">Discord Webhook</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <label class="switch"><input type="checkbox" id="notifDcChk" /><span class="slider"></span></label>
+                  <button type="button" class="btn btn-sm" id="testDcBtn">Probar Discord</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Webhook URL</label>
+                <input class="clean-input" type="password" id="notifDcWebhook" placeholder="https://discord.com/api/webhooks/... (vacío para conservar)" />
+              </div>
+            </div>
+
+            <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn btn-primary" id="saveNotifBtn">Guardar avisos</button>
+            </div>
           </div>
         </div>
 
@@ -895,6 +1014,14 @@ const ICONS = {
   chevRight: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>',
 };
 
+const HERO_PHRASES = [
+  '¿Por dónde empezamos?',
+  '¿Qué investigamos hoy?',
+  '¿En qué te puedo ayudar?',
+  'Cuéntame qué tienes en mente',
+  '¿Qué construimos hoy?',
+];
+
 const state = {
   cfg: null,
   activeView: 'chat',
@@ -905,16 +1032,72 @@ const state = {
   depth: 'standard',
   attachments: [],
   messages: [],
+  currentConvId: null,
+  conversations: [],
   allReports: [],
   rigorProfiles: {},
   schedTasks: [],
   schedSuggestions: [],
   schedFilter: 'all',
+  notifCfg: null,
+  notifEs: null,
   mcpServers: [],
   mcpTransport: 'stdio',
+  typeTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
+
+function isMobileViewport() { return window.innerWidth <= 860; }
+function setSidebarOpen(open) {
+  const sb = $('sidebar');
+  const openBtn = $('openSidebarBtn');
+  const bd = $('sbBackdrop');
+  sb.classList.toggle('collapsed', !open);
+  openBtn.style.display = open ? 'none' : 'grid';
+  if (bd) bd.classList.toggle('open', open && isMobileViewport());
+}
+
+function stopHeroTypewriter() {
+  if (state.typeTimer) { clearTimeout(state.typeTimer); state.typeTimer = null; }
+}
+function startHeroTypewriter() {
+  stopHeroTypewriter();
+  const target = $('heroTyped');
+  if (!target) return;
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    target.textContent = HERO_PHRASES[0];
+    return;
+  }
+  let pIdx = 0, cIdx = HERO_PHRASES[0].length, deleting = false;
+  target.textContent = HERO_PHRASES[0];
+  const step = () => {
+    const el = $('heroTyped');
+    if (!el) return;
+    const phrase = HERO_PHRASES[pIdx];
+    if (!deleting) {
+      cIdx++;
+      el.textContent = phrase.slice(0, cIdx);
+      if (cIdx >= phrase.length) {
+        deleting = true;
+        state.typeTimer = setTimeout(step, 2600);
+      } else {
+        state.typeTimer = setTimeout(step, 48 + Math.random() * 28);
+      }
+    } else {
+      cIdx--;
+      el.textContent = phrase.slice(0, Math.max(0, cIdx));
+      if (cIdx <= 0) {
+        deleting = false;
+        pIdx = (pIdx + 1) % HERO_PHRASES.length;
+        state.typeTimer = setTimeout(step, 340);
+      } else {
+        state.typeTimer = setTimeout(step, 24);
+      }
+    }
+  };
+  state.typeTimer = setTimeout(() => { deleting = true; step(); }, 2800);
+}
 
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -942,24 +1125,34 @@ function switchView(view) {
   $('scheduledView').classList.toggle('active', view === 'scheduled');
   $('mcpsView').classList.toggle('active', view === 'mcps');
   $('mainEl').classList.toggle('subview', view !== 'chat');
+  if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
-  if (view === 'scheduled') loadSchedules();
+  if (view === 'scheduled') {
+    $('schedNotifDot')?.classList.remove('show');
+    loadSchedules();
+    loadNotifications();
+  }
   if (view === 'mcps') loadMcps();
 }
 
-function exitEmptyState() { $('mainEl').classList.remove('empty-state'); $('hero')?.remove(); }
+function exitEmptyState() {
+  stopHeroTypewriter();
+  $('mainEl').classList.remove('empty-state');
+  $('hero')?.remove();
+}
 
 function resetToEmptyState() {
   state.messages = [];
+  state.currentConvId = null;
+  renderConversationList();
   switchView('chat');
   $('mainEl').classList.add('empty-state');
   $('feed').innerHTML = `
     <div class="hero" id="hero">
-      <h1>¿Por dónde empezamos?</h1>
-      <p>Chatea con tus modelos locales y conectores MCP, o activa <strong>Deep Research</strong> con baremo académico, adjuntos multiformato y exportación a Word (.docx) y Markdown.</p>
-      <div class="hero-models" id="heroModels"></div>
+      <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
     </div>`;
   renderModelsUI();
+  startHeroTypewriter();
 }
 
 function renderInline(text) {
@@ -1037,9 +1230,16 @@ function capChipsHtml(m) {
   return chips.join('');
 }
 
+function modelDotClass(m) {
+  const reachable = Boolean(state.cfg && state.cfg.server_reachable);
+  const unavailable = !m || !reachable || (state.drMode && !m.deep_research_eligible) || m.router_status === 'error';
+  if (unavailable) return 'err';
+  const active = m.alias === state.selectedModel || m.router_status === 'loaded';
+  return active ? 'loaded' : '';
+}
+
 function renderModelsUI() {
   const models = (state.cfg && state.cfg.models) || [];
-  $('modelCount').textContent = String(models.length);
   let current = getSelectedModelObj();
   if (state.drMode && (!current || !current.deep_research_eligible)) {
     const ok = models.find(m => m.deep_research_eligible);
@@ -1050,7 +1250,7 @@ function renderModelsUI() {
   current = getSelectedModelObj();
 
   $('activeModelLabel').textContent = current ? current.alias : 'Sin modelos';
-  $('activeModelDot').className = `status-dot ${current && current.router_status === 'loaded' ? 'loaded' : ''}`;
+  $('activeModelDot').className = `status-dot ${modelDotClass(current)}`;
 
   // Populate Scheduled model selector
   const schedSel = $('schedModel');
@@ -1059,47 +1259,31 @@ function renderModelsUI() {
   if (prevS && models.some(m => m.alias === prevS)) schedSel.value = prevS;
   else if (current) schedSel.value = current.alias;
 
-  const sbList = $('sidebarModels');
   const pop = $('modelsMenu');
-  sbList.innerHTML = ''; pop.innerHTML = '';
+  pop.innerHTML = '';
   for (const m of models) {
     const locked = state.drMode && !m.deep_research_eligible;
+    const dotCls = modelDotClass(m);
     const ctx = fmtCtx(m.ctx_size);
-    const makeRow = (forPop) => {
-      const btn = document.createElement('button');
-      btn.className = `model-row ${m.alias === state.selectedModel ? 'active' : ''} ${locked ? 'locked' : ''}`;
-      btn.title = locked ? `Falta: ${m.missing.join(', ')}` : m.alias;
-      const rightTag = forPop
-        ? (m.router_status === 'loaded' ? '<span class="tag-soft ok">Cargado</span>' : (locked ? `<span class="tag-soft">Falta ${escHtml(m.missing.join(', '))}</span>` : (ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : '')))
-        : (ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : '');
-      btn.innerHTML = `
-        <div class="model-row-top">
-          <span class="model-name-wrap">
-            <span class="status-dot ${m.router_status === 'loaded' ? 'loaded' : ''}"></span>
-            <span class="model-alias">${escHtml(m.alias)}</span>
-          </span>
-          ${rightTag}
-        </div>
-        <div class="model-caps">${capChipsHtml(m)}</div>`;
-      btn.onclick = () => selectModel(m.alias);
-      return btn;
-    };
-    sbList.appendChild(makeRow(false));
-    pop.appendChild(makeRow(true));
-  }
-
-  const heroBox = $('heroModels');
-  if (heroBox) {
-    heroBox.innerHTML = '';
-    for (const m of models) {
-      const locked = state.drMode && !m.deep_research_eligible;
-      const chip = document.createElement('button');
-      chip.className = `hero-model-chip ${m.alias === state.selectedModel ? 'active' : ''} ${locked ? 'locked' : ''}`;
-      const ctx = fmtCtx(m.ctx_size);
-      chip.innerHTML = `<span class="status-dot ${m.router_status === 'loaded' ? 'loaded' : ''}"></span><span>${escHtml(m.alias)}</span>${ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : ''}`;
-      chip.onclick = () => selectModel(m.alias);
-      heroBox.appendChild(chip);
-    }
+    const btn = document.createElement('button');
+    btn.className = `model-row ${m.alias === state.selectedModel ? 'active' : ''} ${locked ? 'locked' : ''}`;
+    btn.title = dotCls === 'err' ? (locked ? `Falta: ${m.missing.join(', ')}` : 'Servidor no disponible') : m.alias;
+    const rightTag = dotCls === 'err'
+      ? (locked ? `<span class="tag-soft err">Falta ${escHtml(m.missing.join(', '))}</span>` : '<span class="tag-soft err">No disponible</span>')
+      : (m.router_status === 'loaded' ? '<span class="tag-soft ok">Activo</span>'
+        : (m.alias === state.selectedModel ? '<span class="tag-soft ok">Seleccionado</span>'
+          : (ctx ? `<span class="ctx-tag">${escHtml(ctx)}</span>` : '')));
+    btn.innerHTML = `
+      <div class="model-row-top">
+        <span class="model-name-wrap">
+          <span class="status-dot ${dotCls}"></span>
+          <span class="model-alias">${escHtml(m.alias)}</span>
+        </span>
+        ${rightTag}
+      </div>
+      <div class="model-caps">${capChipsHtml(m)}</div>`;
+    btn.onclick = () => selectModel(m.alias);
+    pop.appendChild(btn);
   }
   updateCapabilityBanner();
 }
@@ -1462,7 +1646,100 @@ async function sendChat(text) {
   dots.style.display = 'none';
   mdDiv.classList.remove('streaming-md');
   roleDot.classList.remove('pulse');
-  if (full) state.messages.push({ role: 'assistant', content: full });
+  if (full) {
+    state.messages.push({ role: 'assistant', content: full, thinking, model });
+    await persistCurrentConversation(model);
+  }
+}
+
+async function persistCurrentConversation(model) {
+  if (!state.messages.length) return;
+  const firstUser = state.messages.find(m => m.role === 'user');
+  const title = (firstUser ? firstUser.content : 'Conversación').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Conversación';
+  try {
+    const r = await fetch('/api/conversations', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: state.currentConvId, title, model, messages: state.messages }),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      if (d.conversation && d.conversation.id) state.currentConvId = d.conversation.id;
+      loadConversations();
+    }
+  } catch (_) {}
+}
+
+async function loadConversations() {
+  try {
+    const res = await fetch('/api/conversations');
+    const data = await res.json();
+    state.conversations = data.conversations || [];
+    $('convCount').textContent = String(state.conversations.length);
+    renderConversationList();
+  } catch (_) {}
+}
+
+function renderConversationList() {
+  const q = ($('convFilter')?.value || '').trim().toLowerCase();
+  const list = $('convList');
+  if (!list) return;
+  list.innerHTML = '';
+  const items = state.conversations.filter(c => !q || (c.title || '').toLowerCase().includes(q));
+  if (!items.length) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:6px 8px;">Sin conversaciones guardadas</div>';
+    return;
+  }
+  for (const c of items) {
+    const item = document.createElement('div');
+    item.className = `history-item ${c.id === state.currentConvId ? 'active' : ''}`;
+    const body = document.createElement('div');
+    body.className = 'history-body';
+    body.innerHTML = `<div class="history-title">${escHtml(c.title)}</div><div class="history-meta">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs</div>`;
+    body.onclick = () => openConversation(c.id);
+    const delBtn = document.createElement('button');
+    delBtn.className = 'history-del';
+    delBtn.title = 'Eliminar conversación';
+    delBtn.innerHTML = ICONS.trash;
+    delBtn.onclick = async (e) => {
+      e.stopPropagation();
+      await fetch(`/api/conversations/${c.id}`, { method: 'DELETE' });
+      if (state.currentConvId === c.id) resetToEmptyState();
+      loadConversations();
+      showToast('Conversación eliminada');
+    };
+    item.append(body, delBtn);
+    list.appendChild(item);
+  }
+}
+
+async function openConversation(convId) {
+  const res = await fetch(`/api/conversations/${convId}`);
+  if (!res.ok) return showToast('No se pudo cargar la conversación', 'err');
+  const conv = await res.json();
+  state.currentConvId = conv.id;
+  state.messages = conv.messages || [];
+  if (conv.model) state.selectedModel = conv.model;
+  switchView('chat');
+  exitEmptyState();
+  renderModelsUI();
+  renderConversationList();
+  const feed = $('feed');
+  feed.innerHTML = '';
+  for (const m of state.messages) {
+    if (m.role === 'user') {
+      const uDiv = document.createElement('div');
+      uDiv.className = 'msg user';
+      uDiv.textContent = m.content || '';
+      feed.appendChild(uDiv);
+    } else {
+      const aDiv = document.createElement('div');
+      aDiv.className = 'msg assistant';
+      const thHtml = m.thinking ? `<details class="thinking"><summary>Razonamiento</summary><pre class="th-body">${escHtml(m.thinking)}</pre></details>` : '';
+      aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || conv.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(m.content || '')}</div>`;
+      feed.appendChild(aDiv);
+    }
+  }
+  feed.scrollTop = feed.scrollHeight;
 }
 
 async function handleSubmit() {
@@ -1497,8 +1774,6 @@ function renderSchedules() {
       $('schedPrompt').value = s.prompt;
       $('schedPreset').value = s.preset || 'daily';
       $('schedTime').value = s.time || '09:00';
-      $('schedMode').value = s.mode || 'chat';
-      $('schedRigor').value = String(s.rigor_level || 3);
       updateSchedPresetFields();
       $('schedPrompt').focus();
       showToast('Plantilla cargada — ajusta y pulsa Guardar');
@@ -1527,7 +1802,6 @@ function renderSchedules() {
           <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>${escHtml(t.title)}</span>
             <span class="tag-soft on">${escHtml(t.schedule_label)}</span>
-            <span class="tag-soft">${t.mode === 'research' ? `Deep Research · R${t.rigor_level}` : 'Chat'}</span>
             ${stBadge}
           </div>
           <div style="font-size:12.5px;color:var(--text-soft);margin-top:5px;">${escHtml(t.prompt)}</div>
@@ -1604,6 +1878,72 @@ function updateSchedPresetFields() {
   $('schedTimeField').style.display = (p === 'custom') ? 'none' : 'flex';
   $('schedDayField').style.display = (p === 'weekly') ? 'flex' : 'none';
   $('schedCronField').style.display = (p === 'custom') ? 'flex' : 'none';
+}
+
+/* Notifications (Browser Push, Telegram Bot, Discord Webhook) */
+function renderNotificationBadges() {
+  const n = state.notifCfg || {};
+  const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+  const pushOk = Boolean(n.browser_push_enabled) && perm === 'granted';
+  const pushB = $('notifPushBadge');
+  if (pushB) {
+    pushB.className = `tag-soft ${pushOk ? 'ok' : ''}`;
+    pushB.textContent = perm === 'unsupported' ? 'Navegador: no soportado'
+      : (pushOk ? 'Navegador: activo' : (perm === 'denied' ? 'Navegador: bloqueado' : 'Navegador: sin permiso'));
+  }
+  const tgOk = Boolean(n.telegram_enabled && n.telegram_has_token && n.telegram_chat_id);
+  const tgB = $('notifTgBadge');
+  if (tgB) {
+    tgB.className = `tag-soft ${tgOk ? 'ok' : ''}`;
+    tgB.textContent = tgOk ? 'Telegram: conectado' : 'Telegram: inactivo';
+  }
+  const dcOk = Boolean(n.discord_enabled && n.discord_has_webhook);
+  const dcB = $('notifDcBadge');
+  if (dcB) {
+    dcB.className = `tag-soft ${dcOk ? 'ok' : ''}`;
+    dcB.textContent = dcOk ? 'Discord: conectado' : 'Discord: inactivo';
+  }
+}
+
+async function loadNotifications() {
+  try {
+    const r = await fetch('/api/notifications/config');
+    const d = await r.json();
+    state.notifCfg = d.notifications || {};
+    $('notifPushChk').checked = Boolean(state.notifCfg.browser_push_enabled);
+    $('notifTgChk').checked = Boolean(state.notifCfg.telegram_enabled);
+    $('notifTgChatId').value = state.notifCfg.telegram_chat_id || '';
+    $('notifTgToken').placeholder = state.notifCfg.telegram_has_token
+      ? 'Token guardado (deja vacío para conservar)' : '123456:ABC-DEF...';
+    $('notifDcChk').checked = Boolean(state.notifCfg.discord_enabled);
+    $('notifDcWebhook').placeholder = state.notifCfg.discord_has_webhook
+      ? 'Webhook guardado (deja vacío para conservar)' : 'https://discord.com/api/webhooks/...';
+    renderNotificationBadges();
+  } catch (_) {}
+}
+
+function connectNotificationStream() {
+  if (state.notifEs) return;
+  try {
+    const es = new EventSource('/api/notifications/events');
+    state.notifEs = es;
+    es.addEventListener('scheduled_done', (ev) => {
+      const d = JSON.parse(ev.data || '{}');
+      const ok = d.status === 'ok';
+      showToast(`Programado: ${d.title || 'Tarea'} (${ok ? 'OK' : 'Error'})`, ok ? 'ok' : 'err');
+      if (state.activeView !== 'scheduled') $('schedNotifDot')?.classList.add('show');
+      else loadSchedules();
+      if (('Notification' in window) && Notification.permission === 'granted' && (!state.notifCfg || state.notifCfg.browser_push_enabled !== false)) {
+        try {
+          const n = new Notification(`llmctl · ${d.title || 'Tarea ejecutada'}`, {
+            body: d.preview || 'La tarea programada ha finalizado.',
+            icon: '/favicon.svg',
+          });
+          n.onclick = () => { window.focus(); switchView('scheduled'); };
+        } catch (_) {}
+      }
+    });
+  } catch (_) {}
 }
 
 /* MCP Connectors View */
@@ -1715,18 +2055,32 @@ function renderHistoryList() {
   for (const r of items) {
     const item = document.createElement('div');
     item.className = 'history-item';
-    item.innerHTML = `<div class="history-title">${escHtml(r.topic)}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
-    item.onclick = async () => {
+    const body = document.createElement('div');
+    body.className = 'history-body';
+    body.innerHTML = `<div class="history-title">${escHtml(r.topic)}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
+    body.onclick = async () => {
       const fullRes = await fetch(`/api/research/history/${r.id}`);
       const full = await fullRes.json();
       $('feed').innerHTML = '';
       appendReportCard(full);
     };
+    const delBtn = document.createElement('button');
+    delBtn.className = 'history-del';
+    delBtn.title = 'Eliminar informe';
+    delBtn.innerHTML = ICONS.trash;
+    delBtn.onclick = async (e) => {
+      e.stopPropagation();
+      await fetch(`/api/research/history/${r.id}`, { method: 'DELETE' });
+      loadHistory();
+      showToast('Informe eliminado');
+    };
+    item.append(body, delBtn);
     list.appendChild(item);
   }
 }
 
 async function init() {
+  if (isMobileViewport()) setSidebarOpen(false);
   const res = await fetch('/api/config');
   state.cfg = await res.json();
   for (const p of (state.cfg.rigor_profiles || [])) state.rigorProfiles[p.level] = p;
@@ -1737,16 +2091,20 @@ async function init() {
   const up = state.cfg.upstream_url || state.cfg.api_root || '';
   $('sidebarFooter').innerHTML = `
     <div class="sb-server-line">
-      <span class="status-dot ${state.cfg.server_reachable ? 'loaded' : ''}"></span>
+      <span class="status-dot ${state.cfg.server_reachable ? 'loaded' : 'err'}"></span>
       <span>llama-server</span>
       <code>${escHtml(up.replace(/^https?:\/\//, ''))}</code>
     </div>
     ${up ? `<a href="${safeUrl(up)}" target="_blank" rel="noopener noreferrer"><span>WebUI nativa de llama-server</span>${ICONS.ext}</a>` : ''}`;
   updateRigorUI();
   renderModelsUI();
+  loadConversations();
   loadHistory();
   loadSchedules();
+  loadNotifications();
   loadMcps();
+  connectNotificationStream();
+  startHeroTypewriter();
 }
 
 // Event bindings
@@ -1755,6 +2113,18 @@ $('navScheduled').onclick = () => switchView('scheduled');
 $('navMcps').onclick = () => switchView('mcps');
 $('openSchedFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('scheduled'); };
 $('openMcpFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('mcps'); };
+
+$('convFilterToggle').onclick = () => {
+  const open = $('convFilterWrap').classList.toggle('open');
+  $('convFilterToggle').classList.toggle('active', open);
+  if (open) $('convFilter').focus(); else { $('convFilter').value = ''; renderConversationList(); }
+};
+$('reportFilterToggle').onclick = () => {
+  const open = $('reportFilterWrap').classList.toggle('open');
+  $('reportFilterToggle').classList.toggle('active', open);
+  if (open) $('historyFilter').focus(); else { $('historyFilter').value = ''; renderHistoryList(); }
+};
+$('convFilter').oninput = renderConversationList;
 
 $('plusBtn').onclick = (e) => { e.stopPropagation(); $('modelsMenu').classList.remove('open'); $('toolsMenu').classList.toggle('open'); };
 $('modelPickerBtn').onclick = (e) => { e.stopPropagation(); $('toolsMenu').classList.remove('open'); $('modelsMenu').classList.toggle('open'); };
@@ -1770,8 +2140,60 @@ $('refreshBtn').onclick = () => { init(); showToast('Estado actualizado'); };
 $('historyFilter').oninput = renderHistoryList;
 $('schedPreset').onchange = updateSchedPresetFields;
 
-$('collapseBtn').onclick = () => { $('sidebar').classList.add('collapsed'); $('openSidebarBtn').style.display = 'grid'; };
-$('openSidebarBtn').onclick = () => { $('sidebar').classList.remove('collapsed'); $('openSidebarBtn').style.display = 'none'; };
+$('collapseBtn').onclick = () => setSidebarOpen(false);
+$('openSidebarBtn').onclick = () => setSidebarOpen(true);
+$('sbBackdrop').onclick = () => setSidebarOpen(false);
+window.addEventListener('resize', () => {
+  if (!isMobileViewport()) $('sbBackdrop').classList.remove('open');
+});
+
+$('toggleNotifFormBtn').onclick = () => {
+  const box = $('notifFormBody');
+  const open = box.style.display === 'none';
+  box.style.display = open ? 'block' : 'none';
+  $('toggleNotifFormBtn').textContent = open ? 'Ocultar' : 'Configurar';
+};
+$('reqPushPermBtn').onclick = async () => {
+  if (!('Notification' in window)) return showToast('Tu navegador no soporta Notification API', 'err');
+  const perm = await Notification.requestPermission();
+  renderNotificationBadges();
+  showToast(perm === 'granted' ? 'Notificaciones del navegador activadas' : `Permiso: ${perm}`, perm === 'granted' ? 'ok' : 'err');
+};
+$('saveNotifBtn').onclick = async () => {
+  const payload = {
+    browser_push_enabled: $('notifPushChk').checked,
+    telegram_enabled: $('notifTgChk').checked,
+    telegram_bot_token: $('notifTgToken').value.trim(),
+    telegram_chat_id: $('notifTgChatId').value.trim(),
+    discord_enabled: $('notifDcChk').checked,
+    discord_webhook_url: $('notifDcWebhook').value.trim(),
+  };
+  const r = await fetch('/api/notifications/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.error || 'Error guardando avisos', 'err');
+  $('notifTgToken').value = ''; $('notifDcWebhook').value = '';
+  state.notifCfg = d.notifications || {};
+  renderNotificationBadges();
+  showToast('Configuración de avisos guardada');
+};
+async function testNotifChannel(channel) {
+  const payload = {
+    channel,
+    telegram_bot_token: $('notifTgToken').value.trim(),
+    telegram_chat_id: $('notifTgChatId').value.trim(),
+    discord_webhook_url: $('notifDcWebhook').value.trim(),
+  };
+  const r = await fetch('/api/notifications/test', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  showToast(d.detail || (d.ok ? `Prueba de ${channel} enviada` : (d.error || 'Error enviando prueba')), d.ok ? 'ok' : 'err');
+}
+$('testPushBtn').onclick = () => testNotifChannel('browser');
+$('testTgBtn').onclick = () => testNotifChannel('telegram');
+$('testDcBtn').onclick = () => testNotifChannel('discord');
 
 for (const btn of $('rigorSegmented').querySelectorAll('.rigor-step')) {
   btn.onclick = () => { state.rigorLevel = Number(btn.dataset.level); updateRigorUI(); };
@@ -1812,9 +2234,8 @@ $('saveSchedBtn').onclick = async () => {
     time: $('schedTime').value,
     weekday: Number($('schedWeekday').value),
     custom_cron: $('schedCron').value.trim(),
-    mode: $('schedMode').value,
+    mode: 'chat',
     model: $('schedModel').value || state.selectedModel,
-    rigor_level: Number($('schedRigor').value),
   };
   const r = await fetch('/api/schedules', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),

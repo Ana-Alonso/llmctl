@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sqlite3
+import uuid
 from collections.abc import Generator
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.i18n import tr
@@ -53,7 +56,18 @@ CREATE TABLE IF NOT EXISTS research_history (
     report_md TEXT NOT NULL,
     elapsed_s REAL NOT NULL DEFAULT 0.0
 );
+
+CREATE TABLE IF NOT EXISTS web_conversations (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    title TEXT NOT NULL,
+    model TEXT NOT NULL,
+    messages_json TEXT NOT NULL DEFAULT '[]'
+);
 """
+
+CONVERSATION_RETENTION_DAYS = 90
 
 
 @dataclass
@@ -113,6 +127,31 @@ class ResearchHistoryEntry:
         data = asdict(self)
         if not include_report:
             data["report_md"] = self.report_md[:240]
+        return data
+
+
+@dataclass
+class WebConversation:
+    """One persistent multi-turn Web UI chat conversation (auto-pruned after 90 days)."""
+
+    id: str
+    created_at: str
+    updated_at: str
+    title: str
+    model: str
+    messages: list[dict[str, Any]]
+
+    def to_dict(self, *, include_messages: bool = True) -> dict[str, object]:
+        data: dict[str, object] = {
+            "id": self.id,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "title": self.title,
+            "model": self.model,
+            "message_count": len(self.messages),
+        }
+        if include_messages:
+            data["messages"] = self.messages
         return data
 
 
@@ -379,6 +418,162 @@ def delete_research_report(config: AppConfig, report_id: int) -> bool:
     try:
         with _connect(db_path) as conn:
             cur = conn.execute("DELETE FROM research_history WHERE id = ?", (int(report_id),))
+            return cur.rowcount > 0
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def prune_old_web_conversations(
+    config: AppConfig, *, retention_days: int = CONVERSATION_RETENTION_DAYS
+) -> int:
+    """Delete persistent Web UI conversations older than *retention_days* (default: 90)."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return 0
+    cutoff = (datetime.now(UTC) - timedelta(days=max(1, int(retention_days)))).isoformat(
+        timespec="seconds"
+    )
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute("DELETE FROM web_conversations WHERE updated_at < ?", (cutoff,))
+            return max(0, int(cur.rowcount))
+    except (sqlite3.Error, OSError):
+        return 0
+
+
+def _decode_conv_messages(raw_json: str) -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return []
+    return [m for m in parsed if isinstance(m, dict)] if isinstance(parsed, list) else []
+
+
+def save_web_conversation(
+    config: AppConfig,
+    *,
+    conv_id: str | None = None,
+    title: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    retention_days: int = CONVERSATION_RETENTION_DAYS,
+) -> WebConversation:
+    """Create or update a persistent Web UI conversation and enforce 90-day retention."""
+    cid = (conv_id or "").strip() or uuid.uuid4().hex[:12]
+    now_iso = _utc_now()
+    clean_title = title.strip()[:120] or "Conversación"
+    clean_msgs = [
+        {
+            "role": str(m.get("role") or "user"),
+            "content": str(m.get("content") or ""),
+            **({"thinking": str(m["thinking"])} if m.get("thinking") else {}),
+            **({"model": str(m["model"])} if m.get("model") else {}),
+        }
+        for m in messages
+        if isinstance(m, dict)
+    ]
+    payload = json.dumps(clean_msgs, ensure_ascii=False)
+    cutoff = (datetime.now(UTC) - timedelta(days=max(1, int(retention_days)))).isoformat(
+        timespec="seconds"
+    )
+    with _connect(history_db_path(config)) as conn:
+        conn.execute("DELETE FROM web_conversations WHERE updated_at < ?", (cutoff,))
+        row = conn.execute(
+            "SELECT created_at FROM web_conversations WHERE id = ?", (cid,)
+        ).fetchone()
+        created_at = str(row[0]) if row else now_iso
+        conn.execute(
+            "INSERT INTO web_conversations "
+            "(id, created_at, updated_at, title, model, messages_json) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "updated_at = excluded.updated_at, "
+            "title = excluded.title, "
+            "model = excluded.model, "
+            "messages_json = excluded.messages_json",
+            (cid, created_at, now_iso, clean_title, model.strip(), payload),
+        )
+    return WebConversation(
+        id=cid,
+        created_at=created_at,
+        updated_at=now_iso,
+        title=clean_title,
+        model=model.strip(),
+        messages=clean_msgs,
+    )
+
+
+def list_web_conversations(
+    config: AppConfig,
+    *,
+    limit: int = 80,
+    search: str | None = None,
+    retention_days: int = CONVERSATION_RETENTION_DAYS,
+) -> list[WebConversation]:
+    """List persistent Web UI conversations (newest first), pruning entries > 90 days old."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return []
+    prune_old_web_conversations(config, retention_days=retention_days)
+    like = f"%{search.strip()}%" if (search and search.strip()) else None
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, updated_at, title, model, messages_json "
+                "FROM web_conversations "
+                "WHERE (? IS NULL OR title LIKE ? OR messages_json LIKE ?) "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (like, like, like, max(1, int(limit))),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return []
+    return [
+        WebConversation(
+            id=str(r[0]),
+            created_at=str(r[1]),
+            updated_at=str(r[2]),
+            title=str(r[3]),
+            model=str(r[4]),
+            messages=_decode_conv_messages(str(r[5])),
+        )
+        for r in rows
+    ]
+
+
+def get_web_conversation(config: AppConfig, conv_id: str) -> WebConversation | None:
+    """Fetch one persistent Web UI conversation by id."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT id, created_at, updated_at, title, model, messages_json "
+                "FROM web_conversations WHERE id = ?",
+                (conv_id.strip(),),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    if not row:
+        return None
+    return WebConversation(
+        id=str(row[0]),
+        created_at=str(row[1]),
+        updated_at=str(row[2]),
+        title=str(row[3]),
+        model=str(row[4]),
+        messages=_decode_conv_messages(str(row[5])),
+    )
+
+
+def delete_web_conversation(config: AppConfig, conv_id: str) -> bool:
+    """Delete one persistent Web UI conversation by id."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return False
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute("DELETE FROM web_conversations WHERE id = ?", (conv_id.strip(),))
             return cur.rowcount > 0
     except (sqlite3.Error, OSError):
         return False

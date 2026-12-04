@@ -17,6 +17,7 @@ from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.history import history_db_path
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
+from llmctl.notifications import dispatch_task_notifications
 from llmctl.research import CapabilityGateError, run_deep_research, strip_thinking_tags
 
 _SCHED_SCHEMA = """
@@ -50,15 +51,13 @@ CREATE TABLE IF NOT EXISTS scheduled_runs (
 SUGGESTED_TASK_TEMPLATES: list[dict[str, object]] = [
     {
         "title": "Crear resumen de noticias",
-        "subtitle": "Análisis diario sobre los temas tecnológicos o sectoriales que sigues",
+        "subtitle": "Resumen diario sobre los temas tecnológicos o sectoriales que sigues",
         "prompt": (
-            "Genera un resumen estructurado con las noticias y avances más relevantes del día "
+            "Genera un resumen estructurado con los avances y puntos clave del día "
             "en IA y LLMs locales."
         ),
         "preset": "daily",
         "time": "09:00",
-        "mode": "research",
-        "rigor_level": 3,
     },
     {
         "title": "Crear cuestionario de estudio",
@@ -69,20 +68,16 @@ SUGGESTED_TASK_TEMPLATES: list[dict[str, object]] = [
         ),
         "preset": "daily",
         "time": "19:00",
-        "mode": "chat",
-        "rigor_level": 3,
     },
     {
-        "title": "Ver finanzas y mercados",
-        "subtitle": "Resumen semanal de tendencias económicas y sectores clave",
+        "title": "Revisión semanal de prioridades",
+        "subtitle": "Lista de foco, objetivos y recordatorios para arrancar la semana",
         "prompt": (
-            "Resume las principales tendencias semanales de los mercados tecnológicos, "
-            "semiconductores e inversión en IA."
+            "Prepara una plantilla práctica de revisión semanal con objetivos clave, "
+            "bloqueos a vigilar y checklist de cierre."
         ),
         "preset": "weekly",
         "time": "08:30",
-        "mode": "research",
-        "rigor_level": 4,
     },
     {
         "title": "Crear plan de comidas",
@@ -93,20 +88,16 @@ SUGGESTED_TASK_TEMPLATES: list[dict[str, object]] = [
         ),
         "preset": "weekly",
         "time": "10:00",
-        "mode": "chat",
-        "rigor_level": 2,
     },
     {
-        "title": "Analizar a la competencia",
-        "subtitle": "Seguimiento semanal de lanzamientos, precios y cambios del sector",
+        "title": "Resumen de métricas y aprendizajes",
+        "subtitle": "Síntesis periódica con tus conectores MCP o notas activas",
         "prompt": (
-            "Analiza lanzamientos recientes, comparativas y novedades clave en herramientas "
-            "de inferencia local (llama.cpp, Ollama, vLLM, LM Studio)."
+            "Genera un resumen claro de estado, pendientes prioritarios y próximos pasos "
+            "en formato ejecutivo."
         ),
         "preset": "weekly",
         "time": "09:00",
-        "mode": "research",
-        "rigor_level": 4,
     },
 ]
 
@@ -409,8 +400,8 @@ def list_scheduled_runs(config: AppConfig, task_id: int, *, limit: int = 15) -> 
     return [ScheduledRun(*r) for r in rows]
 
 
-def execute_scheduled_task(config: AppConfig, task_id: int) -> ScheduledRun:
-    """Run one scheduled task immediately (Chat or Deep Research) and persist its output."""
+def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = True) -> ScheduledRun:
+    """Run one scheduled task immediately, persist output, and dispatch notifications."""
     task = get_scheduled_task(config, task_id)
     if task is None:
         raise KeyError(f"Tarea programada #{task_id} no encontrada.")
@@ -472,7 +463,7 @@ def execute_scheduled_task(config: AppConfig, task_id: int) -> ScheduledRun:
             (task.id, ran_at, status, output_md, elapsed),
         )
         run_id = int(cur.lastrowid or 0)
-    return ScheduledRun(
+    run_obj = ScheduledRun(
         id=run_id,
         task_id=task.id,
         ran_at=ran_at,
@@ -480,6 +471,17 @@ def execute_scheduled_task(config: AppConfig, task_id: int) -> ScheduledRun:
         output_md=output_md,
         elapsed_s=elapsed,
     )
+    if notify:
+        with contextlib.suppress(Exception):
+            dispatch_task_notifications(
+                config,
+                task_id=task.id,
+                title=task.title,
+                output_md=output_md,
+                status=status,
+                ran_at=ran_at,
+            )
+    return run_obj
 
 
 class TaskSchedulerDaemon:
