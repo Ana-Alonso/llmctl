@@ -88,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-python, build-deb, build-rpm]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: all-artifacts
           merge-multiple: true
@@ -114,7 +114,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: python-artifacts
           path: dist
