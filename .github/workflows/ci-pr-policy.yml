@@ -1,0 +1,31 @@
+name: PR Policy
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  pr-policy:
+    name: PR Policy (Branch, Commit & Issue)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate branch name, PR title, and existing GitHub issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_REPO: ${{ github.repository }}
+          PR_BRANCH: ${{ github.head_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          python3 scripts/check_git_policy.py pr \
+            --repo "$PR_REPO" \
+            --branch "$PR_BRANCH" \
+            --title "$PR_TITLE" \
+            --author "$PR_AUTHOR"

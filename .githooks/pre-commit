@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Enforce branch naming policy (<type>/<issue>-<slug>, no direct commits to main)
+python3 scripts/check_git_policy.py branch
+
+# 2. Run fast code-quality checks when Python files are staged
+staged_py="$(git diff --cached --name-only --diff-filter=ACM -- '*.py' || true)"
+if [[ -n "$staged_py" ]]; then
+  if command -v uv >/dev/null 2>&1; then
+    uv run ruff format --check .
+    uv run ruff check .
+    uv run ty check src/
+  else
+    echo "Warning: 'uv' not found in PATH; skipping ruff/ty pre-commit checks." >&2
+  fi
+fi

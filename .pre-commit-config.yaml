@@ -1,0 +1,41 @@
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  - repo: local
+    hooks:
+      - id: branch-name-policy
+        name: Enforce branch naming (<type>/<issue>-<slug>)
+        entry: python3 scripts/check_git_policy.py branch
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: commit-msg-policy
+        name: Enforce Conventional Commits
+        entry: python3 scripts/check_git_policy.py commit-msg
+        language: system
+        stages: [commit-msg]
+
+      - id: ruff-format-check
+        name: Ruff format check
+        entry: uv run ruff format --check .
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: ruff-check
+        name: Ruff lint check
+        entry: uv run ruff check .
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: ty-check
+        name: Type check (ty)
+        entry: uv run ty check src/
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
