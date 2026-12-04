@@ -1,3 +1,5 @@
+%{!?python3_sitelib: %global python3_sitelib %(python3 -Ic "import sysconfig; print(sysconfig.get_path('purelib'))")}
+
 Name:           llmctl
 Version:        @VERSION@
 Release:        1%{?dist}
@@ -67,7 +69,8 @@ install -m 0644 llmctl.bash %{buildroot}%{_datadir}/bash-completion/completions/
 install -m 0644 llmctl.fish %{buildroot}%{_datadir}/fish/vendor_completions.d/llmctl.fish
 
 %files
-%doc README.md
+%license LICENSE
+%doc README.md CHANGELOG.md
 %{_bindir}/llmctl
 %{_bindir}/llmctl-hf
 %{_bindir}/llmctl-rm

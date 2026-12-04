@@ -1,0 +1,44 @@
+# Changelog
+
+Todos los cambios relevantes de `llmctl` se documentan en este archivo.
+
+## [0.4.0] - 2026-12-04
+
+### Added
+- **Soporte de modelos `.gguf` locales** (`llmctl add ./modelo.gguf [-n alias] [--mmproj ./mmproj.gguf]`): registra `model = <ruta absoluta>` (y `mmproj = <ruta absoluta>` opcional) en `models.ini` sin depender de Hugging Face.
+- **Indicador de progreso en vivo en `llmctl pull`**: muestra tiempo transcurrido en terminal interactiva durante descargas/cargas largas, con soporte para presets locales y remotos.
+- **Instalación remota en 1 comando sin clonar el repo**:
+  - Linux / macOS: `curl -fsSL https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.sh | bash`
+  - Windows (PowerShell): `irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex`
+  - Universal con `uv` / `pipx`: `uv tool install git+https://github.com/Ana-Alonso/llmctl.git`
+- **Archivo `LICENSE` (MIT)** y badges por plataforma/empaquetado en `README.md`.
+- **Jobs `Package .deb` y `Package .rpm` en `ci.yml`** para validar empaquetado nativo en cada push.
+
+### Fixed
+- **CI Windows**: corregido el escape de barras invertidas (`\\`) en `test_systemd_render_unit`.
+- **Build `.rpm` en Fedora container**: instalado `python3-rpm-macros` y añadido fallback de `%{python3_sitelib}` en `packaging/rpm/llmctl.spec`.
+- **Workflow `release.yml`**: `publish-pypi` marcado como no bloqueante (`continue-on-error: true`) mientras no esté configurado el Trusted Publisher en PyPI.
+
+## [0.3.0] - 2026-12-04
+
+### Added
+- Perfiles locales/remotos (`llmctl profile set|list|use|rm`) y autenticación Bearer (`--api-key` / `LLMCTL_API_KEY`).
+- Detección de GPUs integradas/Vulkan (`vulkaninfo` + Windows CIM), conteo de núcleos físicos/lógicos de CPU y presets optimizados para equipos CPU-only (`--cpu-optimize`).
+- Detección y alta automática de proyectores multimodales (`mmproj-url` con `--auto-mmproj` y en `add -i`).
+- Edición atómica de presets (`llmctl set <alias> clave=valor [--unset clave]`).
+- Productividad: `llmctl chat` (streaming SSE + pipes + REPL), `llmctl ps` (modelos en router) y `llmctl bench` (TTFT + tok/s comparativo).
+- Instalador oficial de binarios `ggml-org/llama.cpp` (`llmctl server install|update|info`).
+
+## [0.2.0] - 2026-12-04
+
+### Changed
+- Reescritura completa a paquete Python 3.11+ puro sin dependencias externas en runtime (`src/llmctl/`).
+- Backends multiplataforma: `systemd` (Linux), `launchd` (macOS), `process` (Windows/contenedores/WSL) y `remote`.
+- Subsistema `skill` nativo con descarga segura de tarballs de GitHub sin requerir `npx`.
+- Protección de cachés compartidas en `llmctl rm --purge` y escritura atómica de `models.ini`.
+- Autocompletado generado dinámicamente para Bash, Zsh, Fish y PowerShell.
+
+## [0.1.0] - 2026-12-04
+
+### Added
+- Versión inicial en Bash + Python para Linux/Fedora con `systemd --user` y `nvidia-smi`.

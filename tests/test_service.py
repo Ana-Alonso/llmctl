@@ -49,7 +49,7 @@ def test_systemd_render_unit(tmp_config: AppConfig, tmp_path: Path) -> None:
     backend = SystemdBackend(tmp_config, unit_dir=tmp_path / "systemd")
     unit = backend.render_unit()
     assert "ExecStart=" in unit
-    assert str(fake_bin) in unit
+    assert str(fake_bin).replace("\\", "\\\\") in unit
     assert "--models-preset" in unit
     assert "--ctx-size 4096" in unit
 

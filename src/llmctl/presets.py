@@ -23,6 +23,7 @@ class Preset:
     name: str
     hf_repo: str = ""
     hf_file: str = ""
+    model_path: str = ""
     mmproj: str = ""
     options: dict[str, str] = field(default_factory=dict)
     raw_lines: list[str] = field(default_factory=list)
@@ -45,6 +46,7 @@ class Preset:
             "name": self.name,
             "hf_repo": self.hf_repo,
             "hf_file": self.hf_file,
+            "model_path": self.model_path,
             "mmproj": self.mmproj,
             "mmproj_url": self.mmproj_url,
             "options": dict(self.options),
@@ -112,6 +114,7 @@ def _section_to_preset(name: str, lines: list[str]) -> Preset:
         name=name,
         hf_repo=options.get("hf-repo", ""),
         hf_file=options.get("hf-file", ""),
+        model_path=options.get("model", ""),
         mmproj=options.get("mmproj", ""),
         options=options,
         raw_lines=list(lines),
@@ -141,17 +144,20 @@ def get_preset(ini_path: Path, alias: str) -> Preset | None:
 def add_preset(
     ini_path: Path,
     name: str,
-    hf_repo: str,
+    hf_repo: str = "",
     *,
+    model_path: str | None = None,
     hf_file: str | None = None,
     cpu_moe: bool = False,
     n_cpu_moe: int | None = None,
     extra_options: dict[str, str] | None = None,
 ) -> Preset:
-    """Append a new preset to *ini_path* atomically. Raises ValueError if duplicate."""
+    """Append a new preset (Hugging Face or local GGUF) to *ini_path* atomically."""
     clean_name = name.strip()
     if not clean_name or clean_name == "*" or "[" in clean_name or "]" in clean_name:
         raise ValueError(f"Alias inválido: {name!r}")
+    if not hf_repo.strip() and not (model_path and model_path.strip()):
+        raise ValueError("Se requiere 'hf_repo' o 'model_path' para crear el preset.")
 
     ensure_ini(ini_path)
     existing_text = ini_path.read_text(encoding="utf-8", errors="replace")
@@ -159,7 +165,11 @@ def add_preset(
     if any(sec_name == clean_name for sec_name, _ in sections):
         raise ValueError(f"El preset [{clean_name}] ya existe en {ini_path}.")
 
-    block_lines = [f"[{clean_name}]\n", f"hf-repo = {hf_repo.strip()}\n"]
+    block_lines = [f"[{clean_name}]\n"]
+    if model_path and model_path.strip():
+        block_lines.append(f"model = {model_path.strip()}\n")
+    if hf_repo.strip():
+        block_lines.append(f"hf-repo = {hf_repo.strip()}\n")
     if hf_file:
         block_lines.append(f"hf-file = {hf_file.strip()}\n")
     if n_cpu_moe is not None:

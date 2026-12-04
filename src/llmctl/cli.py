@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -30,7 +32,7 @@ from llmctl.config import (
 )
 from llmctl.doctor import run_doctor
 from llmctl.hardware import detect_hardware
-from llmctl.hf import add_model_preset, run_interactive_add
+from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
 from llmctl.http_client import HttpError, request_json
 from llmctl.presets import ensure_ini, list_presets, remove_preset, set_preset_options
 from llmctl.server_installer import install_llama_server, server_install_info
@@ -116,13 +118,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_add.add_argument(
         "repo",
         nargs="?",
-        help="Repositorio HF (ej: unsloth/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M)",
+        help="Repositorio HF (org/modelo:Q4_K_M) o ruta a un archivo .gguf local",
     )
     p_add.add_argument(
         "-i", "--interactive", action="store_true", help="Búsqueda interactiva en vivo en HF"
     )
     p_add.add_argument("-n", "--name", help="Alias personalizado para el preset")
     p_add.add_argument("--file", dest="hf_file", help="Nombre exacto de archivo .gguf (hf-file)")
+    p_add.add_argument("--mmproj", dest="mmproj_file", help="Ruta local a un archivo mmproj .gguf")
     p_add.add_argument(
         "--mmproj-url", help="URL directa al proyector multimodal .gguf (mmproj-url)"
     )
@@ -429,10 +432,15 @@ def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) ->
         console.line("  (Ninguno)")
     else:
         rows = [
-            [p.name, p.hf_repo or "-", p.hf_file or "-", "sí" if p.has_vision_config else "-"]
+            [
+                p.name,
+                p.hf_repo or p.model_path or "-",
+                p.hf_file or ("(local)" if p.model_path else "-"),
+                "sí" if p.has_vision_config else "-",
+            ]
             for p in presets
         ]
-        console.print_table(["ALIAS", "HF-REPO", "HF-FILE", "MMPROJ"], rows)
+        console.print_table(["ALIAS", "ORIGEN (HF / LOCAL)", "ARCHIVO", "MMPROJ"], rows)
 
     console.line("")
     console.header(f"Espacio en caché ({config.hf_cache})")
@@ -551,29 +559,58 @@ def _cmd_rm(
 def _cmd_pull(config: AppConfig, console: Console, *, alias: str) -> int:
     if not console.json_mode:
         console.line(f"Descargando/cargando [{alias}] vía {config.api_root}...")
-        console.info("Puedes ver el progreso en tiempo real en otra terminal con: llmctl logs")
+        console.info("Detalle completo en tiempo real disponible en: llmctl logs")
 
     payload = {
         "model": alias,
         "messages": [{"role": "user", "content": "hi"}],
         "max_tokens": 1,
     }
-    try:
-        request_json(
-            config.chat_completions_url,
-            method="POST",
-            payload=payload,
-            token=config.api_key,
-            timeout=None,
-        )
-    except HttpError as exc:
-        console.error(str(exc))
+    t0 = time.monotonic()
+    err_box: list[HttpError] = []
+
+    def _worker() -> None:
+        try:
+            request_json(
+                config.chat_completions_url,
+                method="POST",
+                payload=payload,
+                token=config.api_key,
+                timeout=None,
+            )
+        except HttpError as exc:
+            err_box.append(exc)
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+
+    frames = ("|", "/", "-", "\\")
+    frame_idx = 0
+    show_spinner = (not console.json_mode) and console.is_interactive()
+    while thread.is_alive():
+        thread.join(timeout=0.2)
+        if show_spinner and thread.is_alive():
+            elapsed_live = time.monotonic() - t0
+            ch = frames[frame_idx % len(frames)]
+            frame_idx += 1
+            console.stdout.write(f"\r  [{ch}] Cargando [{alias}]... {elapsed_live:.1f}s")
+            console.stdout.flush()
+
+    if show_spinner and frame_idx > 0:
+        console.stdout.write("\r" + " " * 60 + "\r")
+        console.stdout.flush()
+
+    elapsed = round(time.monotonic() - t0, 2)
+    if err_box:
+        console.error(str(err_box[0]))
         return 1
 
     if console.json_mode:
-        console.emit_json({"ok": True, "alias": alias, "api_root": config.api_root})
+        console.emit_json(
+            {"ok": True, "alias": alias, "api_root": config.api_root, "elapsed_s": elapsed}
+        )
     else:
-        console.ok(f"Listo: [{alias}] descargado y cargado correctamente.")
+        console.ok(f"Listo: [{alias}] descargado y cargado correctamente ({elapsed:.2f}s).")
     return 0
 
 
@@ -1081,8 +1118,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.interactive:
                 return run_interactive_add(config, console, no_restart=args.no_restart)
             if not args.repo:
-                console.line("Uso: llmctl add <repo> [-n alias] [--cpu-moe] o llmctl add -i")
+                console.line(
+                    "Uso: llmctl add <repo|archivo.gguf> [-n alias] [--cpu-moe] o llmctl add -i"
+                )
                 return 0
+            local_candidate = Path(args.repo).expanduser()
+            if local_candidate.is_file() or args.repo.lower().endswith(".gguf"):
+                return add_local_model_preset(
+                    config,
+                    console,
+                    model_file=local_candidate,
+                    name=args.name,
+                    mmproj_file=Path(args.mmproj_file) if args.mmproj_file else None,
+                    auto_mmproj=args.auto_mmproj,
+                    cpu_moe=args.cpu_moe,
+                    n_cpu_moe=args.n_cpu_moe,
+                    cpu_optimize=args.cpu_optimize,
+                    no_restart=args.no_restart,
+                )
             return add_model_preset(
                 config,
                 console,

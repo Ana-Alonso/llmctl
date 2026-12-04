@@ -466,3 +466,47 @@ def test_cli_v030_commands(
         comp = capsys.readouterr().out
         for kw in ("chat", "bench", "ps", "set", "profile", "server"):
             assert kw in comp
+
+
+def test_local_gguf_add_and_auto_mmproj(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ini = tmp_path / "models.ini"
+    models_dir = tmp_path / "local_models"
+    models_dir.mkdir()
+    gguf_file = models_dir / "Qwen2.5-VL-7B-Q4_K_M.gguf"
+    gguf_file.write_bytes(b"GGUF")
+    mmproj_file = models_dir / "mmproj-BF16.gguf"
+    mmproj_file.write_bytes(b"MMPROJ")
+
+    assert (
+        cli.main(
+            [
+                "add",
+                str(gguf_file),
+                "--auto-mmproj",
+                "--cpu-optimize",
+                "--no-restart",
+                "--json",
+                "--ini",
+                str(ini),
+            ]
+        )
+        == 0
+    )
+    added = json.loads(capsys.readouterr().out)
+    assert added["added"]["name"] == "qwen2.5-vl-7b"
+    assert added["added"]["model_path"] == str(gguf_file.resolve())
+    assert added["added"]["mmproj"] == str(mmproj_file.resolve())
+    assert "threads" in added["added"]["options"]
+    assert "ctx-size" in added["added"]["options"]
+
+    # ls displays local model cleanly
+    assert cli.main(["ls", "--ini", str(ini)]) == 0
+    assert "(local)" in capsys.readouterr().out
+
+    # missing local .gguf returns error
+    assert (
+        cli.main(["add", str(models_dir / "missing.gguf"), "--no-restart", "--ini", str(ini)]) == 1
+    )

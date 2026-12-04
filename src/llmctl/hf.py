@@ -6,6 +6,7 @@ import concurrent.futures
 import re
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
@@ -181,6 +182,106 @@ def extract_profile(model_meta: dict[str, Any], has_mmproj: bool) -> tuple[str, 
     caps_str = " ".join(f"[{c}]" for c in caps) if caps else "[Chat / General]"
     tags_str = ", ".join(useful_tags) if useful_tags else (pipeline or "sin etiquetas")
     return caps_str, tags_str
+
+
+def default_alias_for_local_file(model_file: Path) -> str:
+    """Derive a clean preset alias from a local GGUF filename."""
+    stem = model_file.stem.lower()
+    cleaned = re.sub(r"(-q\d+[\w.-]*|-f16|-bf16|-instruct|-gguf)$", "", stem)
+    return cleaned or stem
+
+
+def add_local_model_preset(
+    config: AppConfig,
+    console: Console,
+    *,
+    model_file: Path,
+    name: str | None = None,
+    mmproj_file: Path | None = None,
+    auto_mmproj: bool = False,
+    cpu_moe: bool = False,
+    n_cpu_moe: int | None = None,
+    cpu_optimize: bool = False,
+    no_restart: bool = False,
+) -> int:
+    """Register a local .gguf file directly in models.ini without Hugging Face."""
+    resolved_model = model_file.expanduser().resolve()
+    if not resolved_model.is_file():
+        console.error(f"No se encontró el archivo GGUF local: {resolved_model}")
+        return 1
+
+    extra_options: dict[str, str] = {}
+    resolved_mmproj: Path | None = None
+    if mmproj_file is not None:
+        resolved_mmproj = mmproj_file.expanduser().resolve()
+        if not resolved_mmproj.is_file():
+            console.error(f"No se encontró el archivo mmproj local: {resolved_mmproj}")
+            return 1
+    elif auto_mmproj:
+        siblings = sorted(
+            p.name
+            for p in resolved_model.parent.iterdir()
+            if p.is_file() and p.suffix.lower() == ".gguf" and "mmproj" in p.name.lower()
+        )
+        best = pick_best_mmproj(siblings)
+        if best:
+            resolved_mmproj = resolved_model.parent / best
+
+    if resolved_mmproj is not None:
+        extra_options["mmproj"] = str(resolved_mmproj)
+
+    if cpu_optimize:
+        hw = detect_hardware(sys_platform=config.sys_platform)
+        extra_options["threads"] = str(recommended_cpu_threads(hw))
+        extra_options["ctx-size"] = str(recommended_cpu_ctx_size(hw))
+
+    alias = (name or default_alias_for_local_file(resolved_model)).strip()
+    try:
+        preset = add_preset(
+            config.models_ini,
+            alias,
+            model_path=str(resolved_model),
+            cpu_moe=cpu_moe,
+            n_cpu_moe=n_cpu_moe,
+            extra_options=extra_options or None,
+        )
+    except ValueError as exc:
+        console.error(str(exc))
+        return 1
+
+    restarted = False
+    restart_note = ""
+    if not no_restart:
+        backend = select_backend(config)
+        if backend.name == "remote":
+            restart_note = (
+                f"Backend remoto ({config.api_root}): recuerda copiar el GGUF y reiniciar "
+                "el router en el host remoto."
+            )
+        else:
+            res = backend.restart()
+            restarted = res.ok
+            restart_note = res.message
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "added": preset.to_dict(),
+                "local_file": str(resolved_model),
+                "models_ini": str(config.models_ini),
+                "restarted": restarted,
+                "note": restart_note,
+            }
+        )
+        return 0
+
+    console.ok(f"Preset local [{preset.name}] -> {resolved_model} añadido a {config.models_ini}.")
+    if restart_note:
+        if restarted:
+            console.ok(restart_note)
+        else:
+            console.warn(restart_note)
+    return 0
 
 
 def add_model_preset(
