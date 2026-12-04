@@ -429,11 +429,16 @@ def test_resolve_managed_server_argv_reuses_systemd_exec_start_and_captures_stde
         encoding="utf-8",
     )
 
-    cfg = load_config(
-        config_path=tmp_path / "config.toml",
-        ini_override=tmp_path / "models.ini",
-        home=tmp_path,
-        env={"XDG_STATE_HOME": str(tmp_path / "state")},
+    from dataclasses import replace
+
+    cfg = replace(
+        load_config(
+            config_path=tmp_path / "config.toml",
+            ini_override=tmp_path / "models.ini",
+            home=tmp_path,
+            env={"XDG_STATE_HOME": str(tmp_path / "state")},
+        ),
+        sys_platform="linux",
     )
     argv = web_ui.resolve_managed_server_argv(cfg, "127.0.0.1", 8081, systemd_unit_path=unit)
     assert argv[0] == fake_bin.as_posix()
@@ -443,8 +448,6 @@ def test_resolve_managed_server_argv_reuses_systemd_exec_start_and_captures_stde
 
     if os.name != "nt":
         # When spawned binary fails, stderr tail must be surfaced in RuntimeError
-        from dataclasses import replace
-
         bad_cfg = replace(cfg, server_binary=fake_bin)
         with pytest.raises(RuntimeError) as exc_info:
             web_ui._spawn_managed_llama_server(

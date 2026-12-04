@@ -359,11 +359,76 @@ def _decode_pdf_hex(hex_bytes: bytes) -> str:
     return raw.decode("latin-1", errors="replace")
 
 
+def _iter_pdf_streams(data: bytes) -> list[bytes]:
+    """Extract raw PDF `stream ... endstream` payloads in linear O(n) time."""
+    out: list[bytes] = []
+    pos = 0
+    total = len(data)
+    while pos < total:
+        s_idx = data.find(b"stream", pos)
+        if s_idx < 0:
+            break
+        after = s_idx + 6
+        if after < total and data[after : after + 2] == b"\r\n":
+            start = after + 2
+        elif after < total and data[after : after + 1] == b"\n":
+            start = after + 1
+        else:
+            pos = after
+            continue
+        e_idx = data.find(b"endstream", start)
+        if e_idx < 0:
+            break
+        chunk = data[start:e_idx]
+        if chunk.endswith(b"\r\n"):
+            chunk = chunk[:-2]
+        elif chunk.endswith(b"\n"):
+            chunk = chunk[:-1]
+        out.append(chunk)
+        pos = e_idx + 9
+    return out
+
+
+def _scan_pdf_text_block(block: bytes) -> list[str]:
+    """Scan literal `(...)` and hex `<...>` PDF strings inside a BT..ET block in O(n) time."""
+    pieces: list[str] = []
+    i = 0
+    n = len(block)
+    while i < n:
+        ch = block[i]
+        if ch == 40:  # '('
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if block[j] == 92:  # '\\'
+                    j += 2
+                    continue
+                if block[j] == 40:
+                    depth += 1
+                elif block[j] == 41:
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                pieces.append(_unescape_pdf_literal(block[i + 1 : j - 1]))
+            i = j
+        elif ch == 60 and (i + 1 >= n or block[i + 1] != 60):  # single '<'
+            end = block.find(b">", i + 1)
+            if end > i + 1:
+                candidate = block[i + 1 : end]
+                if all(c in b"0123456789abcdefABCDEF \t\r\n" for c in candidate):
+                    pieces.append(_decode_pdf_hex(candidate))
+                i = end + 1
+            else:
+                i += 1
+        else:
+            i += 1
+    return pieces
+
+
 def _extract_pdf_text_stdlib(data: bytes) -> str:
-    """Best-effort pure-Python PDF text extractor (zlib FlateDecode + BT..ET/Tj/TJ)."""
+    """Best-effort pure-Python PDF text extractor (zlib FlateDecode + linear BT..ET scanner)."""
     streams: list[bytes] = []
-    for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, flags=re.DOTALL):
-        raw_stream = match.group(1)
+    for raw_stream in _iter_pdf_streams(data):
         decompressed: bytes | None = None
         for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
@@ -374,33 +439,22 @@ def _extract_pdf_text_stdlib(data: bytes) -> str:
         streams.append(decompressed if decompressed is not None else raw_stream)
 
     extracted_blocks: list[str] = []
-    lit_re = re.compile(rb"\((?:\\.|[^\\()])*\)")
-    hex_re = re.compile(rb"<([0-9A-Fa-f\s]+)>")
-
     for stream in streams:
-        if b"BT" not in stream:
-            continue
-        for bt_match in re.finditer(rb"BT(.*?)ET", stream, flags=re.DOTALL):
-            block = bt_match.group(1)
-            pieces: list[str] = []
-            for op in re.finditer(
-                rb"(\[(?:[^\[\]]|\((?:\\.|[^\\()])*\))*\]\s*TJ|\((?:\\.|[^\\()])*\)\s*(?:Tj|'|\"?)|<[0-9A-Fa-f\s]+>\s*Tj)",
-                block,
-                flags=re.DOTALL,
-            ):
-                token = op.group(0)
-                if token.endswith(b"TJ"):
-                    pieces.extend(_unescape_pdf_literal(lit[1:-1]) for lit in lit_re.findall(token))
-                    pieces.extend(_decode_pdf_hex(hx) for hx in hex_re.findall(token))
-                elif token.startswith(b"("):
-                    lit_m = lit_re.match(token)
-                    if lit_m:
-                        pieces.append(_unescape_pdf_literal(lit_m.group(0)[1:-1]))
-                elif token.startswith(b"<"):
-                    hx_m = hex_re.match(token)
-                    if hx_m:
-                        pieces.append(_decode_pdf_hex(hx_m.group(1)))
-            line = re.sub(r"\s+", " ", "".join(pieces)).strip()
+        pos = 0
+        slen = len(stream)
+        while pos < slen:
+            bt_idx = stream.find(b"BT", pos)
+            if bt_idx < 0:
+                break
+            et_idx = stream.find(b"ET", bt_idx + 2)
+            if et_idx < 0:
+                break
+            block = stream[bt_idx + 2 : et_idx]
+            pos = et_idx + 2
+            if not any(op in block for op in (b"Tj", b"TJ", b"'", b'"')):
+                continue
+            pieces = _scan_pdf_text_block(block)
+            line = " ".join("".join(pieces).split()).strip()
             if line:
                 extracted_blocks.append(line)
     return "\n".join(extracted_blocks).strip()

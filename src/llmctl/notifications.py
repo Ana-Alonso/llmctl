@@ -6,8 +6,10 @@ import contextlib
 import json
 import os
 import queue
+import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -15,8 +17,35 @@ from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig, _restrict_file_permissions
-from llmctl.http_client import default_headers, validate_http_url
+from llmctl.http_client import default_headers
 from llmctl.i18n import tr
+
+_DISCORD_WEBHOOK_HOSTS = frozenset(
+    {"discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"}
+)
+_DISCORD_WEBHOOK_PATH_RE = re.compile(r"^/api/webhooks/\d+/[A-Za-z0-9._-]+$")
+
+
+def validate_discord_webhook_url(raw_url: str) -> str:
+    """Strictly validate a Discord webhook URL against official Discord hosts (SSRF-safe)."""
+    parsed = urllib.parse.urlparse(raw_url.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _DISCORD_WEBHOOK_HOSTS:
+        raise ValueError(
+            tr(
+                "Webhook de Discord inválido: debe usar https://discord.com/api/webhooks/...",
+                "Invalid Discord webhook: must use https://discord.com/api/webhooks/...",
+            )
+        )
+    if not _DISCORD_WEBHOOK_PATH_RE.match(parsed.path):
+        raise ValueError(
+            tr(
+                "Ruta de webhook de Discord inválida (esperado /api/webhooks/<id>/<token>).",
+                "Invalid Discord webhook path (expected /api/webhooks/<id>/<token>).",
+            )
+        )
+    # Reconstruct cleanly from allowlisted host + validated path
+    return f"https://{host}{parsed.path}"
 
 
 @dataclass
@@ -94,7 +123,7 @@ def save_notification_settings(config: AppConfig, updates: dict[str, Any]) -> No
     if "discord_webhook_url" in updates:
         new_hook = str(updates["discord_webhook_url"] or "").strip()
         if new_hook:
-            current.discord_webhook_url = validate_http_url(new_hook)
+            current.discord_webhook_url = validate_discord_webhook_url(new_hook)
     if updates.get("clear_discord_webhook"):
         current.discord_webhook_url = ""
 
@@ -170,7 +199,7 @@ def send_discord_notification(
     if not raw_url:
         return False, tr("Falta la URL de Webhook de Discord.", "Missing Discord Webhook URL.")
     try:
-        safe_url = validate_http_url(raw_url)
+        safe_url = validate_discord_webhook_url(raw_url)
     except ValueError as exc:
         return False, str(exc)
 

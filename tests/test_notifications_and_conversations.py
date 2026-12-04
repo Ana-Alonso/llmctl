@@ -10,8 +10,6 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -87,106 +85,95 @@ def test_persistent_conversations_crud_and_90_day_cleanup(tmp_path: Path) -> Non
 def test_notifications_settings_redaction_and_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import urllib.parse
+
     cfg = _make_config(tmp_path)
     received_discord: list[dict[str, Any]] = []
+    tg_calls: list[dict[str, Any]] = []
 
-    class _MockDiscord(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: object) -> None:
-            return
+    saved = notifications.save_notification_settings(
+        cfg,
+        {
+            "browser_push_enabled": True,
+            "telegram_enabled": True,
+            "telegram_bot_token": "123456:SUPER-SECRET-BOT-TOKEN",
+            "telegram_chat_id": "998877",
+            "discord_enabled": True,
+            "discord_webhook_url": "https://discord.com/api/webhooks/123456789/secret-hook",
+        },
+    )
+    cfg_path = notifications.notifications_config_path(cfg)
+    assert cfg_path.is_file()
+    if os.name != "nt":
+        assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
 
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length") or "0")
-            received_discord.append(json.loads(self.rfile.read(length).decode("utf-8")))
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.end_headers()
+    # Invalid non-Discord SSRF URLs must be rejected
+    with pytest.raises(ValueError):
+        notifications.validate_discord_webhook_url("http://127.0.0.1:8080/api/webhooks/1/a")
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockDiscord)
-    port = srv.server_address[1]
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # Public summary must NEVER leak raw tokens or webhook URLs
+    pub = saved.to_public_dict()
+    pub_dump = json.dumps(pub)
+    assert "SUPER-SECRET-BOT-TOKEN" not in pub_dump
+    assert "secret-hook" not in pub_dump
+    assert pub["telegram_has_token"] is True
+    assert pub["discord_has_webhook"] is True
 
-    try:
-        saved = notifications.save_notification_settings(
-            cfg,
-            {
-                "browser_push_enabled": True,
-                "telegram_enabled": True,
-                "telegram_bot_token": "123456:SUPER-SECRET-BOT-TOKEN",
-                "telegram_chat_id": "998877",
-                "discord_enabled": True,
-                "discord_webhook_url": f"http://127.0.0.1:{port}/api/webhooks/secret-hook",
-            },
-        )
-        cfg_path = notifications.notifications_config_path(cfg)
-        assert cfg_path.is_file()
-        if os.name != "nt":
-            assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+    # Saving blank token preserves existing token
+    preserved = notifications.save_notification_settings(
+        cfg, {"telegram_bot_token": "", "discord_webhook_url": ""}
+    )
+    assert preserved.telegram_bot_token == "123456:SUPER-SECRET-BOT-TOKEN"
+    assert "secret-hook" in preserved.discord_webhook_url
 
-        # Public summary must NEVER leak raw tokens or webhook URLs
-        pub = saved.to_public_dict()
-        pub_dump = json.dumps(pub)
-        assert "SUPER-SECRET-BOT-TOKEN" not in pub_dump
-        assert "secret-hook" not in pub_dump
-        assert pub["telegram_has_token"] is True
-        assert pub["discord_has_webhook"] is True
+    class _FakeResp:
+        status = 204
 
-        # Saving blank token preserves existing token
-        preserved = notifications.save_notification_settings(
-            cfg, {"telegram_bot_token": "", "discord_webhook_url": ""}
-        )
-        assert preserved.telegram_bot_token == "123456:SUPER-SECRET-BOT-TOKEN"
-        assert "secret-hook" in preserved.discord_webhook_url
+        def __enter__(self) -> _FakeResp:
+            return self
 
-        # Mock Telegram HTTP call, use real local Discord mock + real NotificationBus
-        tg_calls: list[dict[str, Any]] = []
+        def __exit__(self, *args: object) -> None:
+            return None
 
-        class _FakeResp:
-            status = 200
+        def read(self) -> bytes:
+            return b'{"ok": true}'
 
-            def __enter__(self) -> _FakeResp:
-                return self
+    def _intercept_urlopen(req: Any, *args: Any, **kwargs: Any) -> Any:
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        payload = json.loads(req.data.decode("utf-8"))
+        if host == "api.telegram.org":
+            tg_calls.append(payload)
+            return _FakeResp()
+        if host == "discord.com":
+            received_discord.append(payload)
+            return _FakeResp()
+        raise AssertionError(f"Unexpected outbound host: {host}")
 
-            def __exit__(self, *args: object) -> None:
-                return None
+    monkeypatch.setattr(notifications.urllib.request, "urlopen", _intercept_urlopen)
 
-            def read(self) -> bytes:
-                return b'{"ok": true}'
+    bus = notifications.NotificationBus()
+    sub_q = bus.subscribe()
+    res = notifications.dispatch_task_notifications(
+        cfg,
+        task_id=7,
+        title="Resumen Diario",
+        output_md="Todo completado sin incidencias.",
+        status="ok",
+        ran_at="2026-12-05 09:00",
+        bus=bus,
+    )
+    assert res["browser"]["ok"] is True
+    assert res["browser"]["subscribers"] == 1
+    assert res["telegram"]["ok"] is True
+    assert res["discord"]["ok"] is True
+    assert tg_calls[0]["chat_id"] == "998877"
+    assert received_discord[0]["embeds"][0]["title"] == "Resumen Diario"
 
-        orig_urlopen = notifications.urllib.request.urlopen
-
-        def _intercept_urlopen(req: Any, *args: Any, **kwargs: Any) -> Any:
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            if "api.telegram.org" in url:
-                tg_calls.append(json.loads(req.data.decode("utf-8")))
-                return _FakeResp()
-            return orig_urlopen(req, *args, **kwargs)
-
-        monkeypatch.setattr(notifications.urllib.request, "urlopen", _intercept_urlopen)
-
-        bus = notifications.NotificationBus()
-        sub_q = bus.subscribe()
-        res = notifications.dispatch_task_notifications(
-            cfg,
-            task_id=7,
-            title="Resumen Diario",
-            output_md="Todo completado sin incidencias.",
-            status="ok",
-            ran_at="2026-12-05 09:00",
-            bus=bus,
-        )
-        assert res["browser"]["ok"] is True
-        assert res["browser"]["subscribers"] == 1
-        assert res["telegram"]["ok"] is True
-        assert res["discord"]["ok"] is True
-        assert tg_calls[0]["chat_id"] == "998877"
-        assert received_discord[0]["embeds"][0]["title"] == "Resumen Diario"
-
-        ev = sub_q.get_nowait()
-        assert ev["event"] == "scheduled_done"
-        assert ev["title"] == "Resumen Diario"
-        bus.unsubscribe(sub_q)
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    ev = sub_q.get_nowait()
+    assert ev["event"] == "scheduled_done"
+    assert ev["title"] == "Resumen Diario"
+    bus.unsubscribe(sub_q)
 
 
 def test_web_ui_conversations_and_notifications_endpoints(

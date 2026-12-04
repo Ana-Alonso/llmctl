@@ -568,7 +568,7 @@ def classify_domain_tier(
             stype in {"journal", "conference"} or bool(venue_l)
         ):
             return "peer_reviewed"
-        if not wtype and not stype and (bool(venue_l) or "doi.org" in host):
+        if not wtype and not stype and (bool(venue_l) or _domain_matches(host, ("doi.org",))):
             return "peer_reviewed"
         return "repository_book"
 
@@ -962,7 +962,9 @@ def _unwrap_ddg_url(raw_href: str) -> str:
     if href.startswith("//"):
         href = f"https:{href}"
     parsed = urllib.parse.urlparse(href)
-    if "duckduckgo.com" in parsed.netloc.lower() and parsed.path.startswith("/l/"):
+    if _domain_matches(parsed.hostname or "", ("duckduckgo.com",)) and parsed.path.startswith(
+        "/l/"
+    ):
         qs = urllib.parse.parse_qs(parsed.query)
         uddg = qs.get("uddg")
         if uddg and uddg[0]:

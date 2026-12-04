@@ -24,33 +24,82 @@ _XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 _INVALID_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _INLINE_TOKEN_RE = re.compile(
-    r"(\[\[(\d+|D\d+|I\d+)\]\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)"  # Citation link: [[1]](url)
-    r"|\[([^\]]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)"  # Standard Markdown link
+    r"\[\[(\d+|D\d+|I\d+)\]\]\((https?://[^\s<>\"']+)\)"  # Citation link: [[1]](url)
+    r"|\[([^\]\n]{1,400})\]\((https?://[^\s<>\"']+)\)"  # Standard Markdown link
     r"|(?<!\[)\[(D\d+|I\d+)\](?!\()"  # Local document/image citation badge: [D1] / [I1]
-    r"|`([^`]+)`"  # Inline code
-    r"|\*\*([^*]+)\*\*"  # Bold
-    r"|__([^_]+)__"  # Bold underscore
-    r"|\*([^*]+)\*"  # Italic
-    r"|_([^_]+)_)"  # Italic underscore
+    r"|`([^`\n]+)`"  # Inline code
+    r"|\*\*([^*\n]+)\*\*"  # Bold
+    r"|__([^_\n]+)__"  # Bold underscore
+    r"|\*([^*\n]+)\*"  # Italic
+    r"|_([^_\n]+)_"  # Italic underscore
 )
+
+
+def _trim_balanced_url(raw_url: str) -> tuple[str, str]:
+    """Handle URLs ending inside a markdown `)` when the URL itself contains balanced `(...)`."""
+    url = raw_url
+    trailing = ""
+    while url.endswith(")") and url.count(")") > url.count("("):
+        trailing = ")" + trailing
+        url = url[:-1]
+    return url, trailing
 
 
 def normalize_markdown_citations(markdown_text: str) -> str:
     """Clean stray bracket/spacing artifacts around inline citations before export."""
     cleaned = re.sub(
-        r"\[\[\[(\d+|D\d+|I\d+)\]\]\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)",
+        r"\[\[\[(\d+|D\d+|I\d+)\]\]\]\((https?://[^\s<>\"']+)\)",
         r"[[\1]](\2)",
         markdown_text,
     )
-    cleaned = re.sub(r"(\]\(https?://(?:[^\s()]|\([^\s()]*\))+\))(\[\[)", r"\1 \2", cleaned)
+    cleaned = re.sub(r"(\]\(https?://[^\s<>\"']+\))(\[\[)", r"\1 \2", cleaned)
     return cleaned
 
 
-_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
-_BULLET_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
-_ORDERED_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
-_HR_RE = re.compile(r"^\s*(?:---+|\*\*\*+|___+)\s*$")
-_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+def _is_hr_line(line: str) -> bool:
+    st = line.strip()
+    return len(st) >= 3 and st[0] in "-*_" and all(ch == st[0] for ch in st)
+
+
+def _parse_heading(line: str) -> tuple[int, str] | None:
+    st = line.strip()
+    hashes = 0
+    while hashes < len(st) and st[hashes] == "#" and hashes < 4:
+        hashes += 1
+    if hashes > 0 and hashes < len(st) and st[hashes] in (" ", "\t"):
+        return hashes, st[hashes + 1 :].strip()
+    return None
+
+
+def _parse_bullet(line: str) -> str | None:
+    st = line.lstrip(" \t")
+    if len(st) >= 2 and st[0] in "-*+" and st[1] in (" ", "\t"):
+        return st[2:].strip()
+    return None
+
+
+def _parse_ordered(line: str) -> str | None:
+    st = line.lstrip(" \t")
+    i = 0
+    while i < len(st) and st[i].isdigit():
+        i += 1
+    if i > 0 and i + 1 < len(st) and st[i] in ".)" and st[i + 1] in (" ", "\t"):
+        return st[i + 2 :].strip()
+    return None
+
+
+def _is_table_sep(line: str) -> bool:
+    st = line.strip()
+    if "|" not in st:
+        return False
+    cells = [c.strip() for c in st.strip("|").split("|")]
+    if len(cells) < 2:
+        return False
+    for cell in cells:
+        core = cell.strip(":")
+        if len(core) < 3 or any(ch != "-" for ch in core):
+            return False
+    return True
 
 
 def _clean_xml_text(text: str) -> str:
@@ -151,17 +200,18 @@ def _append_inline_runs(
             prev_was_cite = False
         pos = end
 
-        cite_num, cite_url = match.group(2), match.group(3)
-        link_label, link_url = match.group(4), match.group(5)
-        local_cite = match.group(6)
-        code_txt = match.group(7)
-        bold_txt = match.group(8) or match.group(9)
-        italic_txt = match.group(10) or match.group(11)
+        cite_num, cite_url = match.group(1), match.group(2)
+        link_label, link_url = match.group(3), match.group(4)
+        local_cite = match.group(5)
+        code_txt = match.group(6)
+        bold_txt = match.group(7) or match.group(8)
+        italic_txt = match.group(9) or match.group(10)
 
         if cite_num and cite_url:
+            clean_url, trailing = _trim_balanced_url(cite_url)
             if prev_was_cite:
                 _append_run(para, " ", superscript=True, size_half_pt=14)
-            rid = links.register(cite_url)
+            rid = links.register(clean_url)
             hl = _sub(para, _w("hyperlink"), {_r("id"): rid, _w("history"): "1"})
             _append_run(
                 hl,
@@ -171,7 +221,9 @@ def _append_inline_runs(
                 superscript=True,
                 size_half_pt=16,
             )
-            prev_was_cite = True
+            if trailing:
+                _append_run(para, trailing, bold=base_bold, color=base_color)
+            prev_was_cite = not bool(trailing)
         elif local_cite:
             if prev_was_cite:
                 _append_run(para, " ", superscript=True, size_half_pt=14)
@@ -185,9 +237,12 @@ def _append_inline_runs(
             )
             prev_was_cite = True
         elif link_label and link_url:
-            rid = links.register(link_url)
+            clean_url, trailing = _trim_balanced_url(link_url)
+            rid = links.register(clean_url)
             hl = _sub(para, _w("hyperlink"), {_r("id"): rid, _w("history"): "1"})
             _append_run(hl, link_label, bold=base_bold, color="1A73E8", underline=True)
+            if trailing:
+                _append_run(para, trailing, bold=base_bold, color=base_color)
             prev_was_cite = False
         elif code_txt is not None:
             _append_run(para, code_txt, code=True, size_half_pt=19)
@@ -533,21 +588,21 @@ def build_docx_bytes(
             continue
 
         # Horizontal rule
-        if _HR_RE.match(stripped):
+        if _is_hr_line(stripped):
             _add_horizontal_rule(body)
             idx += 1
             continue
 
         # Heading H1..H4
-        hm = _HEADING_RE.match(stripped)
+        hm = _parse_heading(stripped)
         if hm:
-            level = len(hm.group(1))
-            _add_paragraph(body, hm.group(2).strip(), links, style=f"Heading{level}")
+            level, h_text = hm
+            _add_paragraph(body, h_text, links, style=f"Heading{level}")
             idx += 1
             continue
 
         # GFM table (header row + separator row)
-        if "|" in stripped and idx + 1 < total and _TABLE_SEP_RE.match(lines[idx + 1]):
+        if "|" in stripped and idx + 1 < total and _is_table_sep(lines[idx + 1]):
             table_rows = [_split_table_row(stripped)]
             idx += 2
             while idx < total and "|" in lines[idx] and lines[idx].strip():
@@ -566,16 +621,16 @@ def build_docx_bytes(
             continue
 
         # Bullet list item
-        bm = _BULLET_RE.match(raw)
-        if bm:
-            _add_paragraph(body, bm.group(1).strip(), links, style="ListParagraph", num_id=1)
+        bullet_txt = _parse_bullet(raw)
+        if bullet_txt is not None:
+            _add_paragraph(body, bullet_txt, links, style="ListParagraph", num_id=1)
             idx += 1
             continue
 
         # Numbered list item
-        om = _ORDERED_RE.match(raw)
-        if om:
-            _add_paragraph(body, om.group(1).strip(), links, style="ListParagraph", num_id=2)
+        ordered_txt = _parse_ordered(raw)
+        if ordered_txt is not None:
+            _add_paragraph(body, ordered_txt, links, style="ListParagraph", num_id=2)
             idx += 1
             continue
 
@@ -588,10 +643,10 @@ def build_docx_bytes(
             if (
                 not ns
                 or ns.startswith(("```", ">", "#"))
-                or _HR_RE.match(ns)
-                or _BULLET_RE.match(nxt)
-                or _ORDERED_RE.match(nxt)
-                or ("|" in ns and idx + 1 < total and _TABLE_SEP_RE.match(lines[idx + 1]))
+                or _is_hr_line(ns)
+                or _parse_bullet(nxt) is not None
+                or _parse_ordered(nxt) is not None
+                or ("|" in ns and idx + 1 < total and _is_table_sep(lines[idx + 1]))
             ):
                 break
             para_parts.append(ns)

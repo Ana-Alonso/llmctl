@@ -264,7 +264,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Referrer-Policy", "no-referrer")
             if extra_headers:
                 for k, v in extra_headers.items():
-                    self.send_header(k, v)
+                    safe_k = re.sub(r"[\r\n]+", "", str(k))
+                    safe_v = re.sub(r"[\r\n]+", "", str(v))
+                    self.send_header(safe_k, safe_v)
             self.end_headers()
             self.wfile.write(data)
 
