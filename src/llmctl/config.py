@@ -295,6 +295,7 @@ class AppConfig:
     server_binary: Path | None = None
     editor: str = ""
     color: str = "auto"
+    lang: str = "auto"
     hf_token: str | None = None
     sys_platform: str = field(default_factory=lambda: sys.platform)
 
@@ -345,6 +346,7 @@ class AppConfig:
             "server_binary": str(self.server_binary) if self.server_binary else None,
             "editor": self.editor,
             "color": self.color,
+            "lang": self.lang,
             "has_hf_token": bool(self.hf_token),
             "is_remote": self.is_remote,
         }
@@ -376,6 +378,8 @@ skills_dir = ""
 editor = ""
 # auto | always | never
 color = "auto"
+# auto | en | es
+lang = "auto"
 
 [profiles]
 # Active profile name (empty = default [server] settings)
@@ -565,6 +569,7 @@ def load_config(
     api_key_override: str | None = None,
     backend_override: str | None = None,
     profile_override: str | None = None,
+    lang_override: str | None = None,
     no_color: bool = False,
     sys_platform: str | None = None,
     env: Mapping[str, str] | None = None,
@@ -705,6 +710,13 @@ def load_config(
 
     editor = str(ui_sec.get("editor") or "").strip()
     color_setting = "never" if no_color else str(ui_sec.get("color") or "auto").strip().lower()
+    from llmctl.i18n import resolve_lang
+
+    lang_setting = resolve_lang(
+        cli_lang=lang_override,
+        config_lang=str(ui_sec.get("lang") or "").strip(),
+        env=environ,
+    )
 
     return AppConfig(
         config_file=cfg_file,
@@ -724,6 +736,7 @@ def load_config(
         server_binary=server_binary,
         editor=editor,
         color=color_setting,
+        lang=lang_setting,
         hf_token=resolve_hf_token(env=environ, home=user_home),
         sys_platform=plat,
     )

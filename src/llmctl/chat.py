@@ -1,26 +1,149 @@
-"""Interactive and piped terminal chat client with SSE streaming for llama-server."""
+"""Interactive and piped terminal chat client with SSE streaming, vision, files, and REPL."""
 
 from __future__ import annotations
 
+import base64
+import mimetypes
 import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.http_client import HttpError, request_json, stream_sse_json
+from llmctl.i18n import tr
+from llmctl.presets import list_presets
 from llmctl.ui import Console
+
+_IMAGE_MIME_FALLBACKS = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+@dataclass
+class TurnStats:
+    """Latency and token metrics captured from a single assistant response."""
+
+    tokens: int = 0
+    elapsed_s: float = 0.0
+    tps: float = 0.0
+
+
+@dataclass
+class ChatSessionStats:
+    """Cumulative metrics tracked during an interactive chat session."""
+
+    turns: int = 0
+    total_tokens: int = 0
+    last: TurnStats | None = None
+
+
+def encode_image_data_url(path: Path) -> str:
+    """Read an image file and return a base64 `data:<mime>;base64,...` URI."""
+    if not path.is_file():
+        raise FileNotFoundError(
+            tr("Imagen no encontrada: {path}", "Image file not found: {path}", path=path)
+        )
+    mime = _IMAGE_MIME_FALLBACKS.get(path.suffix.lower())
+    if not mime:
+        guessed, _ = mimetypes.guess_type(path.name)
+        mime = guessed if guessed and guessed.startswith("image/") else "image/png"
+    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def build_user_message(
+    text: str,
+    *,
+    files: Sequence[Path] = (),
+    images: Sequence[Path] = (),
+    piped: str = "",
+) -> dict[str, Any]:
+    """Assemble an OpenAI-compatible user message (plain string or multimodal content parts)."""
+    text_parts: list[str] = []
+    if text.strip():
+        text_parts.append(text.strip())
+    for fpath in files:
+        if not fpath.is_file():
+            raise FileNotFoundError(
+                tr("Archivo no encontrado: {path}", "File not found: {path}", path=fpath)
+            )
+        body = fpath.read_text(encoding="utf-8", errors="replace").rstrip()
+        text_parts.append(f"[{fpath.name}]\n```\n{body}\n```")
+    if piped.strip():
+        text_parts.append(f"```\n{piped.rstrip()}\n```")
+
+    combined = "\n\n".join(text_parts)
+    if not images:
+        return {"role": "user", "content": combined}
+
+    content_items: list[dict[str, Any]] = []
+    if combined:
+        content_items.append({"type": "text", "text": combined})
+    else:
+        content_items.append(
+            {
+                "type": "text",
+                "text": tr("Describe esta imagen.", "Describe this image."),
+            }
+        )
+    for img_path in images:
+        data_url = encode_image_data_url(img_path)
+        content_items.append({"type": "image_url", "image_url": {"url": data_url}})
+    return {"role": "user", "content": content_items}
+
+
+def _message_plain_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
+            elif item.get("type") == "image_url":
+                parts.append("[image]")
+        return "\n".join(p for p in parts if p)
+    return str(content)
+
+
+def export_transcript_markdown(
+    alias: str, messages: Sequence[dict[str, Any]], destination: Path
+) -> Path:
+    """Save the chat transcript to *destination* as clean Markdown."""
+    lines = [f"# Chat with `{alias}`", ""]
+    for msg in messages:
+        role = str(msg.get("role") or "user").capitalize()
+        text = _message_plain_text(msg.get("content", "")).strip()
+        lines.append(f"## {role}")
+        lines.append("")
+        lines.append(text)
+        lines.append("")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text("\n".join(lines), encoding="utf-8")
+    return destination
 
 
 def _send_turn(
     alias: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     config: AppConfig,
     console: Console,
     *,
     temperature: float = 0.7,
     max_tokens: int | None = None,
     stream: bool = True,
-) -> tuple[str, str] | None:
-    """Send one chat turn and print streaming (or complete) output; return (content, reasoning)."""
+    show_thinking: bool = True,
+) -> tuple[str, str, TurnStats] | None:
+    """Send one chat turn and print streaming (or complete) output."""
     payload: dict[str, Any] = {
         "model": alias,
         "messages": messages,
@@ -29,6 +152,8 @@ def _send_turn(
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
+
+    t0 = time.monotonic()
 
     if not payload["stream"]:
         try:
@@ -42,28 +167,42 @@ def _send_turn(
         except HttpError as exc:
             console.error(str(exc))
             return None
+        elapsed = max(0.001, time.monotonic() - t0)
         choices = data.get("choices") if isinstance(data, dict) else None
         msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
         content = str(msg.get("content") or "")
         reasoning = str(msg.get("reasoning_content") or "")
+        timings = data.get("timings", {}) if isinstance(data, dict) else {}
+        pred_n = int(timings.get("predicted_n") or 0) if isinstance(timings, dict) else 0
+        pred_tps = (
+            float(timings.get("predicted_per_second") or 0.0) if isinstance(timings, dict) else 0.0
+        )
         if console.json_mode:
             console.emit_json(
                 {
                     "model": alias,
                     "content": content,
                     "reasoning_content": reasoning,
-                    "timings": data.get("timings", {}) if isinstance(data, dict) else {},
+                    "timings": timings,
                 }
             )
         else:
-            if reasoning.strip():
+            if show_thinking and reasoning.strip():
                 console.line(console.dim(f"[Thinking]\n{reasoning.strip()}\n"))
             console.line(content)
-        return content, reasoning
+        stats = TurnStats(
+            tokens=pred_n or max(1, len(content.split())),
+            elapsed_s=elapsed,
+            tps=pred_tps or (pred_n / elapsed if pred_n else 0.0),
+        )
+        return content, reasoning, stats
 
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     in_thinking = False
+    chunk_tokens = 0
+    pred_n = 0
+    pred_tps = 0.0
     try:
         for chunk in stream_sse_json(
             config.chat_completions_url,
@@ -71,6 +210,11 @@ def _send_turn(
             token=config.api_key,
             timeout=300.0,
         ):
+            timings = chunk.get("timings")
+            if isinstance(timings, dict):
+                pred_n = int(timings.get("predicted_n") or pred_n)
+                pred_tps = float(timings.get("predicted_per_second") or pred_tps)
+
             choices = chunk.get("choices")
             if not isinstance(choices, list) or not choices:
                 continue
@@ -80,12 +224,14 @@ def _send_turn(
 
             r_tok = delta.get("reasoning_content")
             if isinstance(r_tok, str) and r_tok:
-                if not in_thinking:
-                    console.stdout.write(console.dim("[Thinking] "))
-                    in_thinking = True
                 reasoning_parts.append(r_tok)
-                console.stdout.write(console.dim(r_tok))
-                console.stdout.flush()
+                chunk_tokens += 1
+                if show_thinking:
+                    if not in_thinking:
+                        console.stdout.write(console.dim("[Thinking] "))
+                        in_thinking = True
+                    console.stdout.write(console.dim(r_tok))
+                    console.stdout.flush()
 
             c_tok = delta.get("content")
             if isinstance(c_tok, str) and c_tok:
@@ -93,6 +239,7 @@ def _send_turn(
                     console.stdout.write("\n\n")
                     in_thinking = False
                 content_parts.append(c_tok)
+                chunk_tokens += 1
                 console.stdout.write(c_tok)
                 console.stdout.flush()
     except HttpError as exc:
@@ -101,11 +248,20 @@ def _send_turn(
     except KeyboardInterrupt:
         console.stdout.write("\n")
         console.stdout.flush()
-        return "".join(content_parts), "".join(reasoning_parts)
+        elapsed = max(0.001, time.monotonic() - t0)
+        tokens = pred_n or chunk_tokens
+        return (
+            "".join(content_parts),
+            "".join(reasoning_parts),
+            TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed)),
+        )
 
     console.stdout.write("\n")
     console.stdout.flush()
-    return "".join(content_parts), "".join(reasoning_parts)
+    elapsed = max(0.001, time.monotonic() - t0)
+    tokens = pred_n or chunk_tokens
+    stats = TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed))
+    return "".join(content_parts), "".join(reasoning_parts), stats
 
 
 def run_chat(
@@ -118,9 +274,12 @@ def run_chat(
     temperature: float = 0.7,
     max_tokens: int | None = None,
     stream: bool = True,
+    show_thinking: bool = True,
+    files: Sequence[Path] = (),
+    images: Sequence[Path] = (),
     stdin_text: str | None = None,
 ) -> int:
-    """Run one-shot (prompt/pipe) or interactive multi-turn chat against *alias*."""
+    """Run one-shot (prompt/pipe/files/images) or interactive multi-turn chat against *alias*."""
     piped = stdin_text
     if piped is None and not console.is_interactive():
         try:
@@ -128,18 +287,23 @@ def run_chat(
         except OSError:
             piped = ""
 
-    messages: list[dict[str, str]] = []
+    messages: list[dict[str, Any]] = []
     if system_prompt.strip():
         messages.append({"role": "system", "content": system_prompt.strip()})
 
-    # One-shot mode: prompt argument and/or piped stdin
-    if prompt.strip() or (piped is not None and piped.strip()):
-        parts: list[str] = []
-        if prompt.strip():
-            parts.append(prompt.strip())
-        if piped and piped.strip():
-            parts.append(f"```\n{piped.rstrip()}\n```")
-        messages.append({"role": "user", "content": "\n\n".join(parts)})
+    has_one_shot = bool(prompt.strip() or (piped is not None and piped.strip()) or files or images)
+    if has_one_shot:
+        try:
+            user_msg = build_user_message(
+                prompt,
+                files=files,
+                images=images,
+                piped=piped or "",
+            )
+        except (FileNotFoundError, OSError) as exc:
+            console.error(str(exc))
+            return 1
+        messages.append(user_msg)
         result = _send_turn(
             alias,
             messages,
@@ -148,15 +312,39 @@ def run_chat(
             temperature=temperature,
             max_tokens=max_tokens,
             stream=stream,
+            show_thinking=show_thinking,
         )
         return 0 if result is not None else 1
 
     if not console.is_interactive():
-        console.error("Proporciona un prompt o entrada por pipe cuando no haya TTY.")
+        console.error(
+            tr(
+                "Proporciona un prompt o entrada por pipe cuando no haya TTY.",
+                "Provide a prompt or piped stdin when running without a TTY.",
+            )
+        )
         return 1
 
-    console.header(f"Chat con [{alias}] ({config.api_root})")
-    console.info("Comandos: /clear (reiniciar historial), /system <texto>, /exit")
+    active_alias = alias
+    thinking_enabled = show_thinking
+    session = ChatSessionStats()
+
+    console.header(
+        tr(
+            "Chat con [{alias}] ({url})",
+            "Chat with [{alias}] ({url})",
+            alias=active_alias,
+            url=config.api_root,
+        )
+    )
+    console.info(
+        tr(
+            "Comandos: /help, /clear, /model <alias>, /system <texto>, "
+            "/save <archivo.md>, /stats, /think, /exit",
+            "Commands: /help, /clear, /model <alias>, /system <text>, "
+            "/save <file.md>, /stats, /think, /exit",
+        )
+    )
 
     while True:
         try:
@@ -169,31 +357,119 @@ def run_chat(
             continue
         if user_input in {"/exit", "/quit", ":q"}:
             return 0
+        if user_input == "/help":
+            console.info(
+                tr(
+                    "/clear (limpiar), /model [alias] (cambiar modelo), /system <texto>, "
+                    "/save <ruta.md> (guardar), /stats (métricas), /think (razonamiento), /exit",
+                    "/clear (reset), /model [alias] (switch model), /system <text>, "
+                    "/save <path.md> (export), /stats (metrics), /think (reasoning), /exit",
+                )
+            )
+            continue
         if user_input == "/clear":
             messages = [m for m in messages if m["role"] == "system"]
-            console.info("Historial limpiado.")
+            console.info(tr("Historial limpiado.", "Conversation history cleared."))
+            continue
+        if user_input == "/think":
+            thinking_enabled = not thinking_enabled
+            state_lbl = tr("visible", "visible") if thinking_enabled else tr("oculto", "hidden")
+            console.info(
+                tr(
+                    "Razonamiento [Thinking]: {state}.",
+                    "[Thinking] trace: {state}.",
+                    state=state_lbl,
+                )
+            )
+            continue
+        if user_input == "/stats":
+            approx_chars = sum(len(_message_plain_text(m.get("content", ""))) for m in messages)
+            approx_ctx_tokens = approx_chars // 4
+            if session.last:
+                console.info(
+                    tr(
+                        "Modelo: {model} | Turnos: {turns} | "
+                        "Último: {ltok} tok ({tps:.1f} tok/s, {el:.1f}s) | "
+                        "Total: {tot} tok | Contexto est.: ~{ctx} tok",
+                        "Model: {model} | Turns: {turns} | "
+                        "Last: {ltok} tok ({tps:.1f} tok/s, {el:.1f}s) | "
+                        "Total: {tot} tok | Est. context: ~{ctx} tok",
+                        model=active_alias,
+                        turns=session.turns,
+                        ltok=session.last.tokens,
+                        tps=session.last.tps,
+                        el=session.last.elapsed_s,
+                        tot=session.total_tokens,
+                        ctx=approx_ctx_tokens,
+                    )
+                )
+            else:
+                console.info(
+                    tr(
+                        "Modelo: {model} | Sin turnos completados aún.",
+                        "Model: {model} | No completed turns yet.",
+                        model=active_alias,
+                    )
+                )
+            continue
+        if user_input == "/model" or user_input.startswith("/model "):
+            target = user_input[len("/model") :].strip()
+            if not target:
+                names = [p.name for p in list_presets(config.models_ini)]
+                console.info(
+                    tr(
+                        "Modelo actual: {cur} | Presets: {avail}",
+                        "Active model: {cur} | Presets: {avail}",
+                        cur=active_alias,
+                        avail=", ".join(names) if names else "-",
+                    )
+                )
+            else:
+                active_alias = target
+                console.ok(
+                    tr(
+                        "Modelo cambiado a [{alias}].",
+                        "Switched active model to [{alias}].",
+                        alias=active_alias,
+                    )
+                )
+            continue
+        if user_input.startswith("/save"):
+            dest_raw = user_input[len("/save") :].strip() or f"chat-{active_alias}.md"
+            dest = export_transcript_markdown(active_alias, messages, Path(dest_raw).expanduser())
+            console.ok(
+                tr(
+                    "Conversación guardada en {path}",
+                    "Transcript saved to {path}",
+                    path=dest,
+                )
+            )
             continue
         if user_input.startswith("/system "):
             new_sys = user_input[len("/system ") :].strip()
             messages = [m for m in messages if m["role"] != "system"]
             if new_sys:
                 messages.insert(0, {"role": "system", "content": new_sys})
-            console.info("Prompt de sistema actualizado.")
+            console.info(tr("Prompt de sistema actualizado.", "System prompt updated."))
             continue
 
         messages.append({"role": "user", "content": user_input})
         result = _send_turn(
-            alias,
+            active_alias,
             messages,
             config,
             console,
             temperature=temperature,
             max_tokens=max_tokens,
             stream=stream,
+            show_thinking=thinking_enabled,
         )
         if result is None:
             messages.pop()
             continue
-        content, _ = result
+        content, _, turn_stats = result
+        session.turns += 1
+        session.total_tokens += turn_stats.tokens
+        session.last = turn_stats
         if content:
             messages.append({"role": "assistant", "content": content})

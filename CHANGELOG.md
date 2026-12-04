@@ -2,6 +2,15 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.7.0] - 2026-12-04
+
+### Added
+- **Bilingual CLI (`en` / `es`)**: lightweight zero-dependency i18n engine (`--lang auto|en|es`, `LLMCTL_LANG`, and `[ui].lang` in `config.toml`) with automatic OS locale detection.
+- **Native GGUF v2/v3 header parser (`llmctl inspect`)**: reads architecture, quantization, layer count, attention heads/KV heads, context length, MoE metadata, chat template presence, and split-shard weights directly from `.gguf` files or cached presets without external libraries.
+- **Exact VRAM + KV-cache calculator & auto-tuner (`llmctl tune`)**: computes real VRAM = weights + KV cache (`f16` / `q8_0` / `q4_0`) + compute overhead against your GPU/RAM, recommends optimal `ctx-size`, `n-gpu-layers`, `flash-attn`, `cache-type-k/v`, `threads`, and `cpu-moe`, and applies them atomically with `--apply`.
+- **Upgraded `llmctl chat`**: multimodal vision input (`--image`, repeatable base64 `image_url`), text/code file attachments (`-f`/`--file`), `--no-think` reasoning toggle, and interactive REPL slash commands (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`, `/system`).
+- **Preset management commands**: `llmctl show [alias]` (inspect options, resolved GGUF file, and metadata summary) and `llmctl clone <source> <target> [key=value ...]` (duplicate presets with atomic overrides).
+
 ## [0.6.0] - 2026-12-04
 
 ### Added

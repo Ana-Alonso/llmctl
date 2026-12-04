@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Native Packages (from [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.6.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.6.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.7.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.7.0_all.deb`
 - **macOS / Linux (Homebrew):** `llmctl.rb` formula attached to each release.
 - **Windows (Scoop):** `llmctl.json` manifest attached to each release.
 
@@ -86,7 +86,7 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
 
 ## Command Reference
 
-> Tip: Omitting `<alias>` on `pull`, `test`, `chat`, `rm`, or `set` opens an interactive arrow-key selector with live fuzzy filtering. Global flags include `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url`, and `--api-key`.
+> Tip: Omitting `<alias>` on `pull`, `test`, `chat`, `rm`, `show`, `inspect`, `tune`, or `set` opens an interactive arrow-key selector with live fuzzy filtering. Global flags include `--lang auto|en|es`, `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url`, and `--api-key`.
 
 - **Onboarding & Setup:**
   - `llmctl init` — Guided first-run setup (hardware probe, config/presets init, optional `llama-server` install, Ollama import or HF preset, shell completion hint)
@@ -96,15 +96,19 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl add [repo|file.gguf]` — Add a Hugging Face repo or local `.gguf` (`-i` live search with arrow selector, auto-`mmproj`, and CPU-only tuning; `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
   - `llmctl import ollama` — Zero-copy import of Ollama GGUF models (and vision `mmproj` projectors) into `models.ini` (`--all`, `--dir`, `--cpu-optimize`)
   - `llmctl scan <folder>` — Recursively scan any folder (LM Studio, Jan, downloads) for `.gguf` files with automatic `mmproj` pairing (`--add`)
+  - `llmctl show [alias]` — Inspect all configured options, resolved on-disk `.gguf` file, and GGUF header summary (`--json`)
   - `llmctl set [alias] key=value [...] [--unset key]` — Atomically edit or remove preset keys in `models.ini` (e.g. `llmctl set qwen ctx-size=16384 threads=8`)
+  - `llmctl clone <src> <dst> [key=value ...]` — Duplicate an existing preset under a new alias with optional overrides/unsets (e.g. `llmctl clone qwen qwen-long ctx-size=32768 cache-type-k=q8_0 cache-type-v=q8_0`)
   - `llmctl rm [alias]` — Remove a preset (`-i` interactive, `--purge` deletes HF cache only if no other preset shares the repo)
   - `llmctl ls` — List presets (HF & local) and cache footprint (`--json`, `--names-only`)
   - `llmctl ps` — List loaded and available models in the router (`--json`)
   - `llmctl pull [alias]` — Pre-download and load a model through `llama-server` with a live spinner
   - `llmctl clean` — Detect and remove orphaned HF cache directories (`--dry-run`, `--yes`)
-- **Monitor, Chat, Benchmark & Diagnostics:**
+- **Monitor, GGUF Inspector, Chat, Benchmark & Diagnostics:**
+  - `llmctl inspect [alias|file.gguf]` — Parse GGUF v2/v3 metadata (architecture, quant, layers, MoE, chat template) and compute exact VRAM + KV-cache fit (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)
+  - `llmctl tune [alias]` — Compute optimal `ctx-size`, `n-gpu-layers`, `flash-attn`, KV quantization, `threads`, and `cpu-moe` for your hardware and apply with `--apply`
   - `llmctl top` — Live dashboard for VRAM/Metal/Vulkan, RAM, CPU, service status, and loaded models with color-coded bars and live hotkeys (`-n 1.5`, `--once`, `--json`)
-  - `llmctl chat [alias] [prompt...]` — Interactive REPL or one-shot SSE streaming chat with pipe support (`git diff | llmctl chat qwen "review this diff"`)
+  - `llmctl chat [alias] [prompt...]` — Interactive REPL (`/help`, `/model`, `/save`, `/stats`, `/think`, `/clear`) or one-shot SSE streaming chat with `--image`, `-f/--file`, `--no-think`, and pipe support (`git diff | llmctl chat qwen "review this diff"`)
   - `llmctl bench <alias1> [alias2 ...]` — Compare TTFT, `prompt tok/s`, `gen tok/s`, and VRAM across models (`--runs N`, `--max-tokens N`, `--json`)
   - `llmctl test [alias]` — Auto-detected capability test suite (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)
   - `llmctl gpu` — Inspect VRAM/Metal/Vulkan, physical/logical CPU cores, and RAM (`--json`)
