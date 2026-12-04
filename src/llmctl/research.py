@@ -231,6 +231,8 @@ class ResearchSource:
     doi: str = ""
     rigor_tier: str = "general"
     rigor_score: float = 0.5
+    cited_by_count: int = 0
+    work_type: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -780,11 +782,19 @@ def _extract_source_notes(
         return source.snippet
     if len(cleaned) <= max_note_chars:
         return cleaned
+    tier_lbl = rigor_tier_label(source.rigor_tier)
     prompt = (
         f"Tema de investigación: {topic}\n"
-        f"Fuente [{source.cite_id}]: {source.title} ({source.url})\n\n"
-        "Extrae en 5-7 puntos breves y densos los datos verificables, cifras, fechas, "
-        "metodología y conclusiones clave relevantes. Responde solo con las viñetas.\n\n"
+        f"Fuente [{source.cite_id}]: {source.title} ({source.url})\n"
+        f"Tipo real de fuente: {tier_lbl}"
+        + (f" | Citas registradas: {source.cited_by_count}" if source.cited_by_count else "")
+        + "\n\n"
+        "Genera una ficha estructurada muy breve (máximo 6 viñetas) que indique:\n"
+        "- Alcance real: (global, revisión sistemática, informe institucional, "
+        "o estudio de caso regional/local).\n"
+        "- Hallazgo concreto y cifras/fechas verificables que aporta EXCLUSIVAMENTE esta fuente.\n"
+        "- Limitación o matiz metodológico (si es preprint, working paper, libro o caso local).\n"
+        "Responde solo con las viñetas.\n\n"
         f"{cleaned[:8_000]}"
     )
     try:
@@ -860,6 +870,8 @@ def _execute_web_research(
             doi=res.doi,
             rigor_tier=res.rigor_tier,
             rigor_score=res.rigor_score,
+            cited_by_count=res.cited_by_count,
+            work_type=res.work_type,
         )
         if raw_text:
             src.notes = _extract_source_notes(
@@ -915,6 +927,12 @@ def _execute_web_research(
             hit.snippet if hit else "",
             rigor_level=rigor.level,
             scholarly_api=bool(hit and hit.provider in {"openalex", "arxiv"}),
+            query=plan.topic,
+            cited_by_count=hit.cited_by_count if hit else 0,
+            work_type=hit.work_type if hit else "",
+            venue=hit.venue if hit else "",
+            source_type=hit.source_type if hit else "",
+            is_retracted=hit.is_retracted if hit else False,
         )
         if not allowed:
             return json.dumps(
@@ -1111,7 +1129,7 @@ def _execute_web_research(
 
     # Fetch top unread high-rigor discovered URLs up to max_sources
     unread = [hit for canon, hit in discovered_by_canon.items() if canon not in sources_by_canon]
-    unread.sort(key=lambda r: (r.rigor_score, bool(r.doi)), reverse=True)
+    unread.sort(key=lambda r: (r.rigor_score, r.cited_by_count, bool(r.doi)), reverse=True)
     slots_left = max(0, max_sources - len(sources))
     if unread and slots_left > 0:
         to_fetch = unread[: min(slots_left, 6)]
@@ -1153,28 +1171,89 @@ def _format_source_citation_line(src: ResearchSource) -> str:
         host = urllib.parse.urlparse(src.url).netloc or src.url
         title_link = f"[{src.title}]({src.url})"
         extra = f" — {meta_str}" if meta_str else f" — {host}"
+        cites_str = (
+            f" · {src.cited_by_count} {tr('citas', 'citations')}" if src.cited_by_count > 0 else ""
+        )
         doi_str = f" | DOI: `{src.doi}`" if src.doi and src.doi != src.url else ""
-        return f"- **[{src.cite_id}]** {title_link}{extra} *[{tier_lbl}]*{doi_str}"
+        return f"- **[{src.cite_id}]** {title_link}{extra} *[{tier_lbl}{cites_str}]*{doi_str}"
     return f"- **[{src.cite_id}]** {src.title} *({src.origin})*"
+
+
+_GROUPED_CITE_RE = re.compile(
+    r"(?<!\[)\[((?:\d+|D\d+|I\d+)(?:\s*[,;]\s*(?:\d+|D\d+|I\d+))+)\](?!\]|\s*[\(:])"
+)
+_CITE_CLUSTER_RE = re.compile(
+    r"(?:(?<!\[)\[(?:\d+|D\d+|I\d+)\](?!\]|\s*[\(:])"
+    r"(?:[ \t,;]*"
+    r"(?<!\[)\[(?:\d+|D\d+|I\d+)\](?!\]|\s*[\(:])){1,})"
+)
+_SINGLE_CITE_RE = re.compile(r"(?<!\[)\[(\d+|D\d+|I\d+)\](?!\]|\s*[\(:])")
+
+
+def _normalize_and_cap_citation_clusters(
+    text: str,
+    sources_by_id: dict[str, ResearchSource],
+    *,
+    max_per_cluster: int = 3,
+) -> str:
+    """Expand `[1, 2]` groups, drop unknown IDs, and cap clusters to at most 3 citations."""
+
+    def _expand_group(m: re.Match[str]) -> str:
+        ids = [tok.strip() for tok in re.split(r"[,;]+", m.group(1)) if tok.strip()]
+        return " ".join(f"[{cid}]" for cid in ids)
+
+    expanded = _GROUPED_CITE_RE.sub(_expand_group, text)
+
+    def _cap_cluster(m: re.Match[str]) -> str:
+        raw_ids = re.findall(r"\[(\d+|D\d+|I\d+)\]", m.group(0))
+        unique_valid: list[str] = []
+        seen: set[str] = set()
+        for cid in raw_ids:
+            if cid in sources_by_id and cid not in seen:
+                seen.add(cid)
+                unique_valid.append(cid)
+        if not unique_valid:
+            return ""
+        if len(unique_valid) > max_per_cluster:
+            # Keep top-rigor / highest-citation distinct sources while preserving order
+            ranked = sorted(
+                unique_valid,
+                key=lambda cid: (
+                    sources_by_id[cid].origin in {"document", "image"},
+                    sources_by_id[cid].rigor_score,
+                    sources_by_id[cid].cited_by_count,
+                ),
+                reverse=True,
+            )[:max_per_cluster]
+            keep_set = set(ranked)
+            unique_valid = [cid for cid in unique_valid if cid in keep_set]
+        return " ".join(f"[{cid}]" for cid in unique_valid)
+
+    capped = _CITE_CLUSTER_RE.sub(_cap_cluster, expanded)
+    # Clean stray double-brackets like [[[1]]](url) -> [[1]](url)
+    capped = re.sub(r"\[\[\[(\d+|D\d+|I\d+)\]\]\]\((https?://[^\s)]+)\)", r"[[\1]](\2)", capped)
+    return capped
 
 
 def verify_and_link_citations(
     report_md: str,
     sources: Sequence[ResearchSource],
+    *,
+    max_per_cluster: int = 3,
 ) -> str:
-    """Deterministically link `[n]` citations to verified URLs and append References."""
+    """Deterministically link `[n]` citations to verified URLs, cap clusters, and append Refs."""
     cleaned, _ = strip_thinking_tags(report_md)
     # Remove any LLM-authored trailing references block to prevent hallucinated URLs
     body = _TRAILING_REF_HEADING_RE.sub("", cleaned).rstrip()
 
+    sources_by_id: dict[str, ResearchSource] = {s.cite_id: s for s in sources}
     web_map: dict[str, ResearchSource] = {
         s.cite_id: s for s in sources if s.url and s.cite_id.isdigit()
     }
-    valid_ids = {s.cite_id for s in sources}
+    valid_ids = set(sources_by_id.keys())
 
     # Split by fenced code blocks so we never rewrite brackets inside code
     segments = re.split(r"(```[\s\S]*?```)", body)
-    cite_re = re.compile(r"(?<!\[)\[(\d+|D\d+|I\d+)\](?!\s*[\(\[:\]])")
 
     def _replace_cite(match: re.Match[str]) -> str:
         cid = match.group(1)
@@ -1189,7 +1268,15 @@ def verify_and_link_citations(
         if idx % 2 == 1:  # code block
             rebuilt_segments.append(seg)
         else:
-            rebuilt_segments.append(cite_re.sub(_replace_cite, seg))
+            norm = _normalize_and_cap_citation_clusters(
+                seg, sources_by_id, max_per_cluster=max_per_cluster
+            )
+            linked = _SINGLE_CITE_RE.sub(_replace_cite, norm)
+            # Ensure adjacent linked citations have clean spacing & tidy removed-citation gaps
+            linked = re.sub(r"(\]\(https?://[^\s)]+\))(\[\[)", r"\1 \2", linked)
+            linked = re.sub(r"[ \t]{2,}([.,;:])", r"\1", linked)
+            linked = re.sub(r" ([.,;:])", r"\1", linked)
+            rebuilt_segments.append(linked)
 
     linked_body = "".join(rebuilt_segments).rstrip()
     if not sources:
@@ -1213,27 +1300,115 @@ def verify_and_link_citations(
     return linked_body + "\n" + "\n".join(ref_lines).rstrip() + "\n"
 
 
+def _summarize_corpus_composition(web_sources: Sequence[ResearchSource]) -> str:
+    """Return an honest human-readable breakdown of retrieved source types."""
+    if not web_sources:
+        return tr("Sin fuentes web externas (solo adjuntos locales).", "No external web sources.")
+    counts: dict[str, int] = {}
+    for s in web_sources:
+        lbl = rigor_tier_label(s.rigor_tier)
+        counts[lbl] = counts.get(lbl, 0) + 1
+    return ", ".join(f"{n} {lbl}" for lbl, n in counts.items())
+
+
+def polish_report_markdown(
+    alias: str,
+    draft_md: str,
+    sources: Sequence[ResearchSource],
+    config: AppConfig,
+    *,
+    topic: str = "",
+    on_event: EventCallback | None = None,
+) -> str:
+    """Stage 4: short style, typo, and agreement polish pass with strict preservation guards."""
+    cleaned_draft, _ = strip_thinking_tags(draft_md)
+    cleaned_draft = cleaned_draft.strip()
+    if len(cleaned_draft) < 250:
+        return cleaned_draft
+
+    if on_event:
+        on_event(
+            ResearchEvent(
+                stage="polishing",
+                message=tr(
+                    "Puliendo redacción, estilo y concordancia del informe...",
+                    "Polishing report style, grammar, and agreement...",
+                ),
+                progress=0.93,
+            )
+        )
+
+    valid_ids = {s.cite_id for s in sources}
+    orig_cites = {c for c in _SINGLE_CITE_RE.findall(cleaned_draft) if c in valid_ids}
+
+    sys_prompt = (
+        "Eres un corrector editorial experto. Realiza una revisión breve de estilo, ortografía "
+        "y concordancia gramatical sobre el informe Markdown en su mismo idioma.\n"
+        "Reglas estrictas:\n"
+        "1. Corrige erratas, palabras fusionadas (p. ej. 'forclimáticos') y fallos de "
+        "concordancia de género o número (p. ej. 'la próxima ciclo' -> 'el próximo ciclo').\n"
+        "2. NO alteres datos numéricos, nombres propios, encabezados, tablas ni los marcadores "
+        "de cita entre corchetes como [1], [2], [D1], [I1].\n"
+        "3. Si ves bloques de 4 o más citas apiladas al final de una frase genérica, deja solo "
+        "las 1-3 citas más pertinentes a esa afirmación.\n"
+        "4. NO añadas secciones de Referencias ni comentarios meta; devuelve únicamente el "
+        "informe Markdown corregido."
+    )
+    user_prompt = (f"Tema: {topic}\n\n" if topic else "") + "Informe a pulir:\n\n" + cleaned_draft
+    try:
+        resp = _chat_completion(
+            alias,
+            [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            config,
+            temperature=0.15,
+            timeout=180.0,
+        )
+        polished, _, _ = _extract_choice_message(resp)
+        polished = polished.strip()
+    except HttpError:
+        return cleaned_draft
+
+    # Safety guards: reject truncated outputs or outputs that stripped citations
+    if not polished or len(polished) < int(len(cleaned_draft) * 0.72):
+        return cleaned_draft
+    if orig_cites:
+        new_cites = {c for c in _SINGLE_CITE_RE.findall(polished) if c in valid_ids}
+        if len(new_cites) < max(1, int(len(orig_cites) * 0.7)):
+            return cleaned_draft
+    return polished
+
+
 def _pack_notes_within_budget(
     local_sources: Sequence[ResearchSource],
     web_sources: Sequence[ResearchSource],
     *,
     budget_chars: int,
 ) -> str:
-    """Pack local and web source notes under a strict context budget prioritizing high rigor."""
+    """Pack structured per-source evidence cards under a strict context budget."""
     ordered = [
         *local_sources,
-        *sorted(web_sources, key=lambda s: (s.rigor_score, bool(s.doi)), reverse=True),
+        *sorted(
+            web_sources,
+            key=lambda s: (s.rigor_score, s.cited_by_count, bool(s.doi)),
+            reverse=True,
+        ),
     ]
     blocks: list[str] = []
     used = 0
     for src in ordered:
+        tier_lbl = rigor_tier_label(src.rigor_tier)
         header = f"[{src.cite_id}] {src.title}"
-        if src.authors or src.year:
+        if src.authors or src.year or src.venue:
             header += f" ({', '.join(p for p in (src.authors, src.year, src.venue) if p)})"
         if src.url:
             header += f" | URL: {src.url}"
-        header += f" | Tier: {src.rigor_tier}"
-        entry = f"{header}\n{src.notes or src.snippet}\n"
+        cites_meta = f" | Citas: {src.cited_by_count}" if src.cited_by_count > 0 else ""
+        header += f" | Tipo real: {tier_lbl}{cites_meta}"
+        body_notes = (src.notes or src.snippet or "").strip()
+        entry = f"{header}\nHallazgos concretos:\n{body_notes}\n"
         if used + len(entry) > budget_chars:
             remaining = budget_chars - used
             if remaining < 220:
@@ -1253,17 +1428,19 @@ def synthesize_report(
     *,
     ctx_size: int | None = None,
     stream: bool = True,
+    polish: bool = True,
     on_token: TokenCallback | None = None,
     on_thinking: TokenCallback | None = None,
     on_event: EventCallback | None = None,
 ) -> str:
-    """Stage 3: stream a comprehensive cited Markdown report strictly within context budget."""
+    """Stage 3 & 4: synthesize cited report, polish style/agreement, and verify citations."""
     rigor = get_rigor_profile(plan.rigor_level)
     local_sources = [s for s in all_sources if s.origin in {"document", "image"}]
     web_sources = [s for s in all_sources if s.origin in {"web", "scholarly"}]
 
     budget = _compute_synthesis_budget(ctx_size)
     evidence_block = _pack_notes_within_budget(local_sources, web_sources, budget_chars=budget)
+    corpus_summary = _summarize_corpus_composition(web_sources)
 
     if on_event:
         on_event(
@@ -1280,31 +1457,43 @@ def synthesize_report(
         )
 
     academic_style = (
-        "Redacta con rigor académico formal: distingue evidencia revisada por pares frente a "
-        "preprints, incluye análisis crítico de metodología/limitaciones y evita extrapolaciones "
-        "sin sustento."
+        "Redacta con rigor académico honesto y sobrio: distingue explícitamente entre artículos "
+        "Peer-reviewed, informes institucionales, working papers/preprints y repositorios/libros "
+        "según su 'Tipo real' en la evidencia. NO afirmes por decreto que toda la evidencia es de "
+        "máximo rigor revisado por pares si el corpus contiene preprints, working papers, "
+        "repositorios o estudios locales; refleja las limitaciones reales con transparencia."
         if rigor.level >= 4
         else "Redacta con claridad profesional, estructura ejecutiva y tablas comparativas."
     )
 
     sys_prompt = (
         "Eres un investigador experto redactando un informe final de Deep Research en Markdown. "
-        f"{academic_style} "
-        "Reglas estrictas de citación:\n"
-        "1. Inserta citas en línea usando el identificador exacto entre corchetes tras cada dato "
-        "o afirmación, por ejemplo [1], [2], [D1], [I1].\n"
-        "2. Usa ÚNICAMENTE los identificadores presentes en la evidencia proporcionada.\n"
-        "3. NO inventes URLs ni fuentes; el cliente añadirá la sección final de Referencias.\n"
-        "4. Responde en el mismo idioma que el tema del usuario."
+        f"{academic_style}\n"
+        "Reglas estrictas de citación, alcance y estilo:\n"
+        "1. Inserta citas en línea usando el identificador exacto entre corchetes tras el dato "
+        "concreto que sustenta esa fuente, por ejemplo [1], [2], [D1], [I1].\n"
+        "2. PROHIBIDO apilar citas en bloque ('ametralladoras de citas'): coloca como MÁXIMO "
+        "1 a 3 citas por afirmación o dato específico; NUNCA pegues 4 o más citas juntas al final "
+        "de una frase genérica.\n"
+        "3. Usa cada [n] únicamente para el hallazgo concreto que figura en su ficha de "
+        "evidencia; no cites una fuente solo porque apareció en la búsqueda.\n"
+        "4. Coherencia de escala: si el tema es amplio o global, centra el hilo argumental en "
+        "revisiones sistemáticas, informes de síntesis y tendencias globales, señalando "
+        "explícitamente el alcance local si mencionas un estudio de caso.\n"
+        "5. Usa ÚNICAMENTE los identificadores presentes en la evidencia proporcionada y NO "
+        "inventes URLs ni sección final de Referencias (el cliente la generará automáticamente).\n"
+        "6. Responde con ortografía, concordancia y redacción impecables en el mismo idioma que "
+        "el tema del usuario."
     )
     user_prompt = (
         f"# Título sugerido: {plan.title}\n"
         f"Tema original: {plan.topic}\n"
         f"Objetivo: {plan.objective}\n"
-        f"Baremo de rigor: {rigor.level}/5 ({rigor.label()})\n"
+        f"Baremo de rigor solicitado: {rigor.level}/5 ({rigor.label()})\n"
+        f"Composición real del corpus recuperado: {corpus_summary}\n"
         f"Secciones requeridas:\n"
         + "\n".join(f"- {s}" for s in plan.sections)
-        + f"\n\nEvidencia recopilada:\n{evidence_block or '(sin evidencia externa)'}\n\n"
+        + f"\n\nEvidencia recopilada por fuente:\n{evidence_block or '(sin evidencia externa)'}\n\n"
         "Redacta ahora el informe completo en Markdown (empezando por `# Título`)."
     )
 
@@ -1320,38 +1509,47 @@ def synthesize_report(
             on_thinking(reasoning)
         if content and on_token:
             on_token(content)
-        return verify_and_link_citations(content, all_sources)
+        draft = content
+    else:
+        content_parts: list[str] = []
+        payload = {
+            "model": alias,
+            "messages": messages,
+            "temperature": 0.35,
+            "stream": True,
+        }
+        for chunk in stream_sse_json(
+            config.chat_completions_url,
+            payload=payload,
+            token=config.api_key,
+            timeout=300.0,
+        ):
+            choices = chunk.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            delta = choices[0].get("delta")
+            if not isinstance(delta, dict):
+                continue
+            r_tok = delta.get("reasoning_content")
+            if isinstance(r_tok, str) and r_tok and on_thinking:
+                on_thinking(r_tok)
+            c_tok = delta.get("content")
+            if isinstance(c_tok, str) and c_tok:
+                content_parts.append(c_tok)
+                if on_token:
+                    on_token(c_tok)
+        draft = "".join(content_parts)
 
-    content_parts: list[str] = []
-    payload = {
-        "model": alias,
-        "messages": messages,
-        "temperature": 0.35,
-        "stream": True,
-    }
-    for chunk in stream_sse_json(
-        config.chat_completions_url,
-        payload=payload,
-        token=config.api_key,
-        timeout=300.0,
-    ):
-        choices = chunk.get("choices")
-        if not isinstance(choices, list) or not choices:
-            continue
-        delta = choices[0].get("delta")
-        if not isinstance(delta, dict):
-            continue
-        r_tok = delta.get("reasoning_content")
-        if isinstance(r_tok, str) and r_tok and on_thinking:
-            on_thinking(r_tok)
-        c_tok = delta.get("content")
-        if isinstance(c_tok, str) and c_tok:
-            content_parts.append(c_tok)
-            if on_token:
-                on_token(c_tok)
-
-    raw_report = "".join(content_parts)
-    return verify_and_link_citations(raw_report, all_sources)
+    if polish:
+        draft = polish_report_markdown(
+            alias,
+            draft,
+            all_sources,
+            config,
+            topic=plan.topic,
+            on_event=on_event,
+        )
+    return verify_and_link_citations(draft, all_sources)
 
 
 def run_deep_research(

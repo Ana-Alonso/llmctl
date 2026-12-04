@@ -273,3 +273,89 @@ def test_extract_readable_html_and_fetch_page(monkeypatch: pytest.MonkeyPatch) -
     assert page.error == ""
     assert page.title == "Spec Doc"
     assert page.word_count >= 3
+
+
+def test_honest_source_types_openalex_metadata_and_anti_hyper_specificity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OpenAlex distinguishes Peer-reviewed, Working paper (NBER), Repo/Book & drops retracted
+    oa_payload = {
+        "results": [
+            {
+                "display_name": "Retracted Fake Climate Paper",
+                "doi": "https://doi.org/10.1000/retracted",
+                "type": "article",
+                "is_retracted": True,
+                "cited_by_count": 500,
+                "primary_location": {
+                    "source": {"display_name": "Nature Climate Change", "type": "journal"}
+                },
+            },
+            {
+                "display_name": "NBER Economic Impacts of Warming",
+                "doi": "https://doi.org/10.3386/w31000",
+                "type": "preprint",
+                "cited_by_count": 40,
+                "primary_location": {
+                    "landing_page_url": "https://www.nber.org/papers/w31000",
+                    "source": {"display_name": "NBER Working Paper Series", "type": "repository"},
+                },
+            },
+            {
+                "display_name": "Climate Handbook Ebook",
+                "doi": "https://doi.org/10.1000/book1",
+                "type": "book",
+                "cited_by_count": 12,
+                "primary_location": {
+                    "source": {"display_name": "University Repository", "type": "ebook platform"}
+                },
+            },
+            {
+                "display_name": "Global Warming Systematic Review",
+                "doi": "https://doi.org/10.1000/globalrev",
+                "type": "review",
+                "cited_by_count": 850,
+                "primary_location": {
+                    "source": {"display_name": "Nature Climate Change", "type": "journal"}
+                },
+            },
+        ]
+    }
+    monkeypatch.setattr(web_search, "request_json", lambda *_a, **_k: oa_payload)
+    hits = web_search.OpenAlexProvider().search("calentamiento global", max_results=10)
+    by_title = {h.title: h for h in hits}
+    assert "Retracted Fake Climate Paper" not in by_title
+    assert by_title["NBER Economic Impacts of Warming"].rigor_tier == "preprint"
+    assert by_title["Climate Handbook Ebook"].rigor_tier == "repository_book"
+    assert by_title["Global Warming Systematic Review"].rigor_tier == "peer_reviewed"
+    assert by_title["Global Warming Systematic Review"].cited_by_count == 850
+
+    # Broad query must rank Global Synthesis / Review well above a narrow local case study
+    _, global_score, _ = web_search.score_source_rigor(
+        "https://nature.com/articles/global-warming-review",
+        title="Global Warming Trends: A Systematic Review",
+        rigor_level=5,
+        query="calentamiento global",
+        cited_by_count=850,
+        work_type="review",
+    )
+    _, local_score, _ = web_search.score_source_rigor(
+        "https://nature.com/articles/local-county-case",
+        title="Temperature effects on farmers in Smallville County: a case study",
+        rigor_level=5,
+        query="calentamiento global",
+        cited_by_count=5,
+        work_type="article",
+    )
+    assert global_score > local_score + 0.15
+
+    # When the user explicitly asks for a county case study, do not penalize
+    _, explicit_local_score, _ = web_search.score_source_rigor(
+        "https://nature.com/articles/local-county-case",
+        title="Temperature effects on farmers in Smallville County: a case study",
+        rigor_level=5,
+        query="warming county case study",
+        cited_by_count=5,
+        work_type="article",
+    )
+    assert explicit_local_score > local_score

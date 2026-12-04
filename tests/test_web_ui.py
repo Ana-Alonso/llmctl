@@ -115,9 +115,16 @@ def test_web_ui_attachments_research_sse_and_docx_download(
         def search(self, query: str, *, max_results: int = 8) -> list[SearchResult]:
             return [SearchResult("Official Spec", "https://ieee.org/spec", "Verified data")]
 
+    from llmctl import web_search
+
     monkeypatch.setattr(research, "create_search_provider", lambda *_a, **_k: _StubProvider())
     monkeypatch.setattr(
         research,
+        "fetch_and_extract_page",
+        lambda u, **_k: FetchedPage(url=u, title="Official Spec", text="IEEE data.", word_count=2),
+    )
+    monkeypatch.setattr(
+        web_search,
         "fetch_and_extract_page",
         lambda u, **_k: FetchedPage(url=u, title="Official Spec", text="IEEE data.", word_count=2),
     )
@@ -406,6 +413,8 @@ def test_web_ui_transparent_reverse_proxy_and_port_loop_guard(tmp_path: Path) ->
 def test_resolve_managed_server_argv_reuses_systemd_exec_start_and_captures_stderr(
     tmp_path: Path,
 ) -> None:
+    import os
+
     fake_bin = tmp_path / "llama-server"
     fake_bin.write_text(
         "#!/bin/sh\necho 'missing --models-preset flag' >&2\nexit 1\n", encoding="utf-8"
@@ -415,7 +424,8 @@ def test_resolve_managed_server_argv_reuses_systemd_exec_start_and_captures_stde
     unit = tmp_path / "llama-server.service"
     unit.write_text(
         "[Service]\n"
-        f"ExecStart={fake_bin} --models-preset /tmp/m.ini --host 0.0.0.0 --port 8080 --jinja\n",
+        f"ExecStart={fake_bin.as_posix()} --models-preset /tmp/m.ini "
+        "--host 0.0.0.0 --port 8080 --jinja\n",
         encoding="utf-8",
     )
 
@@ -426,18 +436,21 @@ def test_resolve_managed_server_argv_reuses_systemd_exec_start_and_captures_stde
         env={"XDG_STATE_HOME": str(tmp_path / "state")},
     )
     argv = web_ui.resolve_managed_server_argv(cfg, "127.0.0.1", 8081, systemd_unit_path=unit)
-    assert argv[0] == str(fake_bin)
+    assert argv[0] == fake_bin.as_posix()
     assert "--jinja" in argv
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
     assert argv[argv.index("--port") + 1] == "8081"
 
-    # When spawned binary fails, stderr tail must be surfaced in RuntimeError
-    from dataclasses import replace
+    if os.name != "nt":
+        # When spawned binary fails, stderr tail must be surfaced in RuntimeError
+        from dataclasses import replace
 
-    bad_cfg = replace(cfg, server_binary=fake_bin)
-    with pytest.raises(RuntimeError) as exc_info:
-        web_ui._spawn_managed_llama_server(bad_cfg, "127.0.0.1", 8081, Console(color_mode="never"))
-    assert "missing --models-preset flag" in str(exc_info.value)
+        bad_cfg = replace(cfg, server_binary=fake_bin)
+        with pytest.raises(RuntimeError) as exc_info:
+            web_ui._spawn_managed_llama_server(
+                bad_cfg, "127.0.0.1", 8081, Console(color_mode="never")
+            )
+        assert "missing --models-preset flag" in str(exc_info.value)
 
 
 def test_web_ui_favicon_schedules_mcps_and_chat_mcp_tools(

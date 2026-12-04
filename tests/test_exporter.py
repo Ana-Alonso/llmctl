@@ -24,7 +24,7 @@ Resumen ejecutivo con **negrita**, *cursiva*, `codigo_inline` y cita clicable [[
 
 ### Hallazgos clave
 
-- Primer hallazgo importante [[1]](https://doi.org/10.1000/study)
+- Primer hallazgo [[1]](https://doi.org/10.1000/study)[[[2]]](https://w.org/a_(b)) [D1]
 - Segundo hallazgo con [enlace normal](https://arxiv.org/abs/2601.00001)
 
 1. Paso uno

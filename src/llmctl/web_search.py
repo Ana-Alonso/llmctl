@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import ipaddress
 import json
+import math
 import re
 import socket
 import urllib.error
@@ -161,7 +162,6 @@ _PEER_REVIEWED_DOMAINS = (
     "crossref.org",
     "scielo.org",
     "scielo.es",
-    "dialnet.unirioja.es",
     "aclanthology.org",
     "openreview.net",
     "jmlr.org",
@@ -178,9 +178,51 @@ _PREPRINT_DOMAINS = (
     "osf.io",
     "hal.science",
     "researchsquare.com",
+    "nber.org",
+    "cepr.org",
+    "iza.org",
+    "repec.org",
+    "ideas.repec.org",
+    "econpapers.repec.org",
+    "econstor.eu",
+    "mpra.ub.uni-muenchen.de",
+    "researchgate.net",
+    "preprints.org",
+    "techrxiv.org",
+    "eartharxiv.org",
+    "essoar.org",
+    "psyarxiv.com",
+    "socarxiv.org",
+)
+
+_REPOSITORY_BOOK_DOMAINS = (
+    "zenodo.org",
+    "figshare.com",
+    "books.google.com",
+    "archive.org",
+    "openlibrary.org",
+    "gutenberg.org",
+    "oapen.org",
+    "doabooks.org",
+    "core.ac.uk",
+    "eric.ed.gov",
+    "dialnet.unirioja.es",
+    "redalyc.org",
+    "handle.net",
 )
 
 _INSTITUTIONAL_DOMAINS = (
+    "ipcc.ch",
+    "wmo.int",
+    "unep.org",
+    "unfccc.int",
+    "noaa.gov",
+    "iea.org",
+    "fao.org",
+    "copernicus.eu",
+    "eea.europa.eu",
+    "usgs.gov",
+    "metoffice.gov.uk",
     "who.int",
     "oecd.org",
     "unesco.org",
@@ -270,14 +312,116 @@ _BLOG_PLATFORM_DOMAINS = (
 )
 
 _RIGOR_TIER_LABELS: dict[str, tuple[str, str]] = {
-    "peer_reviewed": ("Peer-reviewed / Científico", "Peer-reviewed / Scholarly"),
-    "preprint": ("Preprint científico", "Scientific preprint"),
-    "institutional": ("Institucional / Universitario", "Institutional / University"),
+    "peer_reviewed": ("Peer-reviewed", "Peer-reviewed"),
+    "preprint": ("Working paper / Preprint", "Working paper / Preprint"),
+    "institutional": ("Institutional / Report", "Institutional / Report"),
+    "repository_book": ("Repository / Book", "Repository / Book"),
     "technical": ("Técnico / Documentación", "Technical / Official Docs"),
     "encyclopedic": ("Enciclopédico", "Encyclopedic"),
     "general": ("Web general", "General web"),
     "low_trust": ("Foro / Red social", "Forum / Social"),
 }
+
+_PREPRINT_VENUE_HINTS = (
+    "working paper",
+    "preprint",
+    "discussion paper",
+    "research paper series",
+    "nber",
+    "ssrn",
+    "arxiv",
+    "biorxiv",
+    "medrxiv",
+    "cepr",
+    "iza ",
+    "mpra",
+)
+_REPO_BOOK_PATH_HINTS = (
+    "/book/",
+    "/books/",
+    "/chapter/",
+    "/ebook/",
+    "/handle/",
+    "/bitstream/",
+    "/dspace/",
+    "/thesis/",
+    "/tesis/",
+    "/repositorio/",
+    "/repository/",
+    "/eprint/",
+)
+_REPO_BOOK_VENUE_HINTS = (
+    "repository",
+    "repositorio",
+    "dspace",
+    "ebook",
+    "e-book",
+    "thesis",
+    "tesis",
+    "dissertation",
+    "monograph",
+    "springer ebooks",
+    "google books",
+)
+_WORKING_PAPER_PATH_HINTS = ("/working-paper", "/working_paper", "/papers/w", "/preprint")
+
+_LOCAL_QUERY_MARKERS = (
+    "case study",
+    "caso de estudio",
+    "estudio de caso",
+    "regional",
+    "local",
+    "municipal",
+    "municipio",
+    "provincia",
+    "province",
+    "county",
+    "district",
+    "ciudad",
+    "city",
+    "village",
+    "rural",
+    "barrio",
+    "comarca",
+    "cuenca",
+    "watershed",
+    "estuary",
+)
+_SYNTHESIS_HINTS = (
+    "systematic review",
+    "revisión sistemática",
+    "meta-analysis",
+    "meta-análisis",
+    "synthesis",
+    "síntesis",
+    "assessment report",
+    "informe de evaluación",
+    "global",
+    "worldwide",
+    "mundial",
+    "annual review",
+    "state of the",
+    "overview",
+    "ipcc",
+    "ar6",
+    "ar5",
+    "comprehensive review",
+    "literature review",
+    "survey",
+)
+_HYPER_SPECIFIC_PATTERNS = (
+    re.compile(r"\bcase study\b", re.IGNORECASE),
+    re.compile(r"\bestudio de caso\b", re.IGNORECASE),
+    re.compile(r"\bevidence from\b", re.IGNORECASE),
+    re.compile(r"\bevidencia de\b", re.IGNORECASE),
+    re.compile(
+        r"\b(district|county|municipality|municipio|province|provincia|prefecture|"
+        r"village|township|watershed|estuary|river basin|smallholder|farmers in|"
+        r"households in|hospital in|school in|clinic in|city of|ciudad de)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\ba study of .+ in [A-Z][a-z]+"),
+)
 
 
 def rigor_tier_label(tier: str) -> str:
@@ -309,6 +453,10 @@ class SearchResult:
     rigor_tier: str = "general"
     rigor_score: float = 0.5
     full_text: str = ""
+    cited_by_count: int = 0
+    work_type: str = ""
+    source_type: str = ""
+    is_retracted: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -335,26 +483,95 @@ def _domain_matches(host: str, domains: Sequence[str]) -> bool:
     return any(clean == d or clean.endswith(f".{d}") for d in domains)
 
 
-def classify_domain_tier(url: str, *, scholarly_api: bool = False) -> str:
-    """Classify *url* into a credibility tier based on domain/TLD and source origin."""
+def is_broad_query(query: str) -> bool:
+    """Return True when *query* is a broad/global topic rather than a local case-study query."""
+    q = query.strip().lower()
+    if not q:
+        return False
+    return not any(marker in q for marker in _LOCAL_QUERY_MARKERS)
+
+
+def _hyper_specificity_penalty(query: str, title: str, snippet: str) -> float:
+    """Penalize narrow local case studies when the user asked a broad/global query."""
+    if not query or not is_broad_query(query):
+        return 0.0
+    q_lower = query.lower()
+    title_l = (title or "").lower()
+    if any(k in title_l for k in ("global", "worldwide", "mundial", "systematic review", "ipcc")):
+        return 0.0
+    for pat in _HYPER_SPECIFIC_PATTERNS:
+        m = pat.search(title or "")
+        if m:
+            matched_token = m.group(0).lower().strip()
+            if matched_token and matched_token in q_lower:
+                continue
+            return 0.16
+    if "case study" in (snippet or "").lower() or "estudio de caso" in (snippet or "").lower():
+        return 0.08
+    return 0.0
+
+
+def classify_domain_tier(
+    url: str,
+    *,
+    scholarly_api: bool = False,
+    work_type: str = "",
+    venue: str = "",
+    source_type: str = "",
+    is_retracted: bool = False,
+) -> str:
+    """Classify *url* and real bibliographic metadata into an honest credibility tier."""
+    if is_retracted:
+        return "low_trust"
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower().strip(".")
+    path_l = (parsed.path or "").lower()
+    wtype = work_type.strip().lower()
+    stype = source_type.strip().lower()
+    venue_l = venue.strip().lower()
+
     if not host:
         return "low_trust"
 
-    if _domain_matches(host, _PREPRINT_DOMAINS):
-        return "preprint"
-    if _domain_matches(host, _PEER_REVIEWED_DOMAINS):
-        return "peer_reviewed"
     if (
-        host.endswith((".edu", ".gov", ".gob.es", ".mil", ".ac.uk", ".ac.jp", ".edu.es"))
+        wtype in {"preprint", "working-paper", "posted-content"}
+        or _domain_matches(host, _PREPRINT_DOMAINS)
+        or any(h in path_l for h in _WORKING_PAPER_PATH_HINTS)
+        or any(h in venue_l for h in _PREPRINT_VENUE_HINTS)
+    ):
+        return "preprint"
+
+    if (
+        wtype
+        in {"book", "book-chapter", "monograph", "dissertation", "reference-book", "edited-book"}
+        or stype in {"repository", "ebook platform", "book series"}
+        or _domain_matches(host, _REPOSITORY_BOOK_DOMAINS)
+        or any(h in path_l for h in _REPO_BOOK_PATH_HINTS)
+        or any(h in venue_l for h in _REPO_BOOK_VENUE_HINTS)
+        or host.startswith(("repositorio.", "repository.", "dspace.", "eprints.", "books."))
+    ):
+        return "repository_book"
+
+    if (
+        wtype == "report"
+        or _domain_matches(host, _INSTITUTIONAL_DOMAINS)
+        or host.endswith((".edu", ".gov", ".gob.es", ".mil", ".ac.uk", ".ac.jp", ".edu.es"))
         or ".ac." in host
         or ".edu." in host
-        or _domain_matches(host, _INSTITUTIONAL_DOMAINS)
     ):
         return "institutional"
-    if scholarly_api:
+
+    if _domain_matches(host, _PEER_REVIEWED_DOMAINS):
         return "peer_reviewed"
+    if scholarly_api:
+        if wtype in {"article", "review", "journal-article", "proceedings-article"} and (
+            stype in {"journal", "conference"} or bool(venue_l)
+        ):
+            return "peer_reviewed"
+        if not wtype and not stype and (bool(venue_l) or "doi.org" in host):
+            return "peer_reviewed"
+        return "repository_book"
+
     if _domain_matches(host, _LOW_TRUST_DOMAINS):
         return "low_trust"
     if _domain_matches(host, _TECHNICAL_DOMAINS) or host.startswith("docs."):
@@ -371,36 +588,66 @@ def score_source_rigor(
     *,
     rigor_level: int = 3,
     scholarly_api: bool = False,
+    query: str = "",
+    cited_by_count: int = 0,
+    work_type: str = "",
+    venue: str = "",
+    source_type: str = "",
+    is_retracted: bool = False,
 ) -> tuple[bool, float, str]:
-    """Return `(allowed, score_0_to_1, tier)` for a candidate source under *rigor_level* (1..5)."""
+    """Return `(allowed, score_0_to_1, tier)` using honest source types, citations & focus."""
+    if is_retracted:
+        return False, 0.0, "low_trust"
+
     level = max(1, min(5, int(rigor_level)))
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower().strip(".")
-    tier = classify_domain_tier(url, scholarly_api=scholarly_api)
+    tier = classify_domain_tier(
+        url,
+        scholarly_api=scholarly_api,
+        work_type=work_type,
+        venue=venue,
+        source_type=source_type,
+        is_retracted=is_retracted,
+    )
     is_blog_host = _domain_matches(host, _BLOG_PLATFORM_DOMAINS)
 
     base_scores = {
-        "peer_reviewed": 0.98,
-        "institutional": 0.92,
-        "preprint": 0.88,
+        "peer_reviewed": 0.95,
+        "institutional": 0.90,
+        "preprint": 0.82,
         "technical": 0.80,
-        "encyclopedic": 0.68,
-        "general": 0.55 if not is_blog_host else 0.42,
-        "low_trust": 0.18,
+        "repository_book": 0.74,
+        "encyclopedic": 0.66,
+        "general": 0.54 if not is_blog_host else 0.40,
+        "low_trust": 0.15,
     }
     score = base_scores.get(tier, 0.5)
+
+    if level >= 4 and cited_by_count > 0:
+        score = min(0.99, score + min(0.08, 0.023 * math.log10(cited_by_count + 1)))
+
+    title_l = (title or "").lower()
+    is_synthesis = (
+        work_type.strip().lower() == "review"
+        or any(h in title_l for h in _SYNTHESIS_HINTS)
+        or (snippet and any(h in snippet.lower() for h in ("systematic review", "meta-analysis")))
+    )
+    if is_synthesis:
+        score = min(1.0, score + (0.05 if is_broad_query(query) else 0.02))
+
+    penalty = _hyper_specificity_penalty(query, title, snippet)
+    if penalty > 0:
+        score = max(0.15, score - penalty)
+
     if parsed.path.lower().endswith(".pdf") and tier in {
         "institutional",
         "peer_reviewed",
         "preprint",
     }:
-        score = min(1.0, score + 0.02)
-    if title and any(
-        k in title.lower() for k in ("survey", "review", "benchmark", "specification")
-    ):
         score = min(1.0, score + 0.01)
     if snippet and "doi" in snippet.lower():
-        score = min(1.0, score + 0.02)
+        score = min(1.0, score + 0.01)
 
     if level == 1:
         return True, round(score, 3), tier
@@ -411,13 +658,12 @@ def score_source_rigor(
         allowed = tier != "low_trust"
         return allowed, round(score, 3), tier
     if level == 4:
-        if tier in {"peer_reviewed", "preprint", "institutional", "technical"}:
+        if tier in {"peer_reviewed", "preprint", "institutional", "repository_book", "technical"}:
             return True, round(score, 3), tier
         if tier == "encyclopedic":
             return True, round(score * 0.85, 3), tier
         return False, round(score * 0.5, 3), tier
-    # level == 5 (strict-academic)
-    allowed = tier in {"peer_reviewed", "preprint", "institutional"} or scholarly_api
+    allowed = tier in {"peer_reviewed", "institutional", "preprint", "repository_book"}
     return allowed, round(score, 3), tier
 
 
@@ -1075,6 +1321,11 @@ class OpenAlexProvider(SearchProvider):
         for work in raw_results:
             if not isinstance(work, dict):
                 continue
+            if bool(work.get("is_retracted")):
+                continue
+            work_type = str(work.get("type") or "").strip().lower()
+            if work_type in {"erratum", "retraction", "paratext"}:
+                continue
             title = str(work.get("display_name") or work.get("title") or "").strip()
             if not title:
                 continue
@@ -1091,6 +1342,8 @@ class OpenAlexProvider(SearchProvider):
             if not item_url.startswith(("http://", "https://")):
                 continue
             year = str(work.get("publication_year") or "").strip()
+            cited_raw = work.get("cited_by_count")
+            cited_by = int(cited_raw) if isinstance(cited_raw, int) and cited_raw > 0 else 0
             authorships = work.get("authorships") or []
             author_names: list[str] = []
             for a in authorships[:4]:
@@ -1109,8 +1362,20 @@ class OpenAlexProvider(SearchProvider):
                 if isinstance(source_obj, dict)
                 else ""
             )
+            src_type = (
+                str(source_obj.get("type") or "").strip().lower()
+                if isinstance(source_obj, dict)
+                else ""
+            )
             abstract = _reconstruct_openalex_abstract(work.get("abstract_inverted_index"))
             snippet = abstract[:450] if abstract else f"{authors} ({year}). {venue}".strip()
+            honest_tier = classify_domain_tier(
+                landing or item_url,
+                scholarly_api=True,
+                work_type=work_type,
+                venue=venue,
+                source_type=src_type,
+            )
             out.append(
                 SearchResult(
                     title=title,
@@ -1122,8 +1387,11 @@ class OpenAlexProvider(SearchProvider):
                     year=year,
                     venue=venue,
                     doi=doi_raw,
-                    rigor_tier="peer_reviewed",
-                    rigor_score=0.98,
+                    rigor_tier=honest_tier,
+                    rigor_score=0.92 if honest_tier == "peer_reviewed" else 0.78,
+                    cited_by_count=cited_by,
+                    work_type=work_type,
+                    source_type=src_type,
                 )
             )
             if len(out) >= max_results:
@@ -1187,7 +1455,9 @@ class ArxivProvider(SearchProvider):
                         year=year,
                         venue="arXiv",
                         rigor_tier="preprint",
-                        rigor_score=0.88,
+                        rigor_score=0.80,
+                        work_type="preprint",
+                        source_type="repository",
                     )
                 )
             if len(out) >= max_results:
@@ -1270,6 +1540,12 @@ def search_with_rigor(
             item.snippet,
             rigor_level=profile.level,
             scholarly_api=is_sch,
+            query=query,
+            cited_by_count=item.cited_by_count,
+            work_type=item.work_type,
+            venue=item.venue,
+            source_type=item.source_type,
+            is_retracted=item.is_retracted,
         )
         if not allowed:
             continue
@@ -1278,7 +1554,10 @@ def search_with_rigor(
         item.rigor_score = score
         filtered.append(item)
 
-    filtered.sort(key=lambda r: (r.rigor_score, bool(r.doi), bool(r.full_text)), reverse=True)
+    filtered.sort(
+        key=lambda r: (r.rigor_score, r.cited_by_count, bool(r.doi), bool(r.full_text)),
+        reverse=True,
+    )
     return filtered[:max_results], warnings
 
 
@@ -1290,8 +1569,10 @@ def format_search_results_json(results: Sequence[SearchResult]) -> str:
             "url": r.url,
             "snippet": r.snippet[:320],
             "provider": r.provider,
+            "source_type": rigor_tier_label(r.rigor_tier),
             "rigor_tier": r.rigor_tier,
             "rigor_score": r.rigor_score,
+            **({"cited_by_count": r.cited_by_count} if r.cited_by_count else {}),
             **({"authors": r.authors} if r.authors else {}),
             **({"year": r.year} if r.year else {}),
             **({"venue": r.venue} if r.venue else {}),

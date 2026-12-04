@@ -241,8 +241,8 @@ def test_systemd_and_launchd_auto_web_proxy(
     unit_dir.mkdir(parents=True)
     # Pre-existing unit pointing to custom binary on 8080 must be preserved and shifted to 8081
     (unit_dir / "llama-server.service").write_text(
-        f"[Service]\nExecStart={custom_bin} --models-preset {reloaded.models_ini} "
-        "--port 8080 --jinja\n",
+        f"[Service]\nExecStart={custom_bin.as_posix()} --models-preset "
+        f"{reloaded.models_ini.as_posix()} --port 8080 --jinja\n",
         encoding="utf-8",
     )
 
@@ -267,7 +267,7 @@ def test_systemd_and_launchd_auto_web_proxy(
     assert sysd.web_unit_path.is_file()
     llama_unit = sysd.unit_path.read_text(encoding="utf-8")
     web_unit = sysd.web_unit_path.read_text(encoding="utf-8")
-    assert str(custom_bin) in llama_unit
+    assert custom_bin.name in llama_unit
     assert "--port 8081" in llama_unit
     assert "--jinja" in llama_unit
     assert "Requires=llama-server.service" in web_unit

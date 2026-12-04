@@ -175,6 +175,72 @@ def test_verify_and_link_citations_links_real_sources_and_drops_hallucinated() -
     assert "propuesta.docx" in verified
 
 
+def test_citation_machine_gun_cap_and_style_polish_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    sources = [
+        research.ResearchSource(
+            cite_id=str(i),
+            origin="scholarly",
+            title=f"Paper {i}",
+            url=f"https://doi.org/10.1000/p{i}",
+            rigor_tier="peer_reviewed" if i <= 3 else "preprint",
+            rigor_score=0.98 - (i * 0.03),
+            cited_by_count=500 // i,
+        )
+        for i in range(1, 7)
+    ]
+    draft = (
+        "# Calentamiento global\n\n"
+        "Los forclimáticos alteran la próxima ciclo [1][2][3][4][5][6]. "
+        "Además existen hallazgos agrupados [1, 2, 4, 5].\n"
+    )
+    verified = research.verify_and_link_citations(draft, sources)
+    first_para = verified.split("## ")[0]
+    # Machine-gun clusters of 6 or 4 citations must be capped to at most 3
+    assert "[[1]](https://doi.org/10.1000/p1)" in first_para
+    assert "[[6]](https://doi.org/10.1000/p6)" not in first_para
+    assert "[[5]](https://doi.org/10.1000/p5)" not in first_para
+    assert "500 citas" in verified
+    assert "[Working paper / Preprint" in verified
+
+    # Phase 4 polish pass: accepts clean editorial fix preserving citations
+    long_draft = (
+        "# Calentamiento global\n\n"
+        + ("Los forclimáticos alteran la próxima ciclo en los océanos [1]. " * 6)
+        + "El equilibrio radiativo depende de las emisiones globales [2].\n"
+    )
+    monkeypatch.setattr(
+        research,
+        "request_json",
+        lambda *_a, **_k: {
+            "choices": [
+                {
+                    "message": {
+                        "content": long_draft.replace(
+                            "forclimáticos", "forzamientos climáticos"
+                        ).replace("la próxima ciclo", "el próximo ciclo")
+                    }
+                }
+            ]
+        },
+    )
+    polished = research.polish_report_markdown("research-pro", long_draft, sources, cfg)
+    assert "forzamientos climáticos" in polished
+    assert "el próximo ciclo" in polished
+    assert "[1]" in polished and "[2]" in polished
+
+    # Safety guard: if LLM truncates or strips citations, keep original draft intact
+    monkeypatch.setattr(
+        research,
+        "request_json",
+        lambda *_a, **_k: {"choices": [{"message": {"content": "Texto muy corto sin citas."}}]},
+    )
+    safe = research.polish_report_markdown("research-pro", long_draft, sources, cfg)
+    assert safe == long_draft.strip()
+
+
 def test_end_to_end_multimodal_deep_research_with_tool_calling_and_export(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -397,8 +463,9 @@ def test_end_to_end_multimodal_deep_research_with_tool_calling_and_export(
     assert "[I1]" in report.markdown
     assert "propuesta.docx" in report.markdown
 
-    # CLI history list/show/export
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    # CLI history list/show/export (ensure consistent DB path across Linux/macOS/Windows)
+    db_file = history.history_db_path(cfg)
+    monkeypatch.setattr(history, "history_db_path", lambda _cfg: db_file)
     out_docx = tmp_path / "reexport.docx"
     rc_list = cli.main(
         [

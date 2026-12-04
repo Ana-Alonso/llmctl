@@ -616,7 +616,12 @@ SPA_HTML = r"""<!DOCTYPE html>
 
       <div class="composer-wrap">
         <div class="dr-controls" id="drControls">
-          <div class="dr-cap-bar" id="capBanner"></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="dr-cap-bar" id="capBanner" style="flex:1;"></div>
+            <button type="button" class="icon-btn" id="closeDrPanelBtn" title="Ocultar opciones de Deep Research" style="flex-shrink:0;">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </div>
 
           <div>
             <div class="rigor-header">
@@ -713,6 +718,10 @@ SPA_HTML = r"""<!DOCTYPE html>
               <button class="tool-pill" id="drQuickBtn" title="Activar Deep Research">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
                 <span>Deep Research</span>
+              </button>
+              <button class="tool-pill" id="drOptsToggleBtn" title="Mostrar u ocultar baremo y opciones" style="display:none;">
+                <span id="drOptsSummary">Rigor 3/5 · Standard</span>
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
               </button>
               <button class="tool-pill icon-only" id="attachQuickBtn" title="Adjuntar archivos o imágenes">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
@@ -890,6 +899,7 @@ const state = {
   cfg: null,
   activeView: 'chat',
   drMode: false,
+  drPanelOpen: false,
   selectedModel: '',
   rigorLevel: 3,
   depth: 'standard',
@@ -1127,7 +1137,9 @@ function updateRigorUI() {
   for (const btn of $('rigorSegmented').querySelectorAll('.rigor-step')) {
     btn.classList.toggle('active', Number(btn.dataset.level) === state.rigorLevel);
   }
-  if (prof) $('rigorDesc').textContent = prof.description + (prof.use_scholarly_apis ? ' · + OpenAlex y arXiv' : '');
+  if (prof) $('rigorDesc').textContent = prof.description;
+  const depthLbl = state.depth ? state.depth.charAt(0).toUpperCase() + state.depth.slice(1) : 'Standard';
+  if ($('drOptsSummary')) $('drOptsSummary').textContent = `Rigor ${state.rigorLevel}/5 · ${depthLbl}`;
   updateTopModeIndicator();
 }
 
@@ -1153,9 +1165,18 @@ function updateTopModeIndicator() {
   }
 }
 
+function setDrPanelOpen(open) {
+  state.drPanelOpen = Boolean(open) && state.drMode;
+  $('drControls').classList.toggle('active', state.drPanelOpen);
+  if ($('drOptsToggleBtn')) {
+    $('drOptsToggleBtn').style.display = state.drMode ? 'inline-flex' : 'none';
+    $('drOptsToggleBtn').classList.toggle('active', state.drPanelOpen);
+  }
+}
+
 function setDrMode(enabled) {
   state.drMode = enabled;
-  $('drControls').classList.toggle('active', enabled);
+  setDrPanelOpen(enabled);
   $('drQuickBtn').classList.toggle('active', enabled);
   $('drStateTag').textContent = enabled ? 'ON' : 'OFF';
   $('drStateTag').classList.toggle('on', enabled);
@@ -1163,7 +1184,7 @@ function setDrMode(enabled) {
     ? 'Tema de investigación profunda y/o adjunta PDF, DOCX, MD, imágenes...'
     : 'Escribe un mensaje o arrastra PDF, DOCX, MD, imágenes...';
   renderModelsUI();
-  updateTopModeIndicator();
+  updateRigorUI();
 }
 
 function renderChips() {
@@ -1264,6 +1285,7 @@ function appendReportCard(report) {
 }
 
 async function startDeepResearchFlow(topic) {
+  setDrPanelOpen(false);
   exitEmptyState();
   const model = state.selectedModel, depth = state.depth, rigor_level = state.rigorLevel;
   const provider = $('providerSelect').value, local_only = $('localOnlyChk').checked;
@@ -1306,6 +1328,7 @@ async function startDeepResearchFlow(topic) {
 
   planCard.querySelector('#cancelResearchBtn').onclick = () => planCard.remove();
   planCard.querySelector('#startResearchBtn').onclick = async () => {
+    setDrPanelOpen(false);
     const editedPlan = {
       ...p,
       title: planCard.querySelector('#plTitle').value.trim() || p.title,
@@ -1365,6 +1388,7 @@ async function startDeepResearchFlow(topic) {
 }
 
 async function sendChat(text) {
+  setDrPanelOpen(false);
   exitEmptyState();
   const model = state.selectedModel;
   const attachment_ids = state.attachments.map(a => a.id);
@@ -1738,6 +1762,8 @@ $('uploadTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); $(
 $('attachQuickBtn').onclick = () => $('fileInput').click();
 $('drToggleItem').onclick = () => { $('toolsMenu').classList.remove('open'); setDrMode(!state.drMode); };
 $('drQuickBtn').onclick = () => setDrMode(!state.drMode);
+$('drOptsToggleBtn').onclick = () => setDrPanelOpen(!state.drPanelOpen);
+$('closeDrPanelBtn').onclick = () => setDrPanelOpen(false);
 $('fileInput').onchange = (e) => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ''; };
 $('sendBtn').onclick = handleSubmit;
 $('refreshBtn').onclick = () => { init(); showToast('Estado actualizado'); };
@@ -1754,6 +1780,7 @@ for (const btn of $('depthSeg').querySelectorAll('button')) {
   btn.onclick = () => {
     state.depth = btn.dataset.depth;
     for (const b of $('depthSeg').querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    updateRigorUI();
   };
 }
 for (const btn of $('schedFilterSeg').querySelectorAll('button')) {

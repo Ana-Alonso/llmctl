@@ -24,14 +24,27 @@ _XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 _INVALID_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _INLINE_TOKEN_RE = re.compile(
-    r"(\[\[(\d+|D\d+|I\d+)\]\]\((https?://[^\s)]+)\)"  # Gemini citation link: [[1]](url)
-    r"|\[([^\]]+)\]\((https?://[^\s)]+)\)"  # Standard Markdown link: [text](url)
+    r"(\[\[(\d+|D\d+|I\d+)\]\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)"  # Citation link: [[1]](url)
+    r"|\[([^\]]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)"  # Standard Markdown link
+    r"|(?<!\[)\[(D\d+|I\d+)\](?!\()"  # Local document/image citation badge: [D1] / [I1]
     r"|`([^`]+)`"  # Inline code
     r"|\*\*([^*]+)\*\*"  # Bold
     r"|__([^_]+)__"  # Bold underscore
     r"|\*([^*]+)\*"  # Italic
     r"|_([^_]+)_)"  # Italic underscore
 )
+
+
+def normalize_markdown_citations(markdown_text: str) -> str:
+    """Clean stray bracket/spacing artifacts around inline citations before export."""
+    cleaned = re.sub(
+        r"\[\[\[(\d+|D\d+|I\d+)\]\]\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)",
+        r"[[\1]](\2)",
+        markdown_text,
+    )
+    cleaned = re.sub(r"(\]\(https?://(?:[^\s()]|\([^\s()]*\))+\))(\[\[)", r"\1 \2", cleaned)
+    return cleaned
+
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
 _BULLET_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
@@ -128,20 +141,26 @@ def _append_inline_runs(
     base_bold: bool = False,
     base_color: str | None = None,
 ) -> None:
+    text = normalize_markdown_citations(text)
     pos = 0
+    prev_was_cite = False
     for match in _INLINE_TOKEN_RE.finditer(text):
         start, end = match.span()
         if start > pos:
             _append_run(para, text[pos:start], bold=base_bold, color=base_color)
+            prev_was_cite = False
         pos = end
 
         cite_num, cite_url = match.group(2), match.group(3)
         link_label, link_url = match.group(4), match.group(5)
-        code_txt = match.group(6)
-        bold_txt = match.group(7) or match.group(8)
-        italic_txt = match.group(9) or match.group(10)
+        local_cite = match.group(6)
+        code_txt = match.group(7)
+        bold_txt = match.group(8) or match.group(9)
+        italic_txt = match.group(10) or match.group(11)
 
         if cite_num and cite_url:
+            if prev_was_cite:
+                _append_run(para, " ", superscript=True, size_half_pt=14)
             rid = links.register(cite_url)
             hl = _sub(para, _w("hyperlink"), {_r("id"): rid, _w("history"): "1"})
             _append_run(
@@ -152,16 +171,33 @@ def _append_inline_runs(
                 superscript=True,
                 size_half_pt=16,
             )
+            prev_was_cite = True
+        elif local_cite:
+            if prev_was_cite:
+                _append_run(para, " ", superscript=True, size_half_pt=14)
+            _append_run(
+                para,
+                f"[{local_cite}]",
+                bold=True,
+                color="475569",
+                superscript=True,
+                size_half_pt=16,
+            )
+            prev_was_cite = True
         elif link_label and link_url:
             rid = links.register(link_url)
             hl = _sub(para, _w("hyperlink"), {_r("id"): rid, _w("history"): "1"})
             _append_run(hl, link_label, bold=base_bold, color="1A73E8", underline=True)
+            prev_was_cite = False
         elif code_txt is not None:
             _append_run(para, code_txt, code=True, size_half_pt=19)
+            prev_was_cite = False
         elif bold_txt is not None:
             _append_run(para, bold_txt, bold=True, color=base_color)
+            prev_was_cite = False
         elif italic_txt is not None:
             _append_run(para, italic_txt, bold=base_bold, italic=True, color=base_color)
+            prev_was_cite = False
 
     if pos < len(text):
         _append_run(para, text[pos:], bold=base_bold, color=base_color)
@@ -597,7 +633,8 @@ def export_markdown(markdown_text: str, destination: Path) -> Path:
     """Write *markdown_text* as UTF-8 Markdown to *destination*."""
     dest = destination.expanduser()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(markdown_text.rstrip() + "\n", encoding="utf-8")
+    cleaned = normalize_markdown_citations(markdown_text).rstrip() + "\n"
+    dest.write_text(cleaned, encoding="utf-8")
     return dest
 
 
