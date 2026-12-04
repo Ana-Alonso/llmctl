@@ -1,4 +1,3 @@
-```markdown
 # llmctl
 
 Gestor CLI en Bash y Python para administrar modelos GGUF, presets del router de `llama-server` y el servicio `systemd --user` en equipos Linux locales (con soporte para GPU NVIDIA vía `nvidia-smi` y memoria del host).
@@ -63,17 +62,5 @@ llmctl/
 │   ├── rpm/llmctl.spec
 │   └── deb/DEBIAN/control
 └── install.sh
-
-```
-
-```
-
-*Verificación:* Puedes escribirlo directamente a `~/llmctl/README.md` pegando el bloque anterior entre delimitadores `EOF` y comprobar con `cat ~/llmctl/README.md`.
-
-<ElicitationsGroup message="¿Qué hacemos a continuación con el repositorio?">
-  <Elicitation label="Añadir packaging/dist/ a .gitignore y hacer commit" query="Dame los comandos para ignorar packaging/dist/, añadir README.md y hacer el primer commit en main."/>
-  <Elicitation label="Instalar el RPM con dnf y probar llmctl" query="Dame los comandos para instalar el .rpm generado en Fedora con dnf y verificar llmctl."/>
-  <Elicitation label="Revisar systemd/llama-server.service" query="Revisa ~/llmctl/systemd/llama-server.service y dime cómo dejarlo listo para systemctl --user."/>
-</ElicitationsGroup>
 
 ```
