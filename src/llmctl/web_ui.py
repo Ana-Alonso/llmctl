@@ -10,7 +10,6 @@ import re
 import shlex
 import signal
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -264,8 +263,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Referrer-Policy", "no-referrer")
             if extra_headers:
                 for k, v in extra_headers.items():
-                    safe_k = re.sub(r"[\r\n]+", "", str(k))
-                    safe_v = re.sub(r"[\r\n]+", "", str(v))
+                    safe_k = str(k).replace("\r", "").replace("\n", "")
+                    safe_v = str(v).replace("\r", "").replace("\n", "")
                     self.send_header(safe_k, safe_v)
             self.end_headers()
             self.wfile.write(data)
@@ -1305,7 +1304,7 @@ def resolve_managed_server_argv(
     systemd_unit_path: Path | None = None,
 ) -> list[str]:
     """Build argv for managed upstream llama-server, reusing systemd ExecStart when available."""
-    if sys.platform != "win32":
+    if config.sys_platform != "win32":
         unit = (
             systemd_unit_path if systemd_unit_path is not None else SystemdBackend(config).unit_path
         )

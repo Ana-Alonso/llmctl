@@ -47,13 +47,8 @@ def _trim_balanced_url(raw_url: str) -> tuple[str, str]:
 
 def normalize_markdown_citations(markdown_text: str) -> str:
     """Clean stray bracket/spacing artifacts around inline citations before export."""
-    cleaned = re.sub(
-        r"\[\[\[(\d+|D\d+|I\d+)\]\]\]\((https?://[^\s<>\"']+)\)",
-        r"[[\1]](\2)",
-        markdown_text,
-    )
-    cleaned = re.sub(r"(\]\(https?://[^\s<>\"']+\))(\[\[)", r"\1 \2", cleaned)
-    return cleaned
+    cleaned = re.sub(r"\[\[\[(\d+|D\d+|I\d+)\]\]\]\(", r"[[\1]](", markdown_text)
+    return cleaned.replace(")[[", ") [[")
 
 
 def _is_hr_line(line: str) -> bool:

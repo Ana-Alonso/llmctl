@@ -20,32 +20,49 @@ from llmctl.config import AppConfig, _restrict_file_permissions
 from llmctl.http_client import default_headers
 from llmctl.i18n import tr
 
-_DISCORD_WEBHOOK_HOSTS = frozenset(
-    {"discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"}
-)
-_DISCORD_WEBHOOK_PATH_RE = re.compile(r"^/api/webhooks/\d+/[A-Za-z0-9._-]+$")
+_DISCORD_WEBHOOK_PATH_RE = re.compile(r"^/api/webhooks/(\d+)/([A-Za-z0-9._-]+)$")
 
 
-def validate_discord_webhook_url(raw_url: str) -> str:
-    """Strictly validate a Discord webhook URL against official Discord hosts (SSRF-safe)."""
+def _build_discord_endpoint(raw_url: str) -> str:
+    """Validate and rebuild a Discord webhook URL using literal allowlisted base prefixes."""
     parsed = urllib.parse.urlparse(raw_url.strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or host not in _DISCORD_WEBHOOK_HOSTS:
+    raw_host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https":
         raise ValueError(
             tr(
                 "Webhook de Discord inválido: debe usar https://discord.com/api/webhooks/...",
                 "Invalid Discord webhook: must use https://discord.com/api/webhooks/...",
             )
         )
-    if not _DISCORD_WEBHOOK_PATH_RE.match(parsed.path):
+    match = _DISCORD_WEBHOOK_PATH_RE.match(parsed.path)
+    if not match:
         raise ValueError(
             tr(
                 "Ruta de webhook de Discord inválida (esperado /api/webhooks/<id>/<token>).",
                 "Invalid Discord webhook path (expected /api/webhooks/<id>/<token>).",
             )
         )
-    # Reconstruct cleanly from allowlisted host + validated path
-    return f"https://{host}{parsed.path}"
+    wh_id = str(int(match.group(1)))
+    wh_token = urllib.parse.quote(match.group(2), safe="-_.")
+    if raw_host == "discord.com":
+        return f"https://discord.com/api/webhooks/{wh_id}/{wh_token}"
+    if raw_host == "discordapp.com":
+        return f"https://discordapp.com/api/webhooks/{wh_id}/{wh_token}"
+    if raw_host == "ptb.discord.com":
+        return f"https://ptb.discord.com/api/webhooks/{wh_id}/{wh_token}"
+    if raw_host == "canary.discord.com":
+        return f"https://canary.discord.com/api/webhooks/{wh_id}/{wh_token}"
+    raise ValueError(
+        tr(
+            "Webhook de Discord inválido: debe usar https://discord.com/api/webhooks/...",
+            "Invalid Discord webhook: must use https://discord.com/api/webhooks/...",
+        )
+    )
+
+
+def validate_discord_webhook_url(raw_url: str) -> str:
+    """Strictly validate a Discord webhook URL against official Discord hosts (SSRF-safe)."""
+    return _build_discord_endpoint(raw_url)
 
 
 @dataclass
@@ -199,7 +216,7 @@ def send_discord_notification(
     if not raw_url:
         return False, tr("Falta la URL de Webhook de Discord.", "Missing Discord Webhook URL.")
     try:
-        safe_url = validate_discord_webhook_url(raw_url)
+        endpoint = _build_discord_endpoint(raw_url)
     except ValueError as exc:
         return False, str(exc)
 
@@ -222,7 +239,7 @@ def send_discord_notification(
         ensure_ascii=False,
     ).encode("utf-8")
     req = urllib.request.Request(
-        safe_url,
+        endpoint,
         data=payload,
         headers=default_headers(extra={"Content-Type": "application/json"}),
         method="POST",
