@@ -34,12 +34,14 @@ from llmctl.doctor import run_doctor
 from llmctl.hardware import detect_hardware
 from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
 from llmctl.http_client import HttpError, request_json
+from llmctl.importer import run_import_ollama, run_scan_directory
 from llmctl.presets import ensure_ini, list_presets, remove_preset, set_preset_options
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
 from llmctl.service.base import list_router_models
 from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
 from llmctl.tester import run_test_suite
+from llmctl.top import run_top
 from llmctl.ui import Console, open_in_editor
 
 
@@ -244,6 +246,39 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "gpu", aliases=["vram"], parents=[shared], help="Ver uso actual de VRAM/Metal y RAM"
     )
+
+    # top
+    p_top = sub.add_parser(
+        "top", parents=[shared], help="Panel en vivo de VRAM, RAM, CPU y modelos cargados"
+    )
+    p_top.add_argument(
+        "-n", "--interval", type=float, default=1.5, help="Intervalo de refresco en segundos"
+    )
+    p_top.add_argument("--once", action="store_true", help="Mostrar una sola instantánea y salir")
+
+    # import
+    p_imp = sub.add_parser(
+        "import", parents=[shared], help="Importar modelos GGUF sin copiar archivos (ej: ollama)"
+    )
+    imp_sub = p_imp.add_subparsers(dest="import_src", metavar="<fuente>")
+    p_imp_ol = imp_sub.add_parser(
+        "ollama", parents=[shared], help="Importar modelos GGUF descargados por Ollama"
+    )
+    p_imp_ol.add_argument("--dir", dest="ollama_dir", help="Ruta alternativa a ~/.ollama/models")
+    p_imp_ol.add_argument("--all", dest="import_all", action="store_true", help="Sin confirmar")
+    p_imp_ol.add_argument("--cpu-optimize", action="store_true", help="Añadir threads y ctx-size")
+    p_imp_ol.add_argument("--no-restart", action="store_true", help="No reiniciar el router")
+
+    # scan
+    p_scan = sub.add_parser(
+        "scan", parents=[shared], help="Escanear una carpeta local buscando modelos .gguf"
+    )
+    p_scan.add_argument("directory", help="Directorio local a escanear recursivamente")
+    p_scan.add_argument(
+        "--add", dest="register", action="store_true", help="Registrar en models.ini"
+    )
+    p_scan.add_argument("--cpu-optimize", action="store_true", help="Añadir threads y ctx-size")
+    p_scan.add_argument("--no-restart", action="store_true", help="No reiniciar el router")
 
     # doctor
     sub.add_parser(
@@ -1209,6 +1244,33 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd in {"gpu", "vram"}:
             return _cmd_gpu(config, console)
+
+        if cmd == "top":
+            return run_top(config, console, interval=args.interval, once=args.once)
+
+        if cmd == "import":
+            if args.import_src == "ollama":
+                ol_dir = Path(args.ollama_dir).expanduser() if args.ollama_dir else None
+                return run_import_ollama(
+                    config,
+                    console,
+                    ollama_dir=ol_dir,
+                    import_all=args.import_all,
+                    cpu_optimize=args.cpu_optimize,
+                    no_restart=args.no_restart,
+                )
+            console.line("Uso: llmctl import ollama [--dir <ruta>] [--all] [--cpu-optimize]")
+            return 0
+
+        if cmd == "scan":
+            return run_scan_directory(
+                Path(args.directory),
+                config,
+                console,
+                register=args.register,
+                cpu_optimize=args.cpu_optimize,
+                no_restart=args.no_restart,
+            )
 
         if cmd == "doctor":
             return run_doctor(config, console)

@@ -1,0 +1,20 @@
+name: Package .rpm
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    name: Build .rpm
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - run: dnf install -y rpm-build python3 python3-rpm-macros git
+      - uses: actions/checkout@v4
+      - run: ./packaging/build.sh rpm

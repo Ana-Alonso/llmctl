@@ -1,23 +1,25 @@
 # llmctl
 
-[![CI](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml)
+[![Linux](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-linux.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-linux.yml)
+[![macOS](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-macos.yml)
+[![Windows](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml)
 [![Release](https://github.com/Ana-Alonso/llmctl/actions/workflows/release.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/release.yml)
 [![PyPI](https://img.shields.io/pypi/v/llmctl-cli.svg)](https://pypi.org/project/llmctl-cli/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![Zero Runtime Deps](https://img.shields.io/badge/dependencies-0%20runtime-brightgreen.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-CLI multiplataforma (**Linux, macOS y Windows**) en Python puro (sin dependencias externas en runtime) para gestionar presets del router de `llama-server`, modelos GGUF de Hugging Face o locales, hardware (NVIDIA, Apple Silicon/Metal, AMD, Vulkan/iGPU y CPU), chat/benchmarks en terminal, perfiles locales/remotos con API key, binarios oficiales de `llama.cpp` y skills centralizadas (`SKILL.md`).
+CLI multiplataforma (**Linux, macOS y Windows**) en Python puro (sin dependencias externas en runtime) para gestionar presets del router de `llama-server`, modelos GGUF de Hugging Face, Ollama o carpetas locales, hardware (NVIDIA, Apple Silicon/Metal, AMD, Vulkan/iGPU y CPU), panel `top` en vivo, chat/benchmarks en terminal, perfiles locales/remotos con API key, binarios oficiales de `llama.cpp` y skills centralizadas (`SKILL.md`).
 
 ## Estado por plataforma y empaquetado (CI en vivo)
 
 | Objetivo | Estado en `main` | Backend / Artefacto |
 | :--- | :---: | :--- |
-| **Linux** (Ubuntu, Python 3.11–3.13 + lint + `ty`) | [![Linux CI](https://img.shields.io/github/check-runs/Ana-Alonso/llmctl/main?nameFilter=Linux%20%2F%20Python%203.13&label=Linux)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml) | `systemd --user` / `process` |
-| **macOS** (Python 3.11–3.13) | [![macOS CI](https://img.shields.io/github/check-runs/Ana-Alonso/llmctl/main?nameFilter=macOS%20%2F%20Python%203.13&label=macOS)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml) | `launchd` + Apple Silicon Metal |
-| **Windows** (Python 3.11–3.13) | [![Windows CI](https://img.shields.io/github/check-runs/Ana-Alonso/llmctl/main?nameFilter=Windows%20%2F%20Python%203.13&label=Windows)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml) | `process` + NVIDIA/Vulkan/CPU |
-| **Paquete `.deb`** (Debian / Ubuntu) | [![Package .deb](https://img.shields.io/github/check-runs/Ana-Alonso/llmctl/main?nameFilter=Package%20.deb&label=.deb)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml) | `llmctl_<ver>_all.deb` |
-| **Paquete `.rpm`** (Fedora / RHEL) | [![Package .rpm](https://img.shields.io/github/check-runs/Ana-Alonso/llmctl/main?nameFilter=Package%20.rpm&label=.rpm)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci.yml) | `llmctl-<ver>-1.*.noarch.rpm` |
+| **Linux** (Ubuntu, Python 3.11–3.13 + lint + `ty`) | [![Linux](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-linux.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-linux.yml) | `systemd --user` / `process` |
+| **macOS** (Python 3.11–3.13) | [![macOS](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-macos.yml) | `launchd` + Apple Silicon Metal |
+| **Windows** (Python 3.11–3.13) | [![Windows](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-windows.yml) | `process` + NVIDIA/Vulkan/CPU |
+| **Paquete `.deb`** (Debian / Ubuntu) | [![Package .deb](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-deb.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-deb.yml) | `llmctl_<ver>_all.deb` |
+| **Paquete `.rpm`** (Fedora / RHEL) | [![Package .rpm](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-rpm.yml/badge.svg)](https://github.com/Ana-Alonso/llmctl/actions/workflows/ci-rpm.yml) | `llmctl-<ver>-1.*.noarch.rpm` |
 
 ## Instalación en 1 comando (sin descargar ni clonar el repo)
 
@@ -41,8 +43,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.4.1-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.4.1_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.5.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.5.0_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 
@@ -84,13 +86,16 @@ llmctl status
 
 - **Modelos y presets:**
   - `llmctl add [repo|archivo.gguf]` — Añade un modelo de Hugging Face o un `.gguf` local (`-i` búsqueda en vivo con auto-`mmproj` y optimización CPU-only, `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
+  - `llmctl import ollama` — Importa a `models.ini` los modelos GGUF (y proyectores de visión) ya descargados por **Ollama** sin duplicar espacio en disco (`--all`, `--dir`, `--cpu-optimize`)
+  - `llmctl scan <carpeta>` — Escanea recursivamente cualquier carpeta (LM Studio, Jan, descargas) en busca de `.gguf` y los registra con `--add`
   - `llmctl set <alias> clave=valor [...] [--unset clave]` — Edita o elimina parámetros de un preset en `models.ini` de forma atómica (p. ej. `llmctl set qwen ctx-size=16384 threads=8`)
   - `llmctl rm [alias]` — Elimina un preset (`-i` interactivo, `--purge` borra caché solo si ningún otro preset comparte el repo)
   - `llmctl ls` — Lista presets (HF y locales) y tamaño de caché (`--json`, `--names-only`)
   - `llmctl ps` — Lista modelos cargados y disponibles en el router (`--json`)
   - `llmctl pull <alias>` — Pre-descarga y carga un modelo vía `llama-server` con indicador de progreso en vivo
   - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
-- **Chat, benchmark y diagnóstico:**
+- **Monitor, chat, benchmark y diagnóstico:**
+  - `llmctl top` — Panel en vivo de VRAM/Metal/Vulkan, RAM, CPU, estado del servicio y modelos cargados (`-n 1.5`, `--once`, `--json`)
   - `llmctl chat <alias> [prompt...]` — Chat interactivo o *one-shot* con streaming SSE y soporte de pipes (`git diff | llmctl chat qwen "revisa este diff"`)
   - `llmctl bench <alias1> [alias2 ...]` — Compara TTFT, `prompt tok/s`, `gen tok/s` y VRAM entre modelos (`--runs N`, `--max-tokens N`, `--json`)
   - `llmctl test <alias>` — Suite auto-detectada (`--text`, `--vision`, `--tools`, `--embed`, `--fim`, `--all`, `--json`)

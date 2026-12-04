@@ -2,6 +2,14 @@
 
 Todos los cambios relevantes de `llmctl` se documentan en este archivo.
 
+## [0.5.0] - 2026-12-04
+
+### Added
+- **`llmctl top`**: monitor en vivo de VRAM/Metal/Vulkan, RAM, CPU, estado del backend y modelos cargados en el router (`--interval`, `--once`, `--json`).
+- **`llmctl import ollama`**: importación *zero-copy* de modelos GGUF (y proyectores `mmproj`) ya descargados por Ollama directamente a `models.ini`.
+- **`llmctl scan <carpeta>`**: escaneo recursivo de directorios locales (LM Studio, Jan, descargas) con emparejamiento automático de `mmproj` y registro opcional con `--add`.
+- **Workflows CI nativos por plataforma** (`ci-linux.yml`, `ci-macos.yml`, `ci-windows.yml`, `ci-deb.yml`, `ci-rpm.yml`) para que todos los badges del `README.md` funcionen de forma nativa en GitHub.
+
 ## [0.4.1] - 2026-12-04
 
 ### Changed
