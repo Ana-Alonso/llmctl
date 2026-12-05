@@ -2,6 +2,20 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.9.0] - 2026-12-05
+
+### Added
+- **User Context Memory (`Memoria` view & `user_memory.json`)**:
+  - Automatically learns durable user preferences, profile details, tech stack, and context in the background from non-temporary chats (`user_context.py`, owner-only `0600` storage, strictly disabled in Temporary Chats).
+  - Injects known user context into chat system prompts with live SSE updates (`memory_updated`), plus full UI controls to toggle auto-learning, add facts manually, delete individual facts, or clear memory.
+- **Isolated Projects Mode (`Proyectos` workspaces)**:
+  - ChatGPT-style isolated project spaces (`projects` table + `project_id` on `web_conversations`) with custom per-project instructions, color tags, and cross-conversation context sharing strictly scoped within each project (zero cross-project or general-chat leakage).
+- **1-Click Popular MCP Connectors Catalog**:
+  - Built-in catalog of 12 popular MCP servers (`Fetch Web`, `Filesystem`, `Memory Graph`, `Context7 Docs`, `Playwright`, `Sequential Thinking`, `GitHub`, `Brave Search`, `Git Local`, `SQLite`, `PostgreSQL`, `Obsidian Vault`) with local `npx`/`uvx` runtime detection, category filters, and direct 1-click connect inside the Web UI.
+- **Collapsible Scheduled Task Run History & Deletion**:
+  - The `Historial` button now toggles an inline collapsible history drawer inside each scheduled task card.
+  - Each execution run starts collapsed with a compact preview and expands on click to show full Markdown + `.docx`/`.md`/copy actions, alongside individual run deletion (`DELETE /api/schedules/runs/<id>`) and full task-history clearing (`DELETE /api/schedules/<task_id>/runs`).
+
 ## [0.8.4] - 2026-12-05
 
 ### Improved

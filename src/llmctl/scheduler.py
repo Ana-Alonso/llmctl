@@ -451,6 +451,26 @@ def list_scheduled_runs(config: AppConfig, task_id: int, *, limit: int = 15) -> 
     return [ScheduledRun(*r) for r in rows]
 
 
+def delete_scheduled_run(config: AppConfig, run_id: int) -> bool:
+    """Delete a single execution run from `schedules.db` by its numeric id."""
+    db = _ensure_schedules_db(config)
+    if not db.is_file():
+        return False
+    with _connect(db) as conn:
+        cur = conn.execute("DELETE FROM scheduled_runs WHERE id = ?", (int(run_id),))
+        return cur.rowcount > 0
+
+
+def clear_scheduled_runs(config: AppConfig, task_id: int) -> int:
+    """Delete all recorded execution runs for a scheduled task (keeping the task itself)."""
+    db = _ensure_schedules_db(config)
+    if not db.is_file():
+        return 0
+    with _connect(db) as conn:
+        cur = conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
+        return max(0, int(cur.rowcount))
+
+
 def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = True) -> ScheduledRun:
     """Run one scheduled task immediately, persist output, and dispatch notifications."""
     task = get_scheduled_task(config, task_id)

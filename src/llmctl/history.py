@@ -63,7 +63,18 @@ CREATE TABLE IF NOT EXISTS web_conversations (
     updated_at TEXT NOT NULL,
     title TEXT NOT NULL,
     model TEXT NOT NULL,
-    messages_json TEXT NOT NULL DEFAULT '[]'
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    project_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT '#6ea8fe'
 );
 """
 
@@ -140,6 +151,7 @@ class WebConversation:
     title: str
     model: str
     messages: list[dict[str, Any]]
+    project_id: str = ""
 
     def to_dict(self, *, include_messages: bool = True) -> dict[str, object]:
         data: dict[str, object] = {
@@ -148,11 +160,29 @@ class WebConversation:
             "updated_at": self.updated_at,
             "title": self.title,
             "model": self.model,
+            "project_id": self.project_id,
             "message_count": len(self.messages),
         }
         if include_messages:
             data["messages"] = self.messages
         return data
+
+
+@dataclass
+class Project:
+    """Isolated project workspace grouping conversations with shared intra-project context."""
+
+    id: str
+    created_at: str
+    updated_at: str
+    name: str
+    description: str = ""
+    instructions: str = ""
+    color: str = "#6ea8fe"
+    conversation_count: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
 
 
 def history_db_path(config: AppConfig) -> Path:
@@ -170,6 +200,12 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     conn = sqlite3.connect(str(db_path))
     try:
         conn.executescript(_SCHEMA)
+        # Idempotent migration for existing history.db files missing project_id
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(web_conversations)").fetchall()}
+        if "project_id" not in cols:
+            conn.execute(
+                "ALTER TABLE web_conversations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''"
+            )
         if not existed and os.name != "nt":
             with contextlib.suppress(OSError):
                 os.chmod(db_path, 0o600)
@@ -460,7 +496,10 @@ def prune_old_web_conversations(
     )
     try:
         with _connect(db_path) as conn:
-            cur = conn.execute("DELETE FROM web_conversations WHERE updated_at < ?", (cutoff,))
+            cur = conn.execute(
+                "DELETE FROM web_conversations WHERE updated_at < ? AND project_id = ''",
+                (cutoff,),
+            )
             return max(0, int(cur.rowcount))
     except (sqlite3.Error, OSError):
         return 0
@@ -481,10 +520,12 @@ def save_web_conversation(
     title: str,
     model: str,
     messages: list[dict[str, Any]],
+    project_id: str = "",
     retention_days: int = CONVERSATION_RETENTION_DAYS,
 ) -> WebConversation:
     """Create or update a persistent Web UI conversation and enforce 90-day retention."""
     cid = (conv_id or "").strip() or uuid.uuid4().hex[:12]
+    clean_pid = (project_id or "").strip()
     now_iso = _utc_now()
     clean_title = title.strip()[:120] or "Conversación"
     clean_msgs = [
@@ -502,22 +543,30 @@ def save_web_conversation(
         timespec="seconds"
     )
     with _connect(history_db_path(config)) as conn:
-        conn.execute("DELETE FROM web_conversations WHERE updated_at < ?", (cutoff,))
+        conn.execute(
+            "DELETE FROM web_conversations WHERE updated_at < ? AND project_id = ''", (cutoff,)
+        )
         row = conn.execute(
-            "SELECT created_at FROM web_conversations WHERE id = ?", (cid,)
+            "SELECT created_at, project_id FROM web_conversations WHERE id = ?", (cid,)
         ).fetchone()
         created_at = str(row[0]) if row else now_iso
+        effective_pid = clean_pid if clean_pid else (str(row[1]) if row else "")
         conn.execute(
             "INSERT INTO web_conversations "
-            "(id, created_at, updated_at, title, model, messages_json) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
+            "(id, created_at, updated_at, title, model, messages_json, project_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "updated_at = excluded.updated_at, "
             "title = excluded.title, "
             "model = excluded.model, "
-            "messages_json = excluded.messages_json",
-            (cid, created_at, now_iso, clean_title, model.strip(), payload),
+            "messages_json = excluded.messages_json, "
+            "project_id = excluded.project_id",
+            (cid, created_at, now_iso, clean_title, model.strip(), payload, effective_pid),
         )
+        if effective_pid:
+            conn.execute(
+                "UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso, effective_pid)
+            )
     return WebConversation(
         id=cid,
         created_at=created_at,
@@ -525,6 +574,7 @@ def save_web_conversation(
         title=clean_title,
         model=model.strip(),
         messages=clean_msgs,
+        project_id=effective_pid,
     )
 
 
@@ -534,9 +584,10 @@ def list_web_conversations(
     limit: int = 80,
     offset: int = 0,
     search: str | None = None,
+    project_id: str | None = None,
     retention_days: int = CONVERSATION_RETENTION_DAYS,
 ) -> list[WebConversation]:
-    """List persistent Web UI conversations (newest first), pruning entries > 90 days old."""
+    """List persistent Web UI conversations (newest first), optionally scoped by project_id."""
     db_path = history_db_path(config)
     if not db_path.is_file():
         return []
@@ -545,11 +596,12 @@ def list_web_conversations(
     try:
         with _connect(db_path) as conn:
             rows = conn.execute(
-                "SELECT id, created_at, updated_at, title, model, messages_json "
+                "SELECT id, created_at, updated_at, title, model, messages_json, project_id "
                 "FROM web_conversations "
-                "WHERE (? IS NULL OR title LIKE ? OR messages_json LIKE ?) "
+                "WHERE (? IS NULL OR project_id = ?) "
+                "AND (? IS NULL OR title LIKE ? OR messages_json LIKE ?) "
                 "ORDER BY updated_at DESC LIMIT ? OFFSET ?",
-                (like, like, like, max(1, int(limit)), max(0, int(offset))),
+                (project_id, project_id, like, like, like, max(1, int(limit)), max(0, int(offset))),
             ).fetchall()
     except (sqlite3.Error, OSError):
         return []
@@ -561,6 +613,7 @@ def list_web_conversations(
             title=str(r[3]),
             model=str(r[4]),
             messages=_decode_conv_messages(str(r[5])),
+            project_id=str(r[6] or ""),
         )
         for r in rows
     ]
@@ -570,6 +623,7 @@ def count_web_conversations(
     config: AppConfig,
     *,
     search: str | None = None,
+    project_id: str | None = None,
     retention_days: int = CONVERSATION_RETENTION_DAYS,
 ) -> int:
     """Count persistent Web UI conversations after enforcing 90-day retention."""
@@ -582,8 +636,9 @@ def count_web_conversations(
         with _connect(db_path) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM web_conversations "
-                "WHERE (? IS NULL OR title LIKE ? OR messages_json LIKE ?)",
-                (like, like, like),
+                "WHERE (? IS NULL OR project_id = ?) "
+                "AND (? IS NULL OR title LIKE ? OR messages_json LIKE ?)",
+                (project_id, project_id, like, like, like),
             ).fetchone()
             return int(row[0]) if row else 0
     except (sqlite3.Error, OSError):
@@ -598,7 +653,7 @@ def get_web_conversation(config: AppConfig, conv_id: str) -> WebConversation | N
     try:
         with _connect(db_path) as conn:
             row = conn.execute(
-                "SELECT id, created_at, updated_at, title, model, messages_json "
+                "SELECT id, created_at, updated_at, title, model, messages_json, project_id "
                 "FROM web_conversations WHERE id = ?",
                 (conv_id.strip(),),
             ).fetchone()
@@ -613,7 +668,222 @@ def get_web_conversation(config: AppConfig, conv_id: str) -> WebConversation | N
         title=str(row[3]),
         model=str(row[4]),
         messages=_decode_conv_messages(str(row[5])),
+        project_id=str(row[6] or ""),
     )
+
+
+def create_project(
+    config: AppConfig,
+    *,
+    name: str,
+    description: str = "",
+    instructions: str = "",
+    color: str = "#6ea8fe",
+) -> Project:
+    """Create a new isolated project workspace."""
+    clean_name = name.strip()[:80]
+    if not clean_name:
+        raise ValueError(tr("El nombre del proyecto es obligatorio.", "Project name is required."))
+    clean_color = (
+        color.strip()
+        if color.strip().startswith("#") and len(color.strip()) in {4, 7}
+        else "#6ea8fe"
+    )
+    pid = uuid.uuid4().hex[:10]
+    now = _utc_now()
+    with _connect(history_db_path(config)) as conn:
+        conn.execute(
+            "INSERT INTO projects "
+            "(id, created_at, updated_at, name, description, instructions, color) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                pid,
+                now,
+                now,
+                clean_name,
+                description.strip()[:300],
+                instructions.strip()[:4000],
+                clean_color,
+            ),
+        )
+    return Project(
+        id=pid,
+        created_at=now,
+        updated_at=now,
+        name=clean_name,
+        description=description.strip()[:300],
+        instructions=instructions.strip()[:4000],
+        color=clean_color,
+        conversation_count=0,
+    )
+
+
+def update_project(
+    config: AppConfig,
+    project_id: str,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    instructions: str | None = None,
+    color: str | None = None,
+) -> Project | None:
+    """Update an existing project's metadata or custom instructions."""
+    existing = get_project(config, project_id)
+    if existing is None:
+        return None
+    new_name = (name.strip()[:80] if name is not None else existing.name) or existing.name
+    new_desc = description.strip()[:300] if description is not None else existing.description
+    new_inst = instructions.strip()[:4000] if instructions is not None else existing.instructions
+    new_color = (
+        color.strip()
+        if (color is not None and color.strip().startswith("#") and len(color.strip()) in {4, 7})
+        else existing.color
+    )
+    now = _utc_now()
+    with _connect(history_db_path(config)) as conn:
+        conn.execute(
+            "UPDATE projects SET updated_at = ?, name = ?, description = ?, "
+            "instructions = ?, color = ? WHERE id = ?",
+            (now, new_name, new_desc, new_inst, new_color, existing.id),
+        )
+    return get_project(config, existing.id)
+
+
+def list_projects(config: AppConfig) -> list[Project]:
+    """List all isolated projects ordered by recent activity with conversation counts."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return []
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT p.id, p.created_at, p.updated_at, p.name, p.description, "
+                "p.instructions, p.color, COUNT(c.id) "
+                "FROM projects p "
+                "LEFT JOIN web_conversations c ON c.project_id = p.id "
+                "GROUP BY p.id "
+                "ORDER BY p.updated_at DESC"
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return []
+    return [
+        Project(
+            id=str(r[0]),
+            created_at=str(r[1]),
+            updated_at=str(r[2]),
+            name=str(r[3]),
+            description=str(r[4] or ""),
+            instructions=str(r[5] or ""),
+            color=str(r[6] or "#6ea8fe"),
+            conversation_count=int(r[7] or 0),
+        )
+        for r in rows
+    ]
+
+
+def get_project(config: AppConfig, project_id: str) -> Project | None:
+    """Fetch a single project by id with its conversation count."""
+    db_path = history_db_path(config)
+    pid = project_id.strip()
+    if not pid or not db_path.is_file():
+        return None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT p.id, p.created_at, p.updated_at, p.name, p.description, "
+                "p.instructions, p.color, COUNT(c.id) "
+                "FROM projects p "
+                "LEFT JOIN web_conversations c ON c.project_id = p.id "
+                "WHERE p.id = ? GROUP BY p.id",
+                (pid,),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    if not row:
+        return None
+    return Project(
+        id=str(row[0]),
+        created_at=str(row[1]),
+        updated_at=str(row[2]),
+        name=str(row[3]),
+        description=str(row[4] or ""),
+        instructions=str(row[5] or ""),
+        color=str(row[6] or "#6ea8fe"),
+        conversation_count=int(row[7] or 0),
+    )
+
+
+def delete_project(
+    config: AppConfig, project_id: str, *, delete_conversations: bool = True
+) -> bool:
+    """Delete a project and (by default) its isolated conversations."""
+    db_path = history_db_path(config)
+    pid = project_id.strip()
+    if not pid or not db_path.is_file():
+        return False
+    try:
+        with _connect(db_path) as conn:
+            if delete_conversations:
+                conn.execute("DELETE FROM web_conversations WHERE project_id = ?", (pid,))
+            else:
+                conn.execute(
+                    "UPDATE web_conversations SET project_id = '' WHERE project_id = ?", (pid,)
+                )
+            cur = conn.execute("DELETE FROM projects WHERE id = ?", (pid,))
+            return cur.rowcount > 0
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def build_project_context_prompt(
+    config: AppConfig,
+    project_id: str,
+    *,
+    exclude_conv_id: str | None = None,
+    max_chars: int = 3200,
+) -> str:
+    """Build an isolated system prompt with project instructions + sibling chats of THIS project."""
+    project = get_project(config, project_id)
+    if project is None:
+        return ""
+
+    parts: list[str] = [
+        f"Estás trabajando dentro del proyecto aislado «{project.name}».",
+        "Mantén el contexto estrictamente centrado en este proyecto y usa el conocimiento de sus "
+        "otras conversaciones cuando sea útil.",
+    ]
+    if project.description:
+        parts.append(f"Descripción del proyecto: {project.description}")
+    if project.instructions:
+        parts.append(f"Instrucciones específicas del proyecto:\n{project.instructions}")
+
+    siblings = list_web_conversations(config, limit=8, project_id=project.id)
+    ex_id = (exclude_conv_id or "").strip()
+    sibling_lines: list[str] = []
+    used_chars = sum(len(p) for p in parts)
+    for conv in siblings:
+        if ex_id and conv.id == ex_id:
+            continue
+        snippets: list[str] = []
+        for msg in conv.messages[-4:]:
+            role_lbl = "Usuario" if msg.get("role") == "user" else "Asistente"
+            txt = " ".join(str(msg.get("content") or "").split())[:220]
+            if txt:
+                snippets.append(f"  - {role_lbl}: {txt}")
+        if not snippets:
+            continue
+        block = f"Conversación «{conv.title}»:\n" + "\n".join(snippets)
+        if used_chars + len(block) > max_chars:
+            break
+        sibling_lines.append(block)
+        used_chars += len(block)
+
+    if sibling_lines:
+        parts.append(
+            "Contexto compartido de otras conversaciones dentro de este mismo proyecto:\n"
+            + "\n".join(sibling_lines)
+        )
+    return "\n\n".join(parts)
 
 
 def delete_web_conversation(config: AppConfig, conv_id: str) -> bool:

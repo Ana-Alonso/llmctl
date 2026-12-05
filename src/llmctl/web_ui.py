@@ -35,15 +35,21 @@ from llmctl.exporter import build_docx_bytes
 from llmctl.hardware import detect_hardware
 from llmctl.history import (
     CONVERSATION_RETENTION_DAYS,
+    build_project_context_prompt,
     count_research_reports,
     count_web_conversations,
+    create_project,
+    delete_project,
     delete_research_report,
     delete_web_conversation,
+    get_project,
     get_research_report,
     get_web_conversation,
+    list_projects,
     list_research_reports,
     list_web_conversations,
     save_web_conversation,
+    update_project,
 )
 from llmctl.http_client import (
     HttpError,
@@ -59,6 +65,7 @@ from llmctl.mcp_client import (
     build_openai_tools_from_mcps,
     call_mcp_tool,
     delete_mcp_server,
+    list_popular_mcp_catalog,
     load_mcp_servers,
     save_mcp_server,
     test_and_discover_mcp,
@@ -85,7 +92,9 @@ from llmctl.scheduler import (
     SUGGESTED_TASK_TEMPLATES,
     TaskSchedulerDaemon,
     build_schedule_expr,
+    clear_scheduled_runs,
     create_scheduled_task,
+    delete_scheduled_run,
     delete_scheduled_task,
     execute_scheduled_task,
     list_scheduled_runs,
@@ -102,6 +111,15 @@ from llmctl.service.base import (
 from llmctl.service.systemd import SystemdBackend
 from llmctl.tester import list_deep_research_models
 from llmctl.ui import Console
+from llmctl.user_context import (
+    add_user_fact,
+    build_user_context_prompt,
+    clear_user_memory,
+    delete_user_fact,
+    learn_from_exchange,
+    load_user_memory,
+    set_user_memory_enabled,
+)
 from llmctl.web_search import RIGOR_PROFILES
 from llmctl.web_spa import FAVICON_SVG, SPA_HTML
 
@@ -542,21 +560,60 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 servers = load_mcp_servers(state.config)
                 self._send_json(
                     HTTPStatus.OK,
-                    {"servers": [s.to_public_dict() for s in servers]},
+                    {
+                        "servers": [s.to_public_dict() for s in servers],
+                        "catalog": list_popular_mcp_catalog(),
+                    },
+                )
+                return
+
+            if path == "/api/memory":
+                mem = load_user_memory(state.config)
+                self._send_json(HTTPStatus.OK, mem.to_dict())
+                return
+
+            if path == "/api/projects":
+                projects = list_projects(state.config)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"projects": [p.to_dict() for p in projects]},
+                )
+                return
+
+            m_proj = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", path)
+            if m_proj:
+                proj = get_project(state.config, m_proj.group(1))
+                if proj is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Project not found"})
+                    return
+                convs = list_web_conversations(state.config, limit=100, project_id=proj.id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "project": proj.to_dict(),
+                        "conversations": [c.to_dict(include_messages=False) for c in convs],
+                    },
                 )
                 return
 
             if path == "/api/conversations":
                 q_term = (qs.get("q", [""])[0] or "").strip() or None
+                proj_filter: str | None = None
+                if "project_id" in qs:
+                    proj_filter = (qs.get("project_id", [""])[0] or "").strip()
                 try:
                     limit = max(1, min(200, int(qs.get("limit", ["30"])[0])))
                     offset = max(0, int(qs.get("offset", ["0"])[0]))
                 except ValueError:
                     limit, offset = 30, 0
                 convs = list_web_conversations(
-                    state.config, limit=limit, offset=offset, search=q_term
+                    state.config,
+                    limit=limit,
+                    offset=offset,
+                    search=q_term,
+                    project_id=proj_filter,
                 )
-                total = count_web_conversations(state.config, search=q_term)
+                total = count_web_conversations(state.config, search=q_term, project_id=proj_filter)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -697,9 +754,33 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 removed = state.delete_attachment(m_att.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
+            if m_srun_del:
+                removed = delete_scheduled_run(state.config, int(m_srun_del.group(1)))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_sruns_clr = re.match(r"^/api/schedules/(\d+)/runs$", parsed.path)
+            if m_sruns_clr:
+                cleared = clear_scheduled_runs(state.config, int(m_sruns_clr.group(1)))
+                self._send_json(HTTPStatus.OK, {"deleted_count": cleared})
+                return
             m_sched = re.match(r"^/api/schedules/(\d+)$", parsed.path)
             if m_sched:
                 removed = delete_scheduled_task(state.config, int(m_sched.group(1)))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            if parsed.path == "/api/memory":
+                cleared = clear_user_memory(state.config)
+                self._send_json(HTTPStatus.OK, {"cleared": cleared})
+                return
+            m_mem = re.match(r"^/api/memory/facts/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_mem:
+                removed = delete_user_fact(state.config, m_mem.group(1))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_proj_del = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_proj_del:
+                removed = delete_project(state.config, m_proj_del.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", parsed.path)
@@ -861,11 +942,61 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     title=str(body.get("title") or "").strip() or "Conversación",
                     model=str(body.get("model") or state.default_model).strip(),
                     messages=raw_msgs,
+                    project_id=str(body.get("project_id") or "").strip(),
                 )
                 self._send_json(
                     HTTPStatus.OK,
                     {"conversation": saved_conv.to_dict(include_messages=False)},
                 )
+                return
+
+            if path == "/api/memory/toggle":
+                store = set_user_memory_enabled(state.config, bool(body.get("enabled", True)))
+                self._send_json(HTTPStatus.OK, store.to_dict())
+                return
+
+            if path == "/api/memory/facts":
+                fact_txt = str(body.get("text") or "").strip()
+                fact_cat = str(body.get("category") or "contexto").strip()
+                fact = add_user_fact(state.config, fact_txt, category=fact_cat)
+                if fact is None:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Recuerdo vacío o duplicado"},
+                    )
+                    return
+                self._send_json(HTTPStatus.CREATED, {"fact": fact.to_dict()})
+                return
+
+            if path == "/api/projects":
+                try:
+                    proj = create_project(
+                        state.config,
+                        name=str(body.get("name") or ""),
+                        description=str(body.get("description") or ""),
+                        instructions=str(body.get("instructions") or ""),
+                        color=str(body.get("color") or "#6ea8fe"),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.CREATED, {"project": proj.to_dict()})
+                return
+
+            m_proj_upd = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", path)
+            if m_proj_upd:
+                updated_proj = update_project(
+                    state.config,
+                    m_proj_upd.group(1),
+                    name=body.get("name") if "name" in body else None,
+                    description=body.get("description") if "description" in body else None,
+                    instructions=body.get("instructions") if "instructions" in body else None,
+                    color=body.get("color") if "color" in body else None,
+                )
+                if updated_proj is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Project not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"project": updated_proj.to_dict()})
                 return
 
             if path == "/api/notifications/config":
@@ -982,6 +1113,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             model = str(body.get("model") or state.default_model).strip()
             raw_messages = body.get("messages")
             att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
+            ephemeral = bool(body.get("ephemeral", False))
+            project_id = str(body.get("project_id") or "").strip()
+            conv_id = str(body.get("conversation_id") or "").strip()
             if not model or not isinstance(raw_messages, list) or not raw_messages:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model or messages"})
                 return
@@ -991,6 +1125,31 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 for m in raw_messages
                 if isinstance(m, dict)
             ]
+            last_user_plain = ""
+            for m in reversed(messages):
+                if m.get("role") == "user":
+                    last_user_plain = str(m.get("content") or "")
+                    break
+
+            # Inject isolated project context and/or learned user memory (skipped in temp chats)
+            sys_blocks: list[str] = []
+            if project_id:
+                proj_ctx = build_project_context_prompt(
+                    state.config, project_id, exclude_conv_id=conv_id
+                )
+                if proj_ctx:
+                    sys_blocks.append(proj_ctx)
+            if not ephemeral:
+                user_ctx = build_user_context_prompt(state.config)
+                if user_ctx:
+                    sys_blocks.append(user_ctx)
+            if sys_blocks:
+                combined_sys = "\n\n".join(sys_blocks)
+                if messages and messages[0].get("role") == "system":
+                    messages[0]["content"] = f"{messages[0]['content']}\n\n{combined_sys}"
+                else:
+                    messages.insert(0, {"role": "system", "content": combined_sys})
+
             attachments = state.get_attachments(att_ids)
             if attachments and messages and messages[-1]["role"] == "user":
                 last_text = str(messages[-1].get("content") or "")
@@ -1109,6 +1268,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 }
                             )
 
+                full_reply_parts: list[str] = []
                 for chunk in stream_sse_json(
                     state.config.chat_completions_url,
                     payload={"model": model, "messages": messages, "stream": True},
@@ -1129,13 +1289,32 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     ):
                         return
                     c_tok = delta.get("content")
-                    if (
-                        isinstance(c_tok, str)
-                        and c_tok
-                        and not self._write_sse("token", {"text": c_tok})
-                    ):
-                        return
+                    if isinstance(c_tok, str) and c_tok:
+                        full_reply_parts.append(c_tok)
+                        if not self._write_sse("token", {"text": c_tok}):
+                            return
                 self._write_sse("done", {"ok": True})
+                if not ephemeral and last_user_plain.strip():
+                    reply_text = "".join(full_reply_parts)
+
+                    def _learn_bg() -> None:
+                        added = learn_from_exchange(
+                            state.config,
+                            model=model,
+                            user_message=last_user_plain,
+                            assistant_message=reply_text,
+                            conv_id=conv_id,
+                        )
+                        if added:
+                            get_notification_bus().publish(
+                                {
+                                    "event": "memory_updated",
+                                    "added": len(added),
+                                    "facts": [f.to_dict() for f in added],
+                                }
+                            )
+
+                    threading.Thread(target=_learn_bg, daemon=True).start()
             except HttpError as exc:
                 self._write_sse("error", {"message": str(exc)})
 
