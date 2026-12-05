@@ -200,7 +200,7 @@ def load_model_via_api(
     config: AppConfig,
     alias: str,
     *,
-    timeout: float = 300.0,
+    timeout: float | None = 300.0,
     requester: Callable[..., Any] | None = None,
 ) -> tuple[bool, str]:
     """Load a specific model preset into VRAM via router `/models/load` (with 1-token fallback)."""

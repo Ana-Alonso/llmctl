@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 SUBCOMMANDS: list[tuple[str, str]] = [
+    ("get", "Todo en uno: inspect + ajuste hardware + add + tune + pull"),
     ("add", "Añadir o buscar modelos GGUF en Hugging Face"),
     ("set", "Modificar o quitar opciones de un preset en models.ini"),
     ("show", "Ver todas las opciones y archivo GGUF de un preset"),

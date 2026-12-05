@@ -2,6 +2,13 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.8.3] - 2026-12-05
+
+### Added
+- **All-in-One Model Installer & Hardware Auto-Tuner (`llmctl get [target]`)**:
+  - Single-command pipeline: **remote/local GGUF `inspect`** (zero-download HTTP `Range` header parsing) → **real VRAM + KV-cache + RAM fit check** → **safety OOM gate** (blocks oversized downloads and recommends smaller quantizations from the same Hugging Face repo, overrideable with `--force`) → **confirmation** → atomic **`add` + optimal `tune` settings** (`ctx-size`, `n-gpu-layers`, `flash-attn`, `cache-type-k/v`, `cpu-moe`, `threads`, and auto-`mmproj-url`) → **router restart & `pull`/`load`** (`--no-pull`, `--no-restart`, `--json`, `-y`).
+  - Supports Hugging Face specs (`org/repo[:quant]`), direct `.gguf` URLs, local `.gguf` files, and live interactive Hugging Face search (`llmctl get -i` or `llmctl get` without arguments).
+
 ## [0.8.2] - 2026-12-05
 
 ### Added

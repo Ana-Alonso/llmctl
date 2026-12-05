@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Native Packages (from [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.2-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.2_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.3-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.3_all.deb`
 - **macOS / Linux (Homebrew):** `llmctl.rb` formula attached to each release.
 - **Windows (Scoop):** `llmctl.json` manifest attached to each release.
 
@@ -95,6 +95,7 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl doctor` — Check environment, binary, active profile, `models.ini`, hardware, and service (`--json`)
   - `llmctl config` — Open `models.ini` (`--app` opens `config.toml`, `--init` creates starter config, `--show` prints effective config)
 - **Models & Presets:**
+  - `llmctl get [org/repo[:quant]|file.gguf]` — All-in-one pipeline: zero-download GGUF `inspect` + real VRAM/RAM fit check (suggests smaller quants on OOM) + `add` with optimal `tune` settings (`n-gpu-layers`, `cpu-moe`, KV quant, auto-`mmproj`) + `pull`/`load` (`-i` live HF search, `-n alias`, `--ctx`, `--kv-type`, `--no-pull`, `--force`, `--json`)
   - `llmctl add [repo|file.gguf]` — Add a Hugging Face repo or local `.gguf` (`-i` live search with arrow selector, auto-`mmproj`, and CPU-only tuning; `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
   - `llmctl import ollama | lmstudio | jan` — Zero-copy import of GGUF models (and vision `mmproj` projectors) from **Ollama, LM Studio, or Jan** into `models.ini` (`--all`, `--dir`, `--cpu-optimize`)
   - `llmctl scan <folder>` — Recursively scan any folder (LM Studio, Jan, downloads) for `.gguf` files with automatic `mmproj` pairing (`--add`)
