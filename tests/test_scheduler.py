@@ -169,6 +169,7 @@ def test_scheduler_crud_execution_and_daemon_tick(
 def test_scheduler_persistent_db_survives_history_clear_and_migrates_legacy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import contextlib
     import sqlite3
 
     from llmctl import history
@@ -177,7 +178,7 @@ def test_scheduler_persistent_db_survives_history_clear_and_migrates_legacy(
     # Seed legacy scheduled rows inside history.db before schedules.db exists
     legacy_db = history.history_db_path(cfg)
     legacy_db.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(legacy_db) as conn:
+    with contextlib.closing(sqlite3.connect(legacy_db)) as conn:
         conn.executescript(scheduler._SCHED_SCHEMA)
         conn.execute(
             """
@@ -196,6 +197,7 @@ def test_scheduler_persistent_db_survives_history_clear_and_migrates_legacy(
             VALUES (20, 10, '2026-12-01 09:00:05', 'ok', 'Salida heredada', 0.4)
             """
         )
+        conn.commit()
 
     assert not scheduler.schedules_db_path(cfg).exists()
     tasks = scheduler.list_scheduled_tasks(cfg)
