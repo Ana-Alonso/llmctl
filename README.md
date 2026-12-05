@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Native Packages (from [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.1-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.1_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.2-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.2_all.deb`
 - **macOS / Linux (Homebrew):** `llmctl.rb` formula attached to each release.
 - **Windows (Scoop):** `llmctl.json` manifest attached to each release.
 
@@ -88,7 +88,7 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
 
 ## Command Reference
 
-> Tip: Omitting `<alias>` on `pull`, `test`, `chat`, `rm`, `show`, `inspect`, `tune`, or `set` opens an interactive arrow-key selector with live fuzzy filtering. Global flags include `--lang auto|en|es`, `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url`, and `--api-key`.
+> Tip: Omitting `<alias>` on `load`, `unload`, `pull`, `test`, `chat`, `rm`, `show`, `inspect`, `tune`, or `set` opens an interactive arrow-key selector with live fuzzy filtering. Global flags include `--lang auto|en|es`, `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url`, and `--api-key`.
 
 - **Onboarding & Setup:**
   - `llmctl init` — Guided first-run setup (hardware probe, config/presets init, optional `llama-server` install, Ollama import or HF preset, shell completion hint)
@@ -104,6 +104,8 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl rm [alias]` — Remove a preset (`-i` interactive, `--purge` deletes HF cache only if no other preset shares the repo)
   - `llmctl ls` — List presets (HF & local) and cache footprint (`--json`, `--names-only`)
   - `llmctl ps` — List loaded and available models in the router (`--json`)
+  - `llmctl load [alias]` — Load a specific model into VRAM via `/models/load` (with interactive picker & fallback, `--json`)
+  - `llmctl unload [alias | --all]` — Unload a specific model (or all with `--all`) from VRAM (`--json`)
   - `llmctl pull [alias]` — Pre-download and load a model through `llama-server` with a live spinner
   - `llmctl clean` — Detect and remove orphaned HF cache directories (`--dry-run`, `--yes`)
 - **Deep Research, Local Web UI, Scheduler & MCPs (Zero Runtime Deps):**

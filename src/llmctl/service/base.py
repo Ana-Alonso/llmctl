@@ -6,12 +6,14 @@ import sys
 import time
 from abc import ABC, abstractmethod
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from llmctl.config import AppConfig
 from llmctl.http_client import HttpError, check_json_endpoint, request_json
+from llmctl.i18n import tr
 
 
 @dataclass
@@ -169,13 +171,13 @@ def probe_api_status(config: AppConfig, *, timeout: float = 2.0) -> tuple[bool, 
     return health_ok, []
 
 
-def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, str]:
-    """Try unloading active models via llama-server router API before falling back to restart."""
+def list_loaded_router_models(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, list[str]]:
+    """Return `(reachable, loaded_model_ids)` from llama-server router `/models`."""
     reachable, payload = check_json_endpoint(
         config.router_models_url, token=config.api_key, timeout=timeout
     )
     if not reachable or not isinstance(payload, dict):
-        return False, "Endpoint /models no disponible."
+        return False, []
 
     entries = payload.get("data") if isinstance(payload.get("data"), list) else []
     loaded_ids: list[str] = []
@@ -191,6 +193,97 @@ def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, st
         )
         if model_id and status_val == "loaded":
             loaded_ids.append(model_id)
+    return True, loaded_ids
+
+
+def load_model_via_api(
+    config: AppConfig,
+    alias: str,
+    *,
+    timeout: float = 300.0,
+    requester: Callable[..., Any] | None = None,
+) -> tuple[bool, str]:
+    """Load a specific model preset into VRAM via router `/models/load` (with 1-token fallback)."""
+    req_fn = request_json if requester is None else requester
+    target = alias.strip()
+    if not target:
+        return False, tr("Falta el alias del modelo.", "Missing model alias.")
+
+    load_url = f"{config.api_root}/models/load"
+    try:
+        req_fn(
+            load_url,
+            method="POST",
+            payload={"model": target},
+            token=config.api_key,
+            timeout=timeout,
+        )
+        return True, tr(
+            "Modelo {m} cargado en VRAM.",
+            "Model {m} loaded into VRAM.",
+            m=target,
+        )
+    except HttpError as exc:
+        if exc.status in {404, 405, 501}:
+            try:
+                req_fn(
+                    config.chat_completions_url,
+                    method="POST",
+                    payload={
+                        "model": target,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 1,
+                        "stream": False,
+                    },
+                    token=config.api_key,
+                    timeout=timeout,
+                )
+                return True, tr(
+                    "Modelo {m} cargado en VRAM.",
+                    "Model {m} loaded into VRAM.",
+                    m=target,
+                )
+            except HttpError as exc2:
+                return False, str(exc2)
+        return False, str(exc)
+
+
+def unload_model_via_api(
+    config: AppConfig,
+    alias: str,
+    *,
+    timeout: float = 20.0,
+    requester: Callable[..., Any] | None = None,
+) -> tuple[bool, str]:
+    """Unload a specific model preset from VRAM via router `/models/unload`."""
+    req_fn = request_json if requester is None else requester
+    target = alias.strip()
+    if not target:
+        return False, tr("Falta el alias del modelo.", "Missing model alias.")
+
+    unload_url = f"{config.api_root}/models/unload"
+    try:
+        req_fn(
+            unload_url,
+            method="POST",
+            payload={"model": target},
+            token=config.api_key,
+            timeout=timeout,
+        )
+        return True, tr(
+            "Modelo {m} descargado de VRAM.",
+            "Model {m} unloaded from VRAM.",
+            m=target,
+        )
+    except HttpError as exc:
+        return False, str(exc)
+
+
+def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, str]:
+    """Try unloading active models via llama-server router API before falling back to restart."""
+    reachable, loaded_ids = list_loaded_router_models(config, timeout=timeout)
+    if not reachable:
+        return False, "Endpoint /models no disponible."
 
     if not loaded_ids:
         return True, "No había modelos cargados en VRAM (router activo)."

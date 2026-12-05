@@ -15,6 +15,8 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("rm", "Eliminar un preset y opcionalmente su caché"),
     ("ls", "Listar presets configurados y tamaño de caché"),
     ("ps", "Ver modelos cargados y disponibles en el router"),
+    ("load", "Cargar un modelo concreto en VRAM"),
+    ("unload", "Descargar un modelo concreto (o todos con --all) de la VRAM"),
     ("pull", "Pre-descargar y cargar un modelo vía llama-server"),
     ("clean", "Detectar y limpiar modelos huérfanos en caché"),
     ("chat", "Chatear en terminal con streaming SSE y soporte de pipes"),
@@ -83,8 +85,11 @@ _llmctl_complete() {{
     fi
 
     case "$cmd" in
-        rm|borrar|pull|set|show|clone|inspect|tune|chat|research|bench)
+        rm|borrar|pull|load|set|show|clone|inspect|tune|chat|research|bench)
             COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
+            ;;
+        unload)
+            COMPREPLY=( $(compgen -W "$(_llmctl_aliases) --all" -- "$cur") )
             ;;
         test)
             if [[ $COMP_CWORD -eq 2 ]]; then
@@ -155,7 +160,7 @@ _llmctl() {{
       ;;
     args)
       case "$line[1]" in
-        rm|borrar|pull|set|show|clone|inspect|tune|chat|research|bench)
+        rm|borrar|pull|load|unload|set|show|clone|inspect|tune|chat|research|bench)
           (( CURRENT == 2 )) && _llmctl_aliases
           ;;
         test)
@@ -240,7 +245,8 @@ def generate_fish() -> str:
         lines.append(f"complete -c llmctl -n '__fish_use_subcommand' -a '{name}' -d '{escaped}'")
     lines.extend(
         [
-            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull test set chat research bench' -a '(llmctl ls --names-only 2>/dev/null)'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull load unload test set chat research bench' -a '(llmctl ls --names-only 2>/dev/null)'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from unload' -l all -d 'Descargar todos los modelos de VRAM'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l text -d 'Test de texto'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l vision -d 'Test de visión'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l tools -d 'Test de tools'",
@@ -281,7 +287,7 @@ Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
 
     $cmd = $tokens[1]
     switch ($cmd) {{
-        {{ $_ -in 'rm', 'pull', 'test', 'set', 'chat', 'research', 'bench' }} {{
+        {{ $_ -in 'rm', 'pull', 'load', 'unload', 'test', 'set', 'chat', 'research', 'bench' }} {{
             if ($count -le 3) {{
                 $aliases = @(llmctl ls --names-only 2>$null)
                 $aliases | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{

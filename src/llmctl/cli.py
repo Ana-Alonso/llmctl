@@ -66,7 +66,12 @@ from llmctl.presets import (
 from llmctl.research import run_research_cli, run_research_history_cli
 from llmctl.server_installer import install_llama_server, server_install_info
 from llmctl.service import select_backend
-from llmctl.service.base import list_router_models
+from llmctl.service.base import (
+    list_loaded_router_models,
+    list_router_models,
+    load_model_via_api,
+    unload_model_via_api,
+)
 from llmctl.shell_cmd import run_shell_cmd_assistant
 from llmctl.skills import add_skill, import_local_skills, list_skills, remove_skill, run_skill
 from llmctl.tester import run_test_suite
@@ -91,6 +96,7 @@ ALL_KNOWN_COMMANDS = [
     "ls",
     "list",
     "ps",
+    "load",
     "chat",
     "research",
     "web",
@@ -192,6 +198,20 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Ver modelos cargados y disponibles en el router",
                         "Show loaded and available router models",
+                    ),
+                ),
+                (
+                    "load [alias]",
+                    tr(
+                        "Cargar un modelo concreto en VRAM (selector si se omite)",
+                        "Load a specific model into VRAM (picker if omitted)",
+                    ),
+                ),
+                (
+                    "unload [alias]",
+                    tr(
+                        "Descargar un modelo de VRAM (--all libera todos)",
+                        "Unload a specific model from VRAM (--all frees all)",
                     ),
                 ),
                 (
@@ -975,6 +995,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_pull.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
 
+    # load
+    p_load = sub.add_parser(
+        "load", parents=[shared], help="Cargar un modelo concreto en VRAM vía llama-server"
+    )
+    p_load.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
+
+    # unload
+    p_unload = sub.add_parser(
+        "unload",
+        parents=[shared],
+        help="Descargar un modelo concreto (o todos con --all) de la VRAM",
+    )
+    p_unload.add_argument(
+        "alias", nargs="?", help="Alias del modelo a descargar (opcional: selector o todos)"
+    )
+    p_unload.add_argument(
+        "--all",
+        dest="unload_all",
+        action="store_true",
+        help="Descargar todos los modelos cargados en VRAM",
+    )
+
     # clean
     p_clean = sub.add_parser(
         "clean", parents=[shared], help="Detectar y borrar modelos huérfanos en caché"
@@ -1051,10 +1093,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "doctor", parents=[shared], help="Comprobar dependencias, hardware, rutas y servicio"
     )
 
-    # free / unload
-    sub.add_parser(
-        "free", aliases=["unload"], parents=[shared], help="Descargar modelo activo de la VRAM"
-    )
+    # free
+    sub.add_parser("free", parents=[shared], help="Liberar toda la VRAM vía API router o reinicio")
 
     # service lifecycle shortcuts
     sub.add_parser("on", aliases=["start"], parents=[shared], help="Iniciar llama-server")
@@ -1449,6 +1489,115 @@ def _cmd_rm(
             console.ok(restart_note)
         else:
             console.warn(restart_note)
+    return 0
+
+
+def _cmd_load(config: AppConfig, console: Console, *, alias: str | None) -> int:
+    picked = _pick_alias_if_missing(
+        config,
+        console,
+        alias,
+        title=tr("Elige modelo para cargar en VRAM", "Choose model to load into VRAM"),
+    )
+    if not picked:
+        return 1
+
+    t0 = time.monotonic()
+    with console.spinner(
+        tr("Cargando [{alias}] en VRAM...", "Loading [{alias}] into VRAM...", alias=picked)
+    ):
+        ok, detail = load_model_via_api(config, picked, timeout=300.0)
+    elapsed = round(time.monotonic() - t0, 2)
+    if console.json_mode:
+        console.emit_json(
+            {
+                "ok": ok,
+                "alias": picked,
+                "detail": detail,
+                "elapsed_s": elapsed,
+                "api_root": config.api_root,
+            }
+        )
+        return 0 if ok else 1
+    if not ok:
+        console.error(detail)
+        return 1
+    console.ok(f"{detail} ({elapsed:.2f}s)")
+    return 0
+
+
+def _cmd_unload(
+    config: AppConfig,
+    console: Console,
+    *,
+    alias: str | None,
+    unload_all: bool = False,
+) -> int:
+    if unload_all:
+        return _cmd_service_action(config, console, "free_vram")
+
+    target = (alias or "").strip() or None
+    if target is None:
+        if not console.is_interactive():
+            return _cmd_service_action(config, console, "free_vram")
+        reachable, loaded_ids = list_loaded_router_models(config, timeout=4.0)
+        if not reachable:
+            return _cmd_service_action(config, console, "free_vram")
+        if not loaded_ids:
+            if console.json_mode:
+                console.emit_json(
+                    {
+                        "ok": True,
+                        "alias": None,
+                        "detail": tr(
+                            "No hay modelos cargados en VRAM.",
+                            "No models currently loaded in VRAM.",
+                        ),
+                    }
+                )
+            else:
+                console.info(
+                    tr("No hay modelos cargados en VRAM.", "No models currently loaded in VRAM.")
+                )
+            return 0
+        opts = [
+            SelectOption(
+                label=mid,
+                value=mid,
+                description=tr("Cargado en VRAM", "Loaded in VRAM"),
+            )
+            for mid in loaded_ids
+        ]
+        opts.append(
+            SelectOption(
+                label=tr("Todos los modelos", "All loaded models"),
+                value="__ALL__",
+                description=tr("Liberar toda la VRAM", "Free all VRAM"),
+            )
+        )
+        picked = console.select(
+            tr("Elige modelo para descargar de VRAM", "Choose model to unload from VRAM"),
+            opts,
+        )
+        if not picked:
+            return 1
+        if picked == "__ALL__":
+            return _cmd_service_action(config, console, "free_vram")
+        target = picked
+
+    with console.spinner(
+        tr("Descargando [{alias}] de VRAM...", "Unloading [{alias}] from VRAM...", alias=target)
+    ):
+        ok, detail = unload_model_via_api(config, target, timeout=20.0)
+    if console.json_mode:
+        console.emit_json(
+            {"ok": ok, "alias": target, "detail": detail, "api_root": config.api_root}
+        )
+        return 0 if ok else 1
+    if not ok:
+        console.error(detail)
+        return 1
+    console.ok(detail)
     return 0
 
 
@@ -2810,6 +2959,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             return _cmd_pull(config, console, alias=alias)
 
+        if cmd == "load":
+            return _cmd_load(config, console, alias=args.alias)
+
+        if cmd == "unload":
+            return _cmd_unload(
+                config,
+                console,
+                alias=args.alias,
+                unload_all=bool(args.unload_all),
+            )
+
         if cmd == "clean":
             return _cmd_clean(config, console, dry_run=args.dry_run)
 
@@ -2876,7 +3036,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cmd == "doctor":
             return run_doctor(config, console)
 
-        if cmd in {"free", "unload"}:
+        if cmd == "free":
             return _cmd_service_action(config, console, "free_vram")
 
         if cmd in {"on", "start"}:
