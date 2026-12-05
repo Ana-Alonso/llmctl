@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -155,11 +156,22 @@ def add_user_fact(
         if len(store.facts) > MAX_MEMORY_FACTS:
             store.facts = store.facts[:MAX_MEMORY_FACTS]
         save_user_memory(config, store)
-        return fact
+    with contextlib.suppress(Exception):
+        from llmctl.rag import index_document
+
+        index_document(
+            config,
+            project_id="",
+            source_type="memory",
+            source_id=fact.id,
+            title=f"Memoria · {fact.category}",
+            text=f"[{fact.category}] {fact.text}",
+        )
+    return fact
 
 
 def delete_user_fact(config: AppConfig, fact_id: str) -> bool:
-    """Delete a single user memory fact by id."""
+    """Delete a single user memory fact by id (and remove its RAG chunk)."""
     target = fact_id.strip()
     if not target:
         return False
@@ -170,7 +182,11 @@ def delete_user_fact(config: AppConfig, fact_id: str) -> bool:
         if len(store.facts) == before:
             return False
         save_user_memory(config, store)
-        return True
+    with contextlib.suppress(Exception):
+        from llmctl.rag import delete_source_chunks
+
+        delete_source_chunks(config, source_type="memory", source_id=target)
+    return True
 
 
 def delete_user_facts_by_conv_ids(config: AppConfig, conv_ids: Iterable[str]) -> int:
@@ -178,24 +194,42 @@ def delete_user_facts_by_conv_ids(config: AppConfig, conv_ids: Iterable[str]) ->
     targets = {cid.strip() for cid in conv_ids if cid and cid.strip()}
     if not targets:
         return 0
+    removed_ids: list[str] = []
     with _MEMORY_LOCK:
         store = load_user_memory(config)
-        before = len(store.facts)
-        store.facts = [f for f in store.facts if f.source_conv_id not in targets]
-        removed = before - len(store.facts)
-        if removed > 0:
+        kept: list[MemoryFact] = []
+        for f in store.facts:
+            if f.source_conv_id in targets:
+                removed_ids.append(f.id)
+            else:
+                kept.append(f)
+        if removed_ids:
+            store.facts = kept
             save_user_memory(config, store)
-        return removed
+    if removed_ids:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_source_chunks
+
+            for fid in removed_ids:
+                delete_source_chunks(config, source_type="memory", source_id=fid)
+    return len(removed_ids)
 
 
 def clear_user_memory(config: AppConfig) -> int:
     """Remove all learned user memory facts while keeping the enabled toggle."""
+    removed_ids: list[str] = []
     with _MEMORY_LOCK:
         store = load_user_memory(config)
-        removed = len(store.facts)
+        removed_ids = [f.id for f in store.facts]
         store.facts = []
         save_user_memory(config, store)
-        return removed
+    if removed_ids:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_source_chunks
+
+            for fid in removed_ids:
+                delete_source_chunks(config, source_type="memory", source_id=fid)
+    return len(removed_ids)
 
 
 def parse_learn_command(text: str) -> tuple[bool, str, str]:
@@ -221,17 +255,49 @@ def parse_learn_command(text: str) -> tuple[bool, str, str]:
     return True, category, body
 
 
-def build_user_context_prompt(config: AppConfig, *, max_facts: int = 30) -> str:
-    """Build a compact system-prompt block from persisted user memory (empty if disabled)."""
+def build_user_context_prompt(
+    config: AppConfig,
+    *,
+    query: str = "",
+    max_facts: int = 30,
+    max_tokens: int | None = None,
+) -> str:
+    """Build a compact system-prompt block from persisted user memory (RAG-filtered when large)."""
     store = load_user_memory(config)
     if not store.enabled or not store.facts:
         return ""
-    lines = [
+    header = (
         "Contexto persistente conocido sobre el usuario (úsalo de forma natural cuando sea "
         "relevante, sin repetirlo innecesariamente):"
-    ]
-    lines.extend(f"- [{fact.category}] {fact.text}" for fact in store.facts[:max_facts])
-    return "\n".join(lines)
+    )
+    selected = store.facts[:max_facts]
+    if query.strip() and len(store.facts) > 12:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import search_rag
+
+            hits = search_rag(
+                config,
+                query,
+                project_id="",
+                source_types=("memory",),
+                top_k=min(10, max_facts),
+            )
+            if hits:
+                by_id = {f.id: f for f in store.facts}
+                rag_selected = [by_id[h.source_id] for h in hits if h.source_id in by_id]
+                if rag_selected:
+                    selected = rag_selected
+
+    max_chars = int(max_tokens * 3.2) if (max_tokens and max_tokens > 0) else 3200
+    lines = [header]
+    used = len(header)
+    for fact in selected:
+        line = f"- [{fact.category}] {fact.text}"
+        if used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def _strip_think_and_extract_json(raw: str) -> dict[str, Any] | None:
