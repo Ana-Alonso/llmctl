@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.2-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.2_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.3-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.3_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 
@@ -95,6 +95,7 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
   - `llmctl doctor` — Comprueba entorno, binario, perfil, `models.ini`, hardware y servicio (`--json`)
   - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva)
 - **Modelos y presets:**
+  - `llmctl get [org/repo[:quant]|archivo.gguf]` — Flujo todo en uno: `inspect` remoto sin descarga + comprobación real de VRAM/RAM (sugiere cuantizaciones menores si no cabe) + `add` ya optimizado con `tune` (`n-gpu-layers`, `cpu-moe`, cuantización KV, auto-`mmproj`) + `pull`/`load` (`-i` búsqueda HF en vivo, `-n alias`, `--ctx`, `--kv-type`, `--no-pull`, `--force`, `--json`)
   - `llmctl add [repo|archivo.gguf]` — Añade un modelo de Hugging Face o un `.gguf` local (`-i` búsqueda en vivo con selector de flechas, auto-`mmproj` y optimización CPU-only, `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
   - `llmctl import ollama | lmstudio | jan` — Importa a `models.ini` modelos GGUF (y `mmproj`) ya descargados por **Ollama, LM Studio o Jan** sin duplicar espacio en disco (`--all`, `--dir`, `--cpu-optimize`)
   - `llmctl scan <carpeta>` — Escanea recursivamente cualquier carpeta (LM Studio, Jan, descargas) en busca de `.gguf` y los registra con `--add`

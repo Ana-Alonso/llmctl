@@ -44,7 +44,7 @@ from llmctl.gguf import (
     resolve_preset_gguf,
 )
 from llmctl.hardware import detect_hardware
-from llmctl.hf import add_local_model_preset, add_model_preset, run_interactive_add
+from llmctl.hf import add_local_model_preset, add_model_preset, run_get_model, run_interactive_add
 from llmctl.history import run_history
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import resolve_lang, set_lang, tr
@@ -81,6 +81,7 @@ from llmctl.validator import run_validate
 from llmctl.web_ui import run_web_server
 
 ALL_KNOWN_COMMANDS = [
+    "get",
     "add",
     "buscar",
     "set",
@@ -137,6 +138,13 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
         (
             tr("Modelos y presets", "Models & presets"),
             [
+                (
+                    "get [repo|gguf]",
+                    tr(
+                        "Todo en uno: inspect + ajuste VRAM/RAM + add + tune + pull (-i buscar)",
+                        "All-in-one: inspect + hardware fit + add + tune + pull (-i search)",
+                    ),
+                ),
                 (
                     "add [repo|gguf]",
                     tr(
@@ -654,6 +662,41 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_global_flags(shared, suppress_defaults=True)
 
     sub = parser.add_subparsers(dest="command", metavar="<comando>")
+
+    # get (all-in-one inspect + fit check + add + tune + pull)
+    p_get = sub.add_parser(
+        "get",
+        parents=[shared],
+        help="Todo en uno: inspeccionar, comprobar VRAM/RAM, añadir optimizado y cargar un modelo",
+    )
+    p_get.add_argument(
+        "target",
+        nargs="?",
+        help="Repo HF (org/repo[:quant]), URL o ruta .gguf local (opcional: abre búsqueda HF)",
+    )
+    p_get.add_argument("-n", "--name", help="Alias/ID personalizado para models.ini")
+    p_get.add_argument("--ctx", type=int, help="Tamaño de contexto objetivo")
+    p_get.add_argument(
+        "--kv-type",
+        choices=["f16", "q8_0", "q4_0"],
+        help="Cuantización de KV cache (f16 | q8_0 | q4_0)",
+    )
+    p_get.add_argument(
+        "-i", "--interactive", action="store_true", help="Buscar interactivamente en Hugging Face"
+    )
+    p_get.add_argument(
+        "--no-pull",
+        action="store_true",
+        help="Solo inspeccionar, añadir y optimizar en models.ini sin descargar/cargar",
+    )
+    p_get.add_argument(
+        "--no-restart", action="store_true", help="No reiniciar el router tras añadir el preset"
+    )
+    p_get.add_argument(
+        "--force",
+        action="store_true",
+        help="Continuar incluso si el modelo supera la VRAM + RAM disponible",
+    )
 
     # add / buscar
     p_add = sub.add_parser(
@@ -2710,6 +2753,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "init":
             return run_init_wizard(config, console)
+
+        if cmd == "get":
+            return run_get_model(
+                config,
+                console,
+                target=args.target,
+                name=args.name,
+                ctx_size=args.ctx,
+                kv_type=args.kv_type,
+                interactive=args.interactive,
+                no_pull=args.no_pull,
+                no_restart=args.no_restart,
+                force=args.force,
+            )
 
         if cmd in {"add", "buscar"}:
             if args.interactive:
