@@ -132,9 +132,26 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "env_key": "",
     },
     {
+        "id": "nextcloud",
+        "name": "Nextcloud",
+        "category": "Homelab",
+        "description": (
+            "Accede a tu calendario, tareas, contactos, notas y archivos de Nextcloud vía MCP HTTP."
+        ),
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "url": "http://nextcloud.local:8000/mcp",
+        "requires_input": True,
+        "input_kind": "url",
+        "input_label": "URL del servidor MCP de Nextcloud",
+        "input_placeholder": "http://192.168.1.20:8000/mcp",
+        "env_key": "",
+    },
+    {
         "id": "home-assistant",
         "name": "Home Assistant",
-        "category": "Hogar",
+        "category": "Homelab",
         "description": "Consulta sensores y controla la domótica de tu homelab vía MCP HTTP.",
         "transport": "http",
         "command": "",
@@ -144,6 +161,23 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "input_kind": "url",
         "input_label": "URL MCP de Home Assistant",
         "input_placeholder": "http://192.168.1.20:8123/mcp_server/sse",
+        "env_key": "",
+    },
+    {
+        "id": "paperless-ngx",
+        "name": "Paperless-ngx",
+        "category": "Homelab",
+        "description": (
+            "Busca, consulta y resume facturas y documentos escaneados de tu Paperless-ngx."
+        ),
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "url": "http://paperless.local:8000/mcp",
+        "requires_input": True,
+        "input_kind": "url",
+        "input_label": "URL MCP de Paperless-ngx",
+        "input_placeholder": "http://192.168.1.20:8010/mcp",
         "env_key": "",
     },
 ]
@@ -333,6 +367,16 @@ def delete_mcp_server(config: AppConfig, server_id: str) -> bool:
         return False
     _save_all_mcp_servers(config, filtered)
     return True
+
+
+def clear_mcp_servers(config: AppConfig) -> int:
+    """Remove all configured MCP servers from `mcp_servers.json`."""
+    servers = load_mcp_servers(config)
+    count = len(servers)
+    path = mcp_config_path(config)
+    if path.is_file():
+        path.unlink(missing_ok=True)
+    return count
 
 
 def toggle_mcp_server(config: AppConfig, server_id: str, enabled: bool) -> McpServerConfig | None:

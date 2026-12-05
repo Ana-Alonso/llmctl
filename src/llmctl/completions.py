@@ -38,6 +38,7 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("logs", "Mostrar logs de llama-server"),
     ("config", "Abrir o inspeccionar models.ini / config.toml (--set-homelab)"),
     ("tunnel", "Abrir túnel SSH seguro hacia el servidor homelab"),
+    ("data", "Control total de tus datos: info, exportar ZIP, importar o purgar"),
     ("profile", "Gestionar perfiles locales y remotos (con API key)"),
     ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
     ("service", "Instalar, desinstalar o inspeccionar el backend de servicio"),

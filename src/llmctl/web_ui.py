@@ -89,6 +89,12 @@ from llmctl.notifications import (
     send_telegram_notification,
 )
 from llmctl.presets import ensure_ini
+from llmctl.privacy import (
+    export_user_data_zip,
+    get_data_inventory,
+    import_user_data_zip,
+    purge_user_data,
+)
 from llmctl.research import (
     CapabilityGateError,
     ResearchPlan,
@@ -743,6 +749,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, conv.to_dict(include_messages=True))
                 return
 
+            if path == "/api/privacy/inventory":
+                self._send_json(HTTPStatus.OK, get_data_inventory(state.config))
+                return
+
+            if path == "/api/privacy/export":
+                inc_sec = (qs.get("include_secrets", ["0"])[0] or "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                zip_bytes = export_user_data_zip(state.config, include_secrets=inc_sec)
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    zip_bytes,
+                    "application/zip",
+                    extra_headers={
+                        "Content-Disposition": 'attachment; filename="llmctl-mis-datos.zip"'
+                    },
+                )
+                return
+
             if path == "/api/notifications/config":
                 ns = load_notification_settings(state.config)
                 self._send_json(HTTPStatus.OK, {"notifications": ns.to_public_dict()})
@@ -1148,6 +1175,37 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"project": updated_proj.to_dict()})
                 return
 
+            if path == "/api/privacy/import":
+                content_b64 = str(body.get("content_b64") or "").strip()
+                if not content_b64:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing content_b64"})
+                    return
+                if "," in content_b64 and content_b64.startswith("data:"):
+                    content_b64 = content_b64.split(",", 1)[1]
+                try:
+                    raw_zip = base64.b64decode(content_b64, validate=True)
+                    imported = import_user_data_zip(state.config, raw_zip)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "imported": imported})
+                return
+
+            if path == "/api/privacy/purge":
+                scopes = body.get("scopes")
+                if not isinstance(scopes, list) or not scopes:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST, {"error": "Indica al menos una categoría a borrar."}
+                    )
+                    return
+                try:
+                    res = purge_user_data(state.config, [str(s) for s in scopes])
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "purged": res})
+                return
+
             if path == "/api/notifications/config":
                 try:
                     updated_ns = save_notification_settings(state.config, body)
@@ -1347,9 +1405,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         == slash_tool
                     ]
                 slash_hint = (
-                    f"El usuario invocó explícitamente el conector MCP «{slash_srv.name}»"
+                    f"El usuario invocó el conector MCP «{slash_srv.name}»"
                     + (f" (herramienta «{slash_tool}»)" if slash_tool else "")
-                    + ". Utiliza su herramienta disponible para responder con datos reales."
+                    + ". Tienes acceso a las herramientas disponibles de este conector: "
+                    "decide cuáles necesitas llamar para responder con datos reales."
                 )
                 if messages and messages[0].get("role") == "system":
                     messages[0]["content"] = f"{messages[0]['content']}\n\n{slash_hint}"
@@ -1480,6 +1539,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     reply_text = "".join(full_reply_parts)
 
                     def _learn_bg() -> None:
+                        if conv_id and get_web_conversation(state.config, conv_id) is None:
+                            return
                         added = learn_from_exchange(
                             state.config,
                             model=model,

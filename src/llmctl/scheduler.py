@@ -197,6 +197,7 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     existed = db_path.exists()
     conn = sqlite3.connect(str(db_path))
     try:
+        conn.execute("PRAGMA secure_delete = ON")
         conn.executescript(_SCHED_SCHEMA)
         if not existed and os.name != "nt":
             with contextlib.suppress(OSError):
@@ -469,6 +470,28 @@ def clear_scheduled_runs(config: AppConfig, task_id: int) -> int:
     with _connect(db) as conn:
         cur = conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
         return max(0, int(cur.rowcount))
+
+
+def clear_all_schedules(config: AppConfig) -> tuple[int, int]:
+    """Physically delete all scheduled tasks and their run histories, then VACUUM."""
+    db = schedules_db_path(config)
+    if not db.is_file():
+        return 0, 0
+    with _connect(db) as conn:
+        r_cur = conn.execute("DELETE FROM scheduled_runs")
+        t_cur = conn.execute("DELETE FROM scheduled_tasks")
+        tasks_del = max(0, int(t_cur.rowcount))
+        runs_del = max(0, int(r_cur.rowcount))
+    try:
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        pass
+    return tasks_del, runs_del
 
 
 def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = True) -> ScheduledRun:

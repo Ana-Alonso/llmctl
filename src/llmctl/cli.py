@@ -126,6 +126,7 @@ ALL_KNOWN_COMMANDS = [
     "logs",
     "config",
     "tunnel",
+    "data",
     "service",
     "profile",
     "server",
@@ -380,6 +381,13 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Abrir túnel SSH seguro al homelab configurado",
                         "Open a secure SSH tunnel to your configured homelab",
+                    ),
+                ),
+                (
+                    "data [acción]",
+                    tr(
+                        "Control total de tus datos: ver rutas, exportar ZIP, importar o purgar",
+                        "Full data control: inspect paths, export ZIP, import, or purge",
                     ),
                 ),
                 (
@@ -1231,6 +1239,52 @@ def _build_parser() -> argparse.ArgumentParser:
     p_tun.add_argument("--local-port", type=int, help="Puerto local (default: puerto de config)")
     p_tun.add_argument("--remote-port", type=int, help="Puerto remoto (default: puerto de config)")
     p_tun.add_argument("--ssh-port", type=int, help="Puerto SSH remoto (default: 22)")
+
+    # data (privacy & full user data sovereignty)
+    p_data = sub.add_parser(
+        "data",
+        parents=[shared],
+        help="Control total de tus datos locales (info, exportar ZIP, importar o purgar)",
+    )
+    data_sub = p_data.add_subparsers(dest="data_cmd", metavar="<acción>")
+    data_sub.add_parser(
+        "info", parents=[shared], help="Ver rutas exactas, tamaños y conteos de tus datos locales"
+    )
+    p_d_exp = data_sub.add_parser(
+        "export", parents=[shared], help="Exportar todos tus datos a un archivo .zip portable"
+    )
+    p_d_exp.add_argument(
+        "-o", "--out", dest="export_out", default="llmctl-mis-datos.zip", help="Ruta del ZIP"
+    )
+    p_d_exp.add_argument(
+        "--include-secrets",
+        action="store_true",
+        help="Incluir tokens/env de MCPs (por defecto se redactan por seguridad)",
+    )
+    p_d_imp = data_sub.add_parser(
+        "import", parents=[shared], help="Importar datos desde un ZIP exportado previamente"
+    )
+    p_d_imp.add_argument("zip_path", help="Ruta al archivo .zip exportado")
+    p_d_prg = data_sub.add_parser(
+        "purge",
+        parents=[shared],
+        help="Borrar físicamente datos de las BBDD (con VACUUM y secure_delete)",
+    )
+    p_d_prg.add_argument(
+        "scopes",
+        nargs="+",
+        choices=[
+            "conversations",
+            "projects",
+            "research",
+            "memory",
+            "schedules",
+            "mcps",
+            "notifications",
+            "all",
+        ],
+        help="Categoría(s) a borrar permanentemente (o 'all' para todo)",
+    )
 
     # service management
     p_svc = sub.add_parser(
@@ -2433,6 +2487,132 @@ def _cmd_tunnel(
     return int(proc.returncode)
 
 
+def _cmd_data(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Full user data sovereignty CLI: info, export ZIP, import ZIP, and physical purge."""
+    from llmctl.privacy import (
+        export_user_data_zip,
+        get_data_inventory,
+        import_user_data_zip,
+        purge_user_data,
+    )
+
+    action = getattr(args, "data_cmd", None) or "info"
+    if action == "info":
+        inv = get_data_inventory(config)
+        if console.json_mode:
+            console.emit_json(inv)
+            return 0
+        console.header(tr("Privacidad y tus datos locales", "Privacy & your local data"))
+        console.info(
+            tr(
+                "100% local · 0 telemetría. Eres propietario total de estos archivos:",
+                "100% local · 0 telemetry. You own all of these files completely:",
+            )
+        )
+        rows = [
+            [
+                str(f["label"]),
+                f"{int(f['size_bytes']) / 1024:.1f} KiB" if f["exists"] else "-",
+                str(f["path"]),
+            ]
+            for f in inv["files"]
+        ]
+        console.print_table(
+            [tr("ALMACÉN", "STORE"), tr("TAMAÑO", "SIZE"), tr("RUTA", "PATH")], rows
+        )
+        c = inv["counts"]
+        console.info(
+            f"Conversaciones: {c['conversations_total']} · Proyectos: {c['projects']} · "
+            f"Recuerdos: {c['memory_facts']} · Tareas: {c['scheduled_tasks']} "
+            f"({c['scheduled_runs']} ejecuciones) · Informes: {c['research_reports']} · "
+            f"MCPs: {c['mcp_servers']}"
+        )
+        return 0
+
+    if action == "export":
+        out_path = Path(args.export_out).expanduser()
+        zip_bytes = export_user_data_zip(config, include_secrets=bool(args.include_secrets))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(zip_bytes)
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "ok": True,
+                    "path": str(out_path),
+                    "size_bytes": len(zip_bytes),
+                    "secrets_redacted": not bool(args.include_secrets),
+                }
+            )
+        else:
+            console.ok(
+                tr(
+                    "Datos exportados a {p} ({kb:.1f} KiB).",
+                    "User data exported to {p} ({kb:.1f} KiB).",
+                    p=out_path,
+                    kb=len(zip_bytes) / 1024,
+                )
+            )
+        return 0
+
+    if action == "import":
+        src_path = Path(args.zip_path).expanduser()
+        if not src_path.is_file():
+            console.error(tr("Archivo no encontrado: {p}", "File not found: {p}", p=src_path))
+            return 1
+        try:
+            imported = import_user_data_zip(config, src_path.read_bytes())
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "imported": imported})
+        else:
+            console.ok(
+                tr(
+                    "Importación completada: {p} proyectos, {c} conversaciones, "
+                    "{m} recuerdos, {s} tareas.",
+                    "Import complete: {p} projects, {c} conversations, {m} facts, {s} schedules.",
+                    p=imported["projects"],
+                    c=imported["conversations"],
+                    m=imported["memory_facts"],
+                    s=imported["schedules"],
+                )
+            )
+        return 0
+
+    if action == "purge":
+        scopes = list(args.scopes or [])
+        if not console.assume_yes and not console.json_mode:
+            ok = console.confirm(
+                tr(
+                    "¿Borrar físicamente y de forma irreversible [{s}] de disco y BBDD?",
+                    "Permanently and irreversibly purge [{s}] from disk and databases?",
+                    s=", ".join(scopes),
+                ),
+                default=False,
+            )
+            if not ok:
+                console.info(tr("Operación cancelada.", "Cancelled."))
+                return 0
+        try:
+            purged = purge_user_data(config, scopes)
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "purged": purged})
+        else:
+            console.ok(
+                tr(
+                    "Borrado físico completado (secure_delete + VACUUM).",
+                    "Physical purge complete (secure_delete + VACUUM).",
+                )
+            )
+        return 0
+
+    return 1
+
+
 def _cmd_config(
     config: AppConfig,
     console: Console,
@@ -3549,6 +3729,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 remote_port=args.remote_port,
                 ssh_port=args.ssh_port,
             )
+
+        if cmd == "data":
+            return _cmd_data(config, console, args)
 
         if cmd == "service":
             if args.action == "install" and (args.web_proxy or args.no_web_proxy):
