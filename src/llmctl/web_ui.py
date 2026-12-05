@@ -93,7 +93,12 @@ from llmctl.scheduler import (
     schedules_db_path,
     toggle_scheduled_task,
 )
-from llmctl.service.base import build_server_argv, try_api_unload
+from llmctl.service.base import (
+    build_server_argv,
+    load_model_via_api,
+    try_api_unload,
+    unload_model_via_api,
+)
 from llmctl.service.systemd import SystemdBackend
 from llmctl.tester import list_deep_research_models
 from llmctl.ui import Console
@@ -768,66 +773,20 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not alias:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model alias"})
                     return
-                load_url = f"{state.config.api_root}/models/load"
-                try:
-                    request_json(
-                        load_url,
-                        method="POST",
-                        payload={"model": alias},
-                        token=state.config.api_key,
-                        timeout=300.0,
-                    )
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "model": alias,
-                            "detail": tr(
-                                "Modelo {m} cargado en VRAM.",
-                                "Model {m} loaded into VRAM.",
-                                m=alias,
-                            ),
-                            "hardware": _compact_hardware_vram(),
-                        },
-                    )
-                    return
-                except HttpError as exc:
-                    if exc.status in {404, 405, 501}:
-                        try:
-                            request_json(
-                                state.config.chat_completions_url,
-                                method="POST",
-                                payload={
-                                    "model": alias,
-                                    "messages": [{"role": "user", "content": "hi"}],
-                                    "max_tokens": 1,
-                                    "stream": False,
-                                },
-                                token=state.config.api_key,
-                                timeout=300.0,
-                            )
-                            self._send_json(
-                                HTTPStatus.OK,
-                                {
-                                    "ok": True,
-                                    "model": alias,
-                                    "detail": tr(
-                                        "Modelo {m} cargado en VRAM.",
-                                        "Model {m} loaded into VRAM.",
-                                        m=alias,
-                                    ),
-                                    "hardware": _compact_hardware_vram(),
-                                },
-                            )
-                            return
-                        except HttpError as exc2:
-                            self._send_json(
-                                HTTPStatus.BAD_GATEWAY,
-                                {"ok": False, "error": str(exc2)},
-                            )
-                            return
-                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
-                    return
+                ok, detail = load_model_via_api(
+                    state.config, alias, timeout=300.0, requester=request_json
+                )
+                self._send_json(
+                    HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
+                    {
+                        "ok": ok,
+                        "model": alias,
+                        "detail": detail,
+                        **({} if ok else {"error": detail}),
+                        "hardware": _compact_hardware_vram(),
+                    },
+                )
+                return
 
             if path == "/api/models/unload":
                 unload_all = bool(body.get("all", False))
@@ -839,30 +798,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         {"ok": ok, "detail": detail, "hardware": _compact_hardware_vram()},
                     )
                     return
-                unload_url = f"{state.config.api_root}/models/unload"
-                try:
-                    request_json(
-                        unload_url,
-                        method="POST",
-                        payload={"model": alias},
-                        token=state.config.api_key,
-                        timeout=20.0,
-                    )
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "model": alias,
-                            "detail": tr(
-                                "Modelo {m} descargado de VRAM.",
-                                "Model {m} unloaded from VRAM.",
-                                m=alias,
-                            ),
-                            "hardware": _compact_hardware_vram(),
-                        },
-                    )
-                except HttpError as exc:
-                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+                ok, detail = unload_model_via_api(
+                    state.config, alias, timeout=20.0, requester=request_json
+                )
+                self._send_json(
+                    HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
+                    {
+                        "ok": ok,
+                        "model": alias,
+                        "detail": detail,
+                        **({} if ok else {"error": detail}),
+                        "hardware": _compact_hardware_vram(),
+                    },
+                )
                 return
 
             if path == "/api/chat":

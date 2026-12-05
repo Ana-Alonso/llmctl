@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.8.2] - 2026-12-05
+
+### Added
+- **Per-Model CLI VRAM Control (`llmctl load [alias]` & `llmctl unload [alias | --all]`)**:
+  - `llmctl load [alias]` loads a specific preset into VRAM via router `/models/load` (with automatic 1-token `/v1/chat/completions` fallback and interactive picker when `<alias>` is omitted).
+  - `llmctl unload [alias | --all]` unloads a specific model from VRAM via `/models/unload`, opens an interactive picker of currently loaded models when `<alias>` is omitted in a TTY, or frees all models with `--all` (while preserving `llmctl free` and non-interactive `llmctl unload` backwards compatibility).
+  - Added `load` and `unload` to grouped CLI help, command suggestions, and Bash/Zsh/Fish/PowerShell completions, backed by shared API helpers (`load_model_via_api`, `unload_model_via_api`, `list_loaded_router_models`) reused by both the CLI and Web UI.
+
 ## [0.8.1] - 2026-12-05
 
 ### Added

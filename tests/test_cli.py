@@ -258,3 +258,103 @@ def test_cli_skill_run_test_human_and_rm_interactive(
 
     # clean when empty
     assert cli.main(["clean", "--ini", str(ini)]) == 0
+
+
+def test_cli_load_and_unload_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from llmctl.http_client import HttpError
+    from llmctl.service import base as svc_base
+
+    ini = tmp_path / "models.ini"
+    add_preset(ini, "gemma-4", "ggml-org/gemma-4:Q4_K_M")
+
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def _fake_req(url: str, **kw: object) -> dict[str, object]:
+        payload = kw.get("payload")
+        calls.append((url, payload if isinstance(payload, dict) else {}))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(svc_base, "request_json", _fake_req)
+
+    # 1. llmctl load <alias> (human + --json)
+    assert cli.main(["load", "gemma-4", "--ini", str(ini)]) == 0
+    assert calls[-1][0].endswith("/models/load")
+    assert calls[-1][1] == {"model": "gemma-4"}
+
+    capsys.readouterr()
+    assert cli.main(["load", "gemma-4", "--json", "--ini", str(ini)]) == 0
+    out_load = json.loads(capsys.readouterr().out)
+    assert out_load["ok"] is True
+    assert out_load["alias"] == "gemma-4"
+
+    # 2. llmctl load fallback on HTTP 404 -> /v1/chat/completions
+    def _fake_load_404(url: str, **kw: object) -> dict[str, object]:
+        payload = kw.get("payload")
+        calls.append((url, payload if isinstance(payload, dict) else {}))
+        if url.endswith("/models/load"):
+            raise HttpError("not found", url=url, status=404)
+        return {"choices": [{"message": {"content": "hi"}}]}
+
+    monkeypatch.setattr(svc_base, "request_json", _fake_load_404)
+    assert cli.main(["load", "gemma-4", "--ini", str(ini)]) == 0
+    assert calls[-1][0].endswith("/v1/chat/completions")
+
+    # 3. llmctl load error path
+    def _fake_err(url: str, **_kw: object) -> dict[str, object]:
+        raise HttpError("server down", url=url, status=503)
+
+    monkeypatch.setattr(svc_base, "request_json", _fake_err)
+    assert cli.main(["load", "gemma-4", "--ini", str(ini)]) == 1
+
+    # 4. llmctl unload <alias> (human + --json + error)
+    monkeypatch.setattr(svc_base, "request_json", _fake_req)
+    assert cli.main(["unload", "gemma-4", "--ini", str(ini)]) == 0
+    assert calls[-1][0].endswith("/models/unload")
+    assert calls[-1][1] == {"model": "gemma-4"}
+
+    capsys.readouterr()
+    assert cli.main(["unload", "gemma-4", "--json", "--ini", str(ini)]) == 0
+    out_ul = json.loads(capsys.readouterr().out)
+    assert out_ul["ok"] is True
+    assert out_ul["alias"] == "gemma-4"
+
+    monkeypatch.setattr(svc_base, "request_json", _fake_err)
+    assert cli.main(["unload", "gemma-4", "--ini", str(ini)]) == 1
+
+    # 5. llmctl unload --all & non-interactive llmctl unload -> delegates to free_vram
+    freed: list[str] = []
+    monkeypatch.setattr(cli, "_cmd_service_action", lambda _c, _con, act: freed.append(act) or 0)
+    assert cli.main(["unload", "--all", "--ini", str(ini)]) == 0
+    assert cli.main(["unload", "--ini", str(ini)]) == 0
+    assert freed == ["free_vram", "free_vram"]
+
+    # 6. Interactive unload picker: empty -> ok, model picked -> unload API, __ALL__ -> free_vram
+    monkeypatch.setattr(cli.Console, "is_interactive", lambda _self: True)
+    monkeypatch.setattr(cli, "list_loaded_router_models", lambda _c, timeout=4.0: (True, []))
+    assert cli.main(["unload", "--ini", str(ini)]) == 0
+
+    monkeypatch.setattr(
+        cli, "list_loaded_router_models", lambda _c, timeout=4.0: (True, ["gemma-4"])
+    )
+    monkeypatch.setattr(cli.Console, "select", lambda _self, _t, _o: "gemma-4")
+    monkeypatch.setattr(svc_base, "request_json", _fake_req)
+    assert cli.main(["unload", "--ini", str(ini)]) == 0
+    assert calls[-1][0].endswith("/models/unload")
+
+    monkeypatch.setattr(cli.Console, "select", lambda _self, _t, _o: "__ALL__")
+    assert cli.main(["unload", "--ini", str(ini)]) == 0
+    assert len(freed) == 3
+
+    # 7. Completions & grouped help include load & unload
+    capsys.readouterr()
+    assert cli.main(["help"]) == 0
+    help_txt = capsys.readouterr().out
+    assert "load [alias]" in help_txt
+    assert "unload [alias]" in help_txt
+    for sh in ("bash", "zsh", "fish", "powershell"):
+        capsys.readouterr()
+        assert cli.main(["completion", sh]) == 0
+        comp = capsys.readouterr().out
+        assert "load" in comp and "unload" in comp

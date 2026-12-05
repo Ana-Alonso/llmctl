@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.1-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.1_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.2-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.2_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 
@@ -88,7 +88,7 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
 
 ## Comandos principales
 
-> Consejo: si omites `<alias>` en `pull`, `test`, `chat`, `rm`, `show`, `inspect`, `tune` o `set`, se abre un selector interactivo con flechas y filtrado en vivo. Flags globales: `--lang auto|en|es`, `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url` y `--api-key`.
+> Consejo: si omites `<alias>` en `load`, `unload`, `pull`, `test`, `chat`, `rm`, `show`, `inspect`, `tune` o `set`, se abre un selector interactivo con flechas y filtrado en vivo. Flags globales: `--lang auto|en|es`, `--json`, `-q/--quiet`, `-v/--verbose`, `--no-color`, `--yes`, `--profile`, `--api-url` y `--api-key`.
 
 - **Inicio y configuración:**
   - `llmctl init` — Asistente guiado de primera ejecución (hardware, `config.toml`, `models.ini`, `llama-server`, importación de Ollama o alta en HF y autocompletado)
@@ -104,6 +104,8 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
   - `llmctl rm [alias]` — Elimina un preset (`-i` interactivo, `--purge` borra caché solo si ningún otro preset comparte el repo)
   - `llmctl ls` — Lista presets (HF y locales) y tamaño de caché (`--json`, `--names-only`)
   - `llmctl ps` — Lista modelos cargados y disponibles en el router (`--json`)
+  - `llmctl load [alias]` — Carga un modelo concreto en VRAM vía `/models/load` (con selector interactivo, `--json`)
+  - `llmctl unload [alias | --all]` — Descarga un modelo concreto (o todos con `--all`) de la VRAM (`--json`)
   - `llmctl pull [alias]` — Pre-descarga y carga un modelo vía `llama-server` con spinner de progreso en vivo
   - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
 - **Deep Research, Web UI local, Tareas Programadas y MCPs (sin dependencias externas):**
