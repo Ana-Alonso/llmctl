@@ -36,10 +36,10 @@ def test_user_memory_crud_dedup_and_learning(
     assert user_context.load_user_memory(cfg).facts == []
     assert user_context.build_user_context_prompt(cfg) == ""
 
-    f1 = user_context.add_user_fact(cfg, "Usa Fedora Linux", category="tecnologia")
+    f1 = user_context.add_user_fact(cfg, "Usa Linux en escritorio", category="tecnologia")
     assert f1 is not None
     # Duplicate or substring must be ignored
-    assert user_context.add_user_fact(cfg, "usa fedora linux", category="tecnologia") is None
+    assert user_context.add_user_fact(cfg, "usa linux en escritorio", category="tecnologia") is None
 
     mem_path = user_context.user_memory_path(cfg)
     assert mem_path.is_file()
@@ -47,7 +47,7 @@ def test_user_memory_crud_dedup_and_learning(
         assert stat.S_IMODE(mem_path.stat().st_mode) == 0o600
 
     prompt_blk = user_context.build_user_context_prompt(cfg)
-    assert "Usa Fedora Linux" in prompt_blk
+    assert "Usa Linux en escritorio" in prompt_blk
 
     # Disabled memory produces empty context prompt and skips learning
     user_context.set_user_memory_enabled(cfg, False)
@@ -218,7 +218,7 @@ def test_web_ui_v090_memory_projects_mcp_catalog_and_run_deletion(
         st_mf, mf = _req(
             "/api/memory/facts",
             method="POST",
-            body={"text": "Usa RTX 4060 Laptop", "category": "tecnologia"},
+            body={"text": "Usa GPU dedicada de 8 GB", "category": "tecnologia"},
         )
         assert st_mf == 201
         fact_id = mf["fact"]["id"]
@@ -269,7 +269,7 @@ def test_web_ui_v090_memory_projects_mcp_catalog_and_run_deletion(
         sys_msg = captured_payloads[-1]["messages"][0]
         assert sys_msg["role"] == "system"
         assert "Proyecto Alpha" in sys_msg["content"]
-        assert "Usa RTX 4060 Laptop" in sys_msg["content"]
+        assert "Usa GPU dedicada de 8 GB" in sys_msg["content"]
 
         # Ephemeral chat outside project -> does NOT inject user memory
         req_temp = urllib.request.Request(

@@ -61,7 +61,7 @@ def test_cascade_deletion_removes_db_rows_and_memory_context(
         cfg, "Vive en Bilbao", category="perfil", source_conv_id="conv_del_1"
     )
     user_context.add_user_fact(
-        cfg, "Usa Fedora Linux", category="tecnologia", source_conv_id="keep"
+        cfg, "Usa Linux en escritorio", category="tecnologia", source_conv_id="keep"
     )
     assert "Bilbao" in user_context.build_user_context_prompt(cfg)
 
@@ -69,7 +69,7 @@ def test_cascade_deletion_removes_db_rows_and_memory_context(
     assert history.get_web_conversation(cfg, "conv_del_1") is None
     mem_prompt = user_context.build_user_context_prompt(cfg)
     assert "Bilbao" not in mem_prompt
-    assert "Fedora Linux" in mem_prompt
+    assert "Linux en escritorio" in mem_prompt
 
     # 2. Project + its conversations + learned facts linked to those conversations
     proj = history.create_project(cfg, name="Proyecto Secreto", instructions="Contexto secreto.")
