@@ -1030,6 +1030,18 @@ SPA_HTML = r"""<!DOCTYPE html>
               <span>Subir archivos o imágenes</span>
             </span>
           </button>
+          <button class="pop-item" id="uploadFolderTrigger">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Adjuntar carpeta local (ruta mixta)</span>
+            </span>
+          </button>
+          <button class="pop-item" id="attachPathTrigger">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
+              <span>Explorar ruta del servidor (@)</span>
+            </span>
+          </button>
           <div class="pop-sep"></div>
           <button class="pop-item" id="drToggleItem">
             <span class="pop-item-left">
@@ -1076,10 +1088,12 @@ SPA_HTML = r"""<!DOCTYPE html>
 
         <div class="popover models-popover" id="modelsMenu"></div>
         <div class="popover slash-popover" id="slashMenu"></div>
+        <div class="popover slash-popover" id="atMenu"></div>
 
         <div class="composer" id="composer">
           <input type="file" id="fileInput" multiple style="display:none" />
-          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje, /mcp o arrastra PDF, DOCX, MD, imágenes..."></textarea>
+          <input type="file" id="folderInput" webkitdirectory directory multiple style="display:none" />
+          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje... Usa @ para adjuntar archivos/carpetas (locales o servidor) y / para MCPs o /learn"></textarea>
           <div class="composer-toolbar">
             <div class="toolbar-left">
               <button class="tool-pill icon-only" id="plusBtn" title="Herramientas">
@@ -1508,6 +1522,10 @@ SPA_HTML = r"""<!DOCTYPE html>
               <label>API Key Bearer (opcional)</label>
               <input class="clean-input" id="nodeKeyInput" type="password" placeholder="tu-api-key-opcional" />
             </div>
+            <div class="field">
+              <label>SSH para rutas mixtas @nodo:/ruta (opcional)</label>
+              <input class="clean-input" id="nodeSshInput" placeholder="ej: usuario@portatil" />
+            </div>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
             <button type="button" class="btn btn-primary" id="saveNodeBtn">Añadir y probar</button>
@@ -1612,6 +1630,13 @@ const state = {
   slashItems: [],
   slashIdx: 0,
   slashOpen: false,
+  atItems: [],
+  atIdx: 0,
+  atOpen: false,
+  atQuery: '',
+  atStart: -1,
+  atEnd: -1,
+  atDebounce: null,
   memoryEnabled: true,
   memoryFacts: [],
   openSchedRuns: {},
@@ -2230,6 +2255,84 @@ async function uploadFiles(fileList) {
     renderChips();
     showToast(`Adjuntado: ${file.name}`);
   }
+}
+
+async function uploadLocalFolder(fileList, explicitFolderName = '') {
+  const SKIP_PARTS = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv', 'dist', 'build', 'target']);
+  const arr = Array.from(fileList || []);
+  if (!arr.length) return;
+  let folderName = explicitFolderName;
+  const payloadFiles = [];
+  for (const file of arr) {
+    const rel = String(file.webkitRelativePath || file.relativePath || file.name).replace(/^\/+/, '');
+    const parts = rel.split('/');
+    if (!folderName && parts.length > 1) folderName = parts[0];
+    if (parts.some(p => SKIP_PARTS.has(p) || (p.startsWith('.') && p !== '.'))) continue;
+    if (file.size > 5 * 1024 * 1024) continue;
+    if (payloadFiles.length >= 40) break;
+    const b64 = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = reject;
+      fr.readAsDataURL(file);
+    });
+    payloadFiles.push({ rel_path: parts.length > 1 ? parts.slice(1).join('/') : rel, content_b64: b64 });
+  }
+  if (!payloadFiles.length) return showToast('No se encontraron archivos legibles en la carpeta', 'err');
+  showToast(`Leyendo carpeta local ${folderName || 'carpeta'} (${payloadFiles.length} archivos)...`);
+  const res = await fetch('/api/attachments/folder', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_name: folderName || 'carpeta-local', files: payloadFiles }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || 'Error adjuntando carpeta local', 'err');
+  state.attachments.push(...(data.attachments || []));
+  renderChips();
+  showToast(`Carpeta local adjuntada: ${folderName || 'carpeta-local'}`);
+}
+
+async function attachServerPath(rawPath) {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return;
+  const res = await fetch('/api/attachments/path', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: clean }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || `Error leyendo ${clean}`, 'err');
+  state.attachments.push(...(data.attachments || []));
+  renderChips();
+  showToast(`Adjuntado al contexto: ${clean}`);
+}
+
+async function collectDroppedEntryFiles(entry, prefix = '') {
+  if (entry.isFile) {
+    return new Promise((resolve) => {
+      entry.file((file) => {
+        try { Object.defineProperty(file, 'relativePath', { value: prefix ? `${prefix}/${file.name}` : file.name }); } catch (_) {}
+        resolve([file]);
+      }, () => resolve([]));
+    });
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    const out = [];
+    const readBatch = () => new Promise((resolve) => {
+      reader.readEntries(async (entries) => {
+        if (!entries.length) return resolve();
+        for (const child of entries) {
+          const nested = await collectDroppedEntryFiles(child, prefix ? `${prefix}/${entry.name}` : entry.name);
+          out.push(...nested);
+          if (out.length >= 60) break;
+        }
+        await readBatch();
+        resolve();
+      }, () => resolve());
+    });
+    await readBatch();
+    return out;
+  }
+  return [];
 }
 
 async function downloadExport(markdown, title, fmt) {
@@ -2926,13 +3029,15 @@ async function loadMcps() {
   renderModelsUI();
 }
 
-function findExistingMcp(item) {
+function findExistingMcps(item) {
   const iSlug = (item.slug || '').toLowerCase();
   const iName = (item.name || '').toLowerCase();
-  return state.mcpServers.find(s =>
-    (iSlug && (s.slug || '').toLowerCase() === iSlug) ||
-    (s.name || '').toLowerCase() === iName
-  ) || null;
+  return state.mcpServers.filter(s => {
+    const sSlug = (s.slug || '').toLowerCase();
+    const sName = (s.name || '').toLowerCase();
+    return (iSlug && (sSlug === iSlug || sSlug.startsWith(`${iSlug}-`))) ||
+      sName === iName || sName.startsWith(`${iName} `);
+  });
 }
 
 function renderMcpCatalog() {
@@ -2941,7 +3046,9 @@ function renderMcpCatalog() {
   grid.innerHTML = '';
   const items = state.mcpCatalog.filter(c => state.mcpCatFilter === 'all' || c.category === state.mcpCatFilter);
   for (const item of items) {
-    const existing = findExistingMcp(item);
+    const matches = findExistingMcps(item);
+    const existing = matches[0] || null;
+    const allowMultiple = Boolean(item.allow_multiple);
     const isConnected = Boolean(existing && existing.last_status === 'connected');
     const isHttp = (item.transport || 'stdio') === 'http';
     const card = document.createElement('div');
@@ -2951,20 +3058,25 @@ function renderMcpCatalog() {
       ? `<span class="tag-soft ok">${escHtml(rtLabel)}</span>`
       : `<span class="tag-soft warn" title="Instala ${escHtml(rtLabel)} en tu sistema">${escHtml(rtLabel)}</span>`;
     const fields = Array.isArray(item.fields) && item.fields.length ? item.fields : null;
-    const isMultiField = Boolean(fields && fields.length > 1 && !existing);
+    const showForm = allowMultiple || !existing;
+    const isMultiField = Boolean(fields && fields.length > 1 && showForm);
     let footHtml = '';
-    if (isConnected) {
+    if (isConnected && !allowMultiple) {
       const slugLbl = existing.slug || item.slug || '';
       footHtml = `<span class="tag-soft ok">Conectado · ${existing.tool_count || 0} herramientas</span>` +
         (slugLbl ? `<span class="tool-badge">/${escHtml(slugLbl)}</span>` : '');
-    } else if (existing) {
+    } else if (existing && !allowMultiple) {
       footHtml = `<span class="tag-soft warn">Guardado (desconectado)</span>
         <button type="button" class="btn btn-sm btn-primary cat-reconnect-btn">Reconectar</button>`;
     } else if (fields) {
+      const existingBanner = matches.length
+        ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;"><span class="tag-soft ok">${matches.length} configurada(s)</span>${matches.slice(0, 3).map(m => `<span class="tool-badge">/${escHtml(m.slug)}</span>`).join('')}</div>`
+        : '';
       const inputsHtml = fields.map((f, idx) =>
         `<input class="clean-input cat-field-in" data-idx="${idx}" type="${f.secret ? 'password' : 'text'}" placeholder="${escHtml(f.placeholder || f.label)}" title="${escHtml(f.label)}" />`
       ).join('');
-      footHtml = `${inputsHtml}<button type="button" class="btn btn-sm btn-primary cat-connect-btn">Conectar</button>`;
+      const btnLbl = matches.length ? '+ Añadir otra' : 'Conectar';
+      footHtml = `${existingBanner}${inputsHtml}<button type="button" class="btn btn-sm btn-primary cat-connect-btn">${btnLbl}</button>`;
     } else {
       const inputHtml = item.requires_input
         ? `<input class="clean-input cat-in" type="${item.input_kind === 'env' ? 'password' : 'text'}" placeholder="${escHtml(item.input_placeholder || item.input_label)}" title="${escHtml(item.input_label)}" />`
@@ -3006,6 +3118,8 @@ function renderMcpCatalog() {
         const env = {};
         const headers = {};
         let url = '';
+        let nameSuffix = '';
+        let firstPathVal = '';
         if (fields && fieldInputs.length) {
           for (let idx = 0; idx < fields.length; idx++) {
             const f = fields[idx];
@@ -3017,10 +3131,22 @@ function renderMcpCatalog() {
               return;
             }
             if (!v) continue;
-            if (f.kind === 'url') url = v;
+            if (f.kind === 'name_suffix') nameSuffix = v;
+            else if (f.kind === 'url') url = v;
             else if (f.kind === 'env' && f.key) env[f.key] = v;
-            else if (f.kind === 'arg') args.push(v);
-            else if (f.kind === 'bearer') {
+            else if (f.kind === 'arg') {
+              args.push(v);
+              if (!firstPathVal) firstPathVal = v;
+            } else if (f.kind === 'multi_arg') {
+              const parts = v.split(/[\r\n,;]+/).map(x => x.trim()).filter(Boolean);
+              if (!parts.length && f.required) {
+                if (el) el.focus();
+                showToast(`Introduce: ${f.label}`, 'err');
+                return;
+              }
+              args.push(...parts);
+              if (!firstPathVal && parts[0]) firstPathVal = parts[0];
+            } else if (f.kind === 'bearer') {
               headers[f.key || 'Authorization'] = v.toLowerCase().startsWith('bearer ') ? v : `Bearer ${v}`;
             }
           }
@@ -3037,11 +3163,18 @@ function renderMcpCatalog() {
             else if (item.input_kind === 'url') url = val;
           }
         }
+        let finalName = item.name;
+        if (nameSuffix) {
+          finalName = `${item.name} ${nameSuffix}`;
+        } else if (allowMultiple && matches.length) {
+          const baseLeaf = firstPathVal.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || String(matches.length + 1);
+          finalName = `${item.name} ${baseLeaf}`;
+        }
         btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
         const r = await fetch('/api/mcps', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            name: item.name,
+            name: finalName,
             transport: item.transport || 'stdio',
             command: isHttp ? '' : item.command,
             args: isHttp ? [] : args,
@@ -3052,12 +3185,12 @@ function renderMcpCatalog() {
           }),
         });
         const d = await r.json();
-        btn.disabled = false; btn.textContent = (item.requires_input || fields) ? 'Conectar' : 'Conectar ahora';
+        btn.disabled = false; btn.textContent = matches.length ? '+ Añadir otra' : ((item.requires_input || fields) ? 'Conectar' : 'Conectar ahora');
         if (!r.ok) return showToast(d.error || 'Error conectando MCP', 'err');
         if (inp) inp.value = '';
         for (const el of fieldInputs) el.value = '';
         const ok = d.server && d.server.last_status === 'connected';
-        showToast(ok ? `${item.name} conectado (${d.server.tool_count} herramientas)` : `${item.name} guardado (${d.server?.last_error || 'sin conexión'})`, ok ? 'ok' : 'err');
+        showToast(ok ? `${finalName} conectado (${d.server.tool_count} herramientas)` : `${finalName} guardado (${d.server?.last_error || 'sin conexión'})`, ok ? 'ok' : 'err');
         loadMcps();
       };
     }
@@ -3104,6 +3237,7 @@ function renderMcps() {
       toolsHtml += `<button type="button" class="tool-more-btn mcp-tools-toggle">${expanded ? 'Ver menos' : `Leer más (+${hiddenCount})`}</button>`;
     }
     const testBtnHtml = isConnected ? '' : '<button class="btn btn-sm mcp-test">Conectar</button>';
+    const addPathBtnHtml = s.transport === 'stdio' ? '<button class="btn btn-sm mcp-add-path" title="Añadir otra carpeta o ruta permitida">+ Ruta</button>' : '';
     card.innerHTML = `
       <div class="item-top">
         <div>
@@ -3120,10 +3254,26 @@ function renderMcps() {
         </div>
         <div class="item-actions">
           <label class="switch" title="Activar en chat"><input type="checkbox" ${s.enabled ? 'checked' : ''} class="mcp-tog" /><span class="slider"></span></label>
+          ${addPathBtnHtml}
           ${testBtnHtml}
           <button class="btn btn-sm btn-danger mcp-del">${ICONS.trash}</button>
         </div>
       </div>`;
+    const addPathBtn = card.querySelector('.mcp-add-path');
+    if (addPathBtn) {
+      addPathBtn.onclick = async () => {
+        const raw = prompt(`Añadir nueva(s) ruta(s) a «${s.name}» (separadas por coma):`, '/home/usuario/carpeta');
+        if (!raw || !raw.trim()) return;
+        const r = await fetch(`/api/mcps/${s.id}/paths`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths: raw.trim(), auto_connect: true }),
+        });
+        const d = await r.json();
+        if (!r.ok) return showToast(d.error || 'No se pudo añadir la ruta', 'err');
+        showToast(`Ruta añadida a ${s.name}`);
+        loadMcps();
+      };
+    }
     card.querySelector('.mcp-tog').onchange = async (e) => {
       await fetch(`/api/mcps/${s.id}/toggle`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3558,6 +3708,195 @@ function updateSlashMenu() {
   renderSlashMenu();
 }
 
+/* @ File, Folder & Mixed-Path Autocomplete Menu */
+function closeAtMenu() {
+  state.atOpen = false;
+  state.atItems = [];
+  state.atIdx = 0;
+  state.atStart = -1;
+  state.atEnd = -1;
+  $('atMenu')?.classList.remove('open');
+}
+
+function removeAtTokenFromInput(replacement = '') {
+  const ta = $('promptInput');
+  if (state.atStart < 0 || state.atEnd < state.atStart) return;
+  const before = ta.value.slice(0, state.atStart);
+  const after = ta.value.slice(state.atEnd);
+  ta.value = `${before}${replacement}${after}`;
+  const newPos = before.length + replacement.length;
+  ta.setSelectionRange(newPos, newPos);
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+  ta.focus();
+}
+
+async function applyAtItem(item, { navigateOnly = false } = {}) {
+  if (!item) return;
+  if (item.action === 'local_files') {
+    removeAtTokenFromInput('');
+    closeAtMenu();
+    $('fileInput').click();
+    return;
+  }
+  if (item.action === 'local_folder') {
+    removeAtTokenFromInput('');
+    closeAtMenu();
+    $('folderInput').click();
+    return;
+  }
+  if (item.action === 'nav_dir' || (navigateOnly && item.kind === 'dir')) {
+    const nextToken = `@${item.display_path}`;
+    removeAtTokenFromInput(nextToken);
+    updateAtMenu();
+    return;
+  }
+  if (item.action === 'attach_path') {
+    removeAtTokenFromInput('');
+    closeAtMenu();
+    await attachServerPath(item.path);
+  }
+}
+
+function renderAtMenu() {
+  const menu = $('atMenu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'slash-head';
+  head.innerHTML = '<span>Adjuntar archivo o carpeta (@)</span><span>Tab abrir · Enter adjuntar</span>';
+  menu.appendChild(head);
+  state.atItems.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = `slash-item ${idx === state.atIdx ? 'active' : ''}`;
+    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;';
+    const left = document.createElement('span');
+    left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;';
+    left.innerHTML = `<span class="slash-cmd">${escHtml(item.label)}</span><span class="slash-desc">${escHtml(item.desc || '')}</span>`;
+    row.appendChild(left);
+    if (item.kind === 'dir' && item.path) {
+      const attBtn = document.createElement('button');
+      attBtn.type = 'button';
+      attBtn.className = 'btn btn-sm';
+      attBtn.textContent = 'Adjuntar';
+      attBtn.onmousedown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        applyAtItem({ action: 'attach_path', path: item.path });
+      };
+      row.appendChild(attBtn);
+    }
+    row.onmousedown = (e) => {
+      e.preventDefault();
+      applyAtItem(item, { navigateOnly: item.kind === 'dir' && item.action !== 'attach_path' });
+    };
+    menu.appendChild(row);
+  });
+  menu.classList.add('open');
+  state.atOpen = true;
+}
+
+function updateAtMenu() {
+  const ta = $('promptInput');
+  const val = ta.value;
+  const cursor = ta.selectionStart != null ? ta.selectionStart : val.length;
+  const before = val.slice(0, cursor);
+  const m = before.match(/(?:^|\s)@([^\s]*)$/);
+  if (!m) {
+    closeAtMenu();
+    return;
+  }
+  const q = m[1] || '';
+  state.atQuery = q;
+  state.atStart = cursor - q.length - 1;
+  state.atEnd = cursor;
+
+  const baseItems = [];
+  if (!q) {
+    baseItems.push(
+      { action: 'local_files', label: '@ Archivos de este dispositivo', desc: 'Sube PDF, DOCX, código o imágenes locales' },
+      { action: 'local_folder', label: '@ Carpeta de este dispositivo (ruta mixta)', desc: 'Adjunta una carpeta de tu equipo al servidor' },
+      { action: 'nav_dir', kind: 'dir', display_path: '~/', path: '~', label: '@~/', desc: 'Explorar carpeta personal del servidor' },
+      { action: 'nav_dir', kind: 'dir', display_path: '/', path: '/', label: '@/', desc: 'Explorar rutas del servidor' },
+    );
+    for (const n of (state.nodes || [])) {
+      if (n.ssh_target) {
+        baseItems.push({
+          action: 'nav_dir',
+          display_path: `${n.slug}:~/`,
+          label: `@${n.slug}:~/`,
+          desc: `Ruta mixta SSH en ${n.name} (${n.ssh_target})`,
+        });
+      }
+    }
+    state.atItems = baseItems;
+    state.atIdx = 0;
+    renderAtMenu();
+    return;
+  }
+
+  // SSH / Hybrid node mixed path: user@host:/path or node:/path
+  if (/^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+:(?:\/|~\/)/.test(q)) {
+    state.atItems = [
+      { action: 'attach_path', path: q, label: `@${q}`, desc: 'Adjuntar ruta remota vía SSH (ruta mixta)' },
+    ];
+    state.atIdx = 0;
+    renderAtMenu();
+    return;
+  }
+
+  // Filter local quick actions if typing plain words like @carpeta / @local
+  if (!q.startsWith('/') && !q.startsWith('~') && !q.startsWith('.')) {
+    const low = q.toLowerCase();
+    const quick = [
+      { action: 'local_files', label: '@ Archivos de este dispositivo', desc: 'Selector de archivos local' },
+      { action: 'local_folder', label: '@ Carpeta de este dispositivo (ruta mixta)', desc: 'Selector de carpeta local' },
+    ].filter(x => x.label.toLowerCase().includes(low) || x.desc.toLowerCase().includes(low));
+    state.atItems = [
+      ...quick,
+      { action: 'nav_dir', kind: 'dir', display_path: `~/${q}`, path: `~/${q}`, label: `@~/${q}`, desc: 'Buscar en carpeta personal del servidor' },
+    ];
+    state.atIdx = 0;
+    renderAtMenu();
+  }
+
+  clearTimeout(state.atDebounce);
+  const browseQuery = (q.startsWith('/') || q.startsWith('~') || q.startsWith('.')) ? q : `~/${q}`;
+  state.atDebounce = setTimeout(async () => {
+    try {
+      const r = await fetch(`/api/fs/browse?q=${encodeURIComponent(browseQuery)}&limit=20`);
+      if (!r.ok) return;
+      const d = await r.json();
+      if (state.atQuery !== q) return;
+      const entries = d.entries || [];
+      const items = [];
+      if (browseQuery.endsWith('/') || entries.length === 0) {
+        items.push({
+          action: 'attach_path',
+          path: browseQuery,
+          label: `Adjuntar ${browseQuery}`,
+          desc: 'Incluir esta ruta en el contexto del chat',
+        });
+      }
+      for (const e of entries) {
+        items.push({
+          action: e.kind === 'dir' ? 'nav_dir' : 'attach_path',
+          kind: e.kind,
+          path: e.path,
+          display_path: e.display_path,
+          label: `${e.kind === 'dir' ? '📁' : '📄'} ${e.display_path}`,
+          desc: e.kind === 'dir' ? 'Tab para abrir · botón Adjuntar' : fmtBytes(e.size_bytes),
+        });
+      }
+      if (items.length) {
+        state.atItems = items;
+        state.atIdx = 0;
+        renderAtMenu();
+      }
+    } catch (_) {}
+  }, 140);
+}
+
 /* User Memory View */
 async function loadMemory() {
   try {
@@ -3843,12 +4182,13 @@ $('saveNodeBtn').onclick = async () => {
   const name = $('nodeNameInput').value.trim();
   const api_url = $('nodeUrlInput').value.trim();
   const api_key = $('nodeKeyInput').value.trim();
+  const ssh_target = ($('nodeSshInput')?.value || '').trim();
   if (!name || !api_url) return showToast('Indica nombre y URL del nodo', 'err');
   const btn = $('saveNodeBtn');
   btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Probando...</span>`;
   const r = await fetch('/api/nodes', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, api_url, api_key, auto_test: true }),
+    body: JSON.stringify({ name, api_url, api_key, ssh_target, auto_test: true }),
   });
   const d = await r.json();
   btn.disabled = false; btn.textContent = 'Añadir y probar';
@@ -3856,6 +4196,7 @@ $('saveNodeBtn').onclick = async () => {
   $('nodeNameInput').value = '';
   $('nodeUrlInput').value = '';
   $('nodeKeyInput').value = '';
+  if ($('nodeSshInput')) $('nodeSshInput').value = '';
   const ok = d.node && d.node.last_status === 'online';
   showToast(ok ? `Nodo ${d.node.name} conectado (${d.node.model_count} modelos)` : `Nodo ${d.node.name} guardado (offline ahora)`, ok ? 'ok' : 'err');
   await loadNodes();
@@ -4088,12 +4429,23 @@ $('tempChatMenuItem').onclick = () => { $('toolsMenu').classList.remove('open');
 $('plusBtn').onclick = (e) => { e.stopPropagation(); $('modelsMenu').classList.remove('open'); $('toolsMenu').classList.toggle('open'); };
 $('modelPickerBtn').onclick = (e) => { e.stopPropagation(); $('toolsMenu').classList.remove('open'); $('modelsMenu').classList.toggle('open'); };
 $('uploadTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); $('fileInput').click(); };
+$('uploadFolderTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); $('folderInput').click(); };
+$('attachPathTrigger').onclick = () => {
+  $('toolsMenu').classList.remove('open');
+  const ta = $('promptInput');
+  const sep = ta.value && !/\s$/.test(ta.value) ? ' ' : '';
+  ta.value = `${ta.value}${sep}@~/`;
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  updateAtMenu();
+};
 $('attachQuickBtn').onclick = () => $('fileInput').click();
 $('drToggleItem').onclick = () => { $('toolsMenu').classList.remove('open'); setDrMode(!state.drMode); };
 $('drQuickBtn').onclick = () => setDrMode(!state.drMode);
 $('drOptsToggleBtn').onclick = () => setDrPanelOpen(!state.drPanelOpen);
 $('closeDrPanelBtn').onclick = () => setDrPanelOpen(false);
 $('fileInput').onchange = (e) => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ''; };
+$('folderInput').onchange = (e) => { if (e.target.files.length) uploadLocalFolder(e.target.files); e.target.value = ''; };
 $('sendBtn').onclick = handleSubmit;
 $('refreshBtn').onclick = () => { init(); showToast('Estado actualizado'); };
 $('historyFilter').oninput = () => {
@@ -4239,8 +4591,48 @@ $('saveMcpBtn').onclick = async () => {
 $('promptInput').addEventListener('input', () => {
   const ta = $('promptInput'); ta.style.height = 'auto'; ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
   updateSlashMenu();
+  updateAtMenu();
 });
 $('promptInput').addEventListener('keydown', (e) => {
+  if (state.atOpen && state.atItems.length) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.atIdx = (state.atIdx + 1) % state.atItems.length;
+      renderAtMenu();
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.atIdx = (state.atIdx - 1 + state.atItems.length) % state.atItems.length;
+      renderAtMenu();
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const it = state.atItems[state.atIdx];
+      applyAtItem(it, { navigateOnly: it.kind === 'dir' });
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const it = state.atItems[state.atIdx];
+      if (it.kind === 'dir' && it.path && it.action !== 'attach_path' && state.atQuery) {
+        applyAtItem({ action: 'attach_path', path: it.path });
+      } else {
+        applyAtItem(it);
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeAtMenu();
+      return;
+    }
+  } else if (state.atOpen && e.key === 'Escape') {
+    e.preventDefault();
+    closeAtMenu();
+    return;
+  }
   if (state.slashOpen && state.slashItems.length) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -4278,11 +4670,32 @@ $('promptInput').addEventListener('paste', (e) => {
 const comp = $('composer');
 comp.addEventListener('dragover', (e) => { e.preventDefault(); comp.classList.add('dragover'); });
 comp.addEventListener('dragleave', () => comp.classList.remove('dragover'));
-comp.addEventListener('drop', (e) => { e.preventDefault(); comp.classList.remove('dragover'); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+comp.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  comp.classList.remove('dragover');
+  const items = Array.from(e.dataTransfer.items || []);
+  const entries = items.map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null).filter(Boolean);
+  const dirEntries = entries.filter(en => en.isDirectory);
+  if (dirEntries.length) {
+    for (const dir of dirEntries) {
+      const files = await collectDroppedEntryFiles(dir);
+      await uploadLocalFolder(files, dir.name);
+    }
+    const plainFiles = entries.filter(en => en.isFile);
+    if (plainFiles.length) {
+      const arr = [];
+      for (const fe of plainFiles) arr.push(...(await collectDroppedEntryFiles(fe)));
+      if (arr.length) await uploadFiles(arr);
+    }
+    return;
+  }
+  if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+});
 document.addEventListener('click', (e) => {
   if (!$('toolsMenu').contains(e.target) && e.target !== $('plusBtn')) $('toolsMenu').classList.remove('open');
   if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target)) $('modelsMenu').classList.remove('open');
   if (!$('slashMenu').contains(e.target) && e.target !== $('promptInput')) closeSlashMenu();
+  if (!$('atMenu').contains(e.target) && e.target !== $('promptInput')) closeAtMenu();
 });
 
 init();

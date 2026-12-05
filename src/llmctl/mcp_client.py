@@ -63,16 +63,36 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "name": "Obsidian Vault",
         "category": "Notas",
         "description": (
-            "Lee, busca y consulta notas Markdown directamente en tu bóveda de Obsidian."
+            "Lee, busca y consulta notas Markdown en tus bóvedas de Obsidian. "
+            "Puedes conectar varias bóvedas con distinto nombre o varias rutas."
         ),
         "transport": "stdio",
         "command": "npx",
         "args": ["-y", "mcp-obsidian"],
         "requires_input": True,
+        "allow_multiple": True,
         "input_kind": "arg",
         "input_label": "Ruta de tu Vault de Obsidian",
         "input_placeholder": "/home/usuario/Obsidian",
         "env_key": "",
+        "fields": [
+            {
+                "key": "name_suffix",
+                "label": "Etiqueta opcional (ej: Personal, Trabajo)",
+                "placeholder": "Etiqueta opcional (ej: Personal, Trabajo)",
+                "kind": "name_suffix",
+                "required": False,
+                "secret": False,
+            },
+            {
+                "key": "path",
+                "label": "Ruta de tu Vault de Obsidian",
+                "placeholder": "/home/usuario/Obsidian",
+                "kind": "arg",
+                "required": True,
+                "secret": False,
+            },
+        ],
     },
     {
         "id": "notion",
@@ -122,15 +142,38 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "id": "filesystem",
         "name": "Filesystem",
         "category": "Archivos",
-        "description": "Lee y busca documentos locales dentro de la carpeta que autorices.",
+        "description": (
+            "Autoriza una o varias carpetas persistentes (separadas por coma o salto de línea). "
+            "Para contexto puntual en el chat, usa también @ directamente."
+        ),
         "transport": "stdio",
         "command": "npx",
         "args": ["-y", "@modelcontextprotocol/server-filesystem"],
         "requires_input": True,
+        "allow_multiple": True,
+        "multi_path": True,
         "input_kind": "arg",
-        "input_label": "Carpeta permitida",
-        "input_placeholder": "/home/usuario/Documentos",
+        "input_label": "Carpetas permitidas",
+        "input_placeholder": "/home/usuario/Documentos, /home/usuario/Notas",
         "env_key": "",
+        "fields": [
+            {
+                "key": "name_suffix",
+                "label": "Etiqueta opcional (ej: Documentos, Código)",
+                "placeholder": "Etiqueta opcional (ej: Documentos, Código)",
+                "kind": "name_suffix",
+                "required": False,
+                "secret": False,
+            },
+            {
+                "key": "paths",
+                "label": "Rutas permitidas (una o varias separadas por coma)",
+                "placeholder": "/home/usuario/Documentos, /home/usuario/Notas",
+                "kind": "multi_arg",
+                "required": True,
+                "secret": False,
+            },
+        ],
     },
     {
         "id": "nextcloud",
@@ -448,6 +491,46 @@ def toggle_mcp_server(config: AppConfig, server_id: str, enabled: bool) -> McpSe
     for srv in servers:
         if srv.id == server_id:
             srv.enabled = bool(enabled)
+            _save_all_mcp_servers(config, servers)
+            return srv
+    return None
+
+
+def split_multi_paths(raw: str | Sequence[str]) -> list[str]:
+    """Split a string (newline/comma/semicolon separated) or sequence into clean non-empty paths."""
+    parts = re.split(r"[\r\n,;]+", raw) if isinstance(raw, str) else [str(p) for p in raw]
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        cleaned = part.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
+def add_mcp_paths(
+    config: AppConfig, server_id: str, new_paths: str | Sequence[str]
+) -> McpServerConfig | None:
+    """Append one or more directory paths to an existing Stdio MCP server's args list."""
+    paths = split_multi_paths(new_paths)
+    if not paths:
+        raise ValueError(tr("Indica al menos una ruta válida.", "Provide at least one valid path."))
+    servers = load_mcp_servers(config)
+    for srv in servers:
+        if srv.id == server_id:
+            if srv.transport != "stdio":
+                raise ValueError(
+                    tr(
+                        "Solo se pueden añadir rutas adicionales a conectores MCP Stdio.",
+                        "Additional paths can only be appended to Stdio MCP connectors.",
+                    )
+                )
+            existing = set(srv.args)
+            for p in paths:
+                if p not in existing:
+                    srv.args.append(p)
+                    existing.add(p)
             _save_all_mcp_servers(config, servers)
             return srv
     return None

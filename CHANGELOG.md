@@ -2,6 +2,24 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.15.0] - 2026-12-05
+
+### Added
+- **Chat-Native `@` File, Folder & Mixed-Path Attachments (`context_paths.py`, Web UI & CLI)**:
+  - Type **`@`** directly in the chat composer to open an interactive autocomplete menu for attaching files and folders without configuring a Filesystem MCP first.
+  - **Mixed Paths (server `llmctl` + local device files/folders)**:
+    - Attach local files or entire local folders (`webkitdirectory` picker or folder drag-and-drop) directly from your browser to a remote Homelab `llmctl` server via `POST /api/attachments/folder` — zero SSH or open ports required.
+    - Also supports remote SSH mixed paths (`@usuario@equipo:/ruta` or `@nodo:/ruta` using a Hybrid Node's optional `ssh_target`) via `POST /api/attachments/path`.
+  - Live server/host filesystem browsing via `GET /api/fs/browse?q=...` (`Tab` opens folders, `Enter` or **Adjuntar** bundles the folder/file into chat context) and automatic inline `@<path>` resolution in `/api/chat` and CLI `llmctl chat` (also supporting folders in `-f <dir>`).
+- **Multiple Vaults & Multi-Path MCP Support (`mcp_client.py`, Web UI & CLI)**:
+  - **Obsidian Vault** and **Filesystem** catalog cards now support connecting multiple named instances (`allow_multiple: True`) and multiple comma/newline-separated paths (`multi_arg`).
+  - Added **`+ Ruta`** button on configured Stdio MCP cards (`POST /api/mcps/<id>/paths`) and CLI **`llmctl mcp add-path <mcp_ref> <path...>`** to append extra directories without recreating the connector.
+  - Added optional `--ssh` / `--ssh-port` to `llmctl node add` and Web UI **Nodos híbridos** for `@nodo:/ruta` mixed paths.
+
+### Improved
+- **Discoverable Chat Placeholder**:
+  - Updated the chat composer placeholder and CLI chat banner to explicitly teach both **`@`** (attach local/server files & folders) and **`/`** (MCP connectors & `/learn`).
+
 ## [0.14.0] - 2026-12-05
 
 ### Added

@@ -24,6 +24,7 @@ from llmctl.i18n import tr
 from llmctl.mcp_client import (
     McpDuplicateError,
     McpServerConfig,
+    add_mcp_paths,
     delete_mcp_server,
     list_popular_mcp_catalog,
     load_mcp_servers,
@@ -563,6 +564,33 @@ def run_mcp_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -
             )
         return 0
 
+    if action == "add-path":
+        srv = _resolve_mcp_ref(config, args.mcp_ref)
+        if srv is None:
+            console.error(tr("Conector MCP no encontrado.", "MCP connector not found."))
+            return 1
+        try:
+            updated = add_mcp_paths(config, srv.id, args.paths)
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if updated is None:
+            console.error(tr("Conector MCP no encontrado.", "MCP connector not found."))
+            return 1
+        if not args.no_connect:
+            updated = test_and_discover_mcp(config, updated.id)
+        if console.json_mode:
+            console.emit_json({"ok": True, "server": updated.to_public_dict()})
+        else:
+            console.ok(
+                tr(
+                    "Rutas añadidas a MCP «{n}».",
+                    "Paths added to MCP '{n}'.",
+                    n=updated.name,
+                )
+            )
+        return 0
+
     if action == "rm":
         srv = _resolve_mcp_ref(config, args.mcp_ref)
         if srv is None:
@@ -861,6 +889,8 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
             name=args.name.strip(),
             api_url=args.url.strip(),
             api_key=(args.node_api_key or "").strip(),
+            ssh_target=str(getattr(args, "node_ssh_target", "") or "").strip(),
+            ssh_port=int(getattr(args, "node_ssh_port", 22) or 22),
             enabled=True,
         )
         try:

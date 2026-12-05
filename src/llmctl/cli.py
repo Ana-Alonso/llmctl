@@ -1485,6 +1485,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mcp_on.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
     p_mcp_off = mcp_sub.add_parser("off", parents=[shared], help="Desactivar un MCP")
     p_mcp_off.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
+    p_mcp_ap = mcp_sub.add_parser(
+        "add-path",
+        parents=[shared],
+        help="Añadir una o varias rutas adicionales a un MCP Stdio (ej: Filesystem)",
+    )
+    p_mcp_ap.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
+    p_mcp_ap.add_argument("paths", nargs="+", help="Una o más rutas a añadir")
+    p_mcp_ap.add_argument("--no-connect", action="store_true", help="Guardar sin reconectar")
     p_mcp_rm = mcp_sub.add_parser("rm", parents=[shared], help="Eliminar un MCP")
     p_mcp_rm.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
 
@@ -1563,6 +1571,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_node_add.add_argument("url", help="URL API del nodo (ej: http://127.0.0.1:18081)")
     p_node_add.add_argument(
         "--key", dest="node_api_key", default="", help="API key Bearer opcional del nodo"
+    )
+    p_node_add.add_argument(
+        "--ssh",
+        dest="node_ssh_target",
+        default="",
+        help="Destino SSH opcional para rutas mixtas @nodo:/ruta (ej: usuario@portatil)",
+    )
+    p_node_add.add_argument(
+        "--ssh-port",
+        dest="node_ssh_port",
+        type=int,
+        default=22,
+        help="Puerto SSH opcional del nodo (default: 22)",
     )
     p_node_add.add_argument("--no-test", action="store_true", help="Guardar sin probar conexión")
     p_node_tst = node_sub.add_parser(

@@ -57,26 +57,35 @@ Abre **Conectores MCP** en la Web UI para conectar herramientas personales y de 
 | :--- | :--- | :--- |
 | **Homelab** | **Nextcloud**, **Home Assistant**, **Paperless-ngx** | Nextcloud directo con URL + usuario + App Password (`uvx nextcloud-mcp-server`); Home Assistant y Paperless-ngx vía MCP HTTP con Bearer Token opcional. |
 | **Web** | **Fetch Web**, **Brave Search** | Leer páginas web en Markdown limpio y buscar en internet. |
-| **Notas** | **Obsidian Vault**, **Notion** | Consultar y buscar en tus notas Markdown y páginas de Notion. |
+| **Notas** | **Obsidian Vault**, **Notion** | Conecta **una o varias bóvedas** de Obsidian (con etiqueta opcional) y páginas de Notion. |
 | **Productividad** | **Todoist**, **Memory Graph** | Gestionar tareas diarias y grafo de conocimiento personal. |
-| **Archivos** | **Filesystem** | Leer y buscar documentos en una carpeta autorizada. |
+| **Archivos** | **Filesystem** | Autoriza **una o varias carpetas** (separadas por coma o con `+ Ruta` / `llmctl mcp add-path`). Para contexto puntual en el chat, usa también `@`. |
 
 - Los conectores ya conectados muestran el estado verde y su comando `/<nombre>`, ocultando botones de conexión duplicados.
 - Si un servidor tiene muchas herramientas (>6), verás un botón **`Leer más (+N)`** para mantener la vista limpia.
 
 ---
 
-## 4. Invocar un MCP en el chat con `/`
+## 4. Invocar un MCP con `/` y adjuntar rutas con `@` (incluidas rutas mixtas)
 
-En el chat, escribe `/` para abrir el selector de conectores conectados:
+### Comandos `/` en el chat
+En el chat, escribe `/` para abrir el selector de `/learn` y conectores MCP conectados:
 
 ```text
 /nextcloud ¿Qué reuniones y tareas pendientes tengo mañana?
 /home-assistant ¿Qué temperatura hace en el salón y apaga la luz del pasillo?
-/fetch-web Resume este artículo: https://...
+/learn [preferencia] Responde siempre con ejemplos concisos
 ```
 
 No tienes que memorizar nombres internos de subherramientas: al escribir `/nextcloud`, `llmctl` da acceso al modelo a todas las herramientas de Nextcloud y **el propio modelo decide cuáles necesita ejecutar** para responderte.
+
+### Adjuntar archivos, carpetas y rutas mixtas con `@`
+En lugar de depender de configurar un MCP de Filesystem cada vez, escribe **`@`** directamente en el chat (Web UI o CLI):
+
+- **Archivos o carpetas de tu dispositivo local (Rutas mixtas — 0 configuración):** aunque `llmctl` viva en tu servidor Homelab, escribe `@` en la Web UI y elige **«Archivos de este dispositivo»** o **«Carpeta de este dispositivo (ruta mixta)»** (o arrastra una carpeta directamente al chat). El navegador lee la carpeta de tu portátil/PC y la adjunta al contexto del servidor sin abrir puertos ni SSH.
+- **Explorar rutas del servidor en vivo:** escribe `@~/` o `@/ruta/` en el chat para autocompletar archivos y carpetas del servidor (`Tab` abre carpetas, `Enter` o **Adjuntar** las incorpora al contexto).
+- **Rutas mixtas por SSH (`@usuario@equipo:/ruta` o `@nodo:/ruta`):** si registraste un nodo híbrido con `--ssh usuario@portatil` (o en la vista *Nodos híbridos*), puedes escribir `@portatil:~/Documentos/notas.md` directamente en el chat del servidor.
+- **También en terminal (`llmctl chat`):** usa `@./carpeta`, `@~/archivo.pdf`, `@usuario@equipo:~/notas` o `-f ./carpeta`.
 
 ---
 
