@@ -142,16 +142,14 @@ def _resolve_contained_path(raw_path: str, allowed_roots: Sequence[Path]) -> Pat
     expanded = os.path.expanduser(raw_path.strip())
     if not expanded:
         raise AttachmentError(tr("Ruta vacía.", "Empty path."))
-    abs_target = os.path.realpath(expanded)
+    norm = os.path.normpath(os.path.realpath(expanded))
     for root in allowed_roots:
-        root_real = os.path.realpath(str(root))
-        try:
-            rel = os.path.relpath(abs_target, root_real)
-        except ValueError:
-            continue
-        candidate = os.path.normpath(os.path.join(root_real, rel))
-        if candidate == root_real or candidate.startswith(root_real + os.sep):
-            return Path(candidate)
+        root_real = os.path.normpath(os.path.realpath(str(root)))
+        if norm == root_real:
+            return Path(root_real)
+        prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+        if norm.startswith(prefix):
+            return Path(norm)
     raise AttachmentError(
         tr(
             "Ruta fuera de las carpetas autorizadas (Home, carpeta de trabajo o rutas MCP): {path}",
