@@ -136,6 +136,7 @@ from llmctl.user_context import (
     delete_user_fact,
     learn_from_exchange,
     load_user_memory,
+    parse_learn_command,
     set_user_memory_enabled,
 )
 from llmctl.web_search import RIGOR_PROFILES
@@ -1339,6 +1340,74 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if m.get("role") == "user":
                     last_user_plain = str(m.get("content") or "")
                     break
+
+            # Direct `/learn [text]` command to save user context from Web UI chat
+            is_learn, learn_cat, learn_text = parse_learn_command(last_user_plain)
+            if is_learn:
+                self._send_sse_headers()
+                if learn_text:
+                    saved_fact = add_user_fact(
+                        state.config,
+                        learn_text,
+                        category=learn_cat,
+                        source_conv_id="" if ephemeral else conv_id,
+                    )
+                    if saved_fact is not None:
+                        get_notification_bus().publish(
+                            {
+                                "event": "memory_updated",
+                                "added": 1,
+                                "facts": [saved_fact.to_dict()],
+                            }
+                        )
+                        reply = (
+                            f"Guardado en tu memoria personal (**{saved_fact.category}**): "
+                            f"«{saved_fact.text}»"
+                        )
+                    else:
+                        reply = "Ese recuerdo ya existía en tu memoria personal."
+                else:
+                    prev_user = ""
+                    prev_asst = ""
+                    for m in reversed(messages[:-1]):
+                        role = m.get("role")
+                        if role == "assistant" and not prev_asst:
+                            prev_asst = str(m.get("content") or "")
+                        elif role == "user" and not prev_user:
+                            prev_user = str(m.get("content") or "")
+                        if prev_user and prev_asst:
+                            break
+                    if not prev_user:
+                        reply = (
+                            "Uso: `/learn <dato sobre ti>` o `/learn [preferencia] <dato>`.\n\n"
+                            "También puedes escribir `/learn` tras una conversación para extraer "
+                            "recuerdos nuevos automáticamente."
+                        )
+                    else:
+                        added = learn_from_exchange(
+                            state.config,
+                            model=model,
+                            user_message=prev_user,
+                            assistant_message=prev_asst,
+                            conv_id="" if ephemeral else conv_id,
+                        )
+                        if added:
+                            get_notification_bus().publish(
+                                {
+                                    "event": "memory_updated",
+                                    "added": len(added),
+                                    "facts": [f.to_dict() for f in added],
+                                }
+                            )
+                            bullets = "\n".join(f"- **[{f.category}]** {f.text}" for f in added)
+                            reply = f"Aprendido y guardado en tu memoria personal:\n\n{bullets}"
+                        else:
+                            reply = (
+                                "No se detectaron datos duraderos nuevos en los últimos mensajes."
+                            )
+                self._write_sse("token", {"text": reply})
+                self._write_sse("done", {"ok": True})
+                return
 
             # Inject isolated project context and/or learned user memory (skipped in temp chats)
             sys_blocks: list[str] = []

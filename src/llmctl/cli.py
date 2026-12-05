@@ -127,6 +127,12 @@ ALL_KNOWN_COMMANDS = [
     "config",
     "tunnel",
     "data",
+    "learn",
+    "memory",
+    "project",
+    "mcp",
+    "schedule",
+    "notify",
     "service",
     "profile",
     "server",
@@ -388,6 +394,48 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Control total de tus datos: ver rutas, exportar ZIP, importar o purgar",
                         "Full data control: inspect paths, export ZIP, import, or purge",
+                    ),
+                ),
+                (
+                    "learn <dato>",
+                    tr(
+                        "Guardar un recuerdo en tu memoria personal (o usa /learn en chat)",
+                        "Save a fact to your personal user memory (or use /learn in chat)",
+                    ),
+                ),
+                (
+                    "memory [acción]",
+                    tr(
+                        "Gestionar memoria del usuario (ls, add, rm, clear, on/off)",
+                        "Manage user context memory (ls, add, rm, clear, on/off)",
+                    ),
+                ),
+                (
+                    "project [acción]",
+                    tr(
+                        "Gestionar proyectos aislados (ls, create, show, edit, rm)",
+                        "Manage isolated projects (ls, create, show, edit, rm)",
+                    ),
+                ),
+                (
+                    "mcp [acción]",
+                    tr(
+                        "Gestionar conectores MCP (ls, catalog, add, connect, on/off, rm)",
+                        "Manage MCP connectors (ls, catalog, add, connect, on/off, rm)",
+                    ),
+                ),
+                (
+                    "schedule [acción]",
+                    tr(
+                        "Gestionar tareas programadas (ls, add, run, runs, on/off, rm)",
+                        "Manage scheduled tasks (ls, add, run, runs, on/off, rm)",
+                    ),
+                ),
+                (
+                    "notify [acción]",
+                    tr(
+                        "Configurar y probar avisos por Telegram o Discord (show, set, test)",
+                        "Configure and test Telegram or Discord alerts (show, set, test)",
                     ),
                 ),
                 (
@@ -888,6 +936,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument(
         "--no-log", action="store_true", help="No guardar este turno en el historial SQLite"
     )
+    p_chat.add_argument(
+        "--ephemeral",
+        "--temporary",
+        dest="ephemeral",
+        action="store_true",
+        help="Chat temporal: no guarda historial ni usa/aprende memoria del usuario",
+    )
+    p_chat.add_argument(
+        "--project",
+        dest="chat_project",
+        default="",
+        help="Ejecutar chat dentro de un proyecto aislado (nombre o ID)",
+    )
 
     # research (Gemini-style Deep Research)
     p_res = sub.add_parser(
@@ -1285,6 +1346,178 @@ def _build_parser() -> argparse.ArgumentParser:
         ],
         help="Categoría(s) a borrar permanentemente (o 'all' para todo)",
     )
+
+    # learn (shortcut for user memory)
+    p_learn = sub.add_parser(
+        "learn",
+        parents=[shared],
+        help="Guardar un recuerdo en tu memoria personal (user_memory.json)",
+    )
+    p_learn.add_argument("text", nargs="+", help="Dato o preferencia a recordar")
+    p_learn.add_argument(
+        "-c",
+        "--category",
+        choices=["perfil", "preferencia", "tecnologia", "proyecto", "contexto"],
+        default="contexto",
+        help="Categoría del recuerdo (default: contexto)",
+    )
+
+    # memory
+    p_mem = sub.add_parser(
+        "memory",
+        parents=[shared],
+        help="Gestionar tu memoria personal del usuario (ls, add, rm, clear, on, off)",
+    )
+    mem_sub = p_mem.add_subparsers(dest="memory_cmd", metavar="<acción>")
+    mem_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar recuerdos guardados")
+    p_mem_add = mem_sub.add_parser("add", parents=[shared], help="Añadir un recuerdo")
+    p_mem_add.add_argument("text", nargs="+", help="Texto del recuerdo")
+    p_mem_add.add_argument(
+        "-c",
+        "--category",
+        choices=["perfil", "preferencia", "tecnologia", "proyecto", "contexto"],
+        default="contexto",
+    )
+    p_mem_rm = mem_sub.add_parser("rm", parents=[shared], help="Borrar un recuerdo por ID")
+    p_mem_rm.add_argument("fact_id", help="ID del recuerdo")
+    mem_sub.add_parser("clear", parents=[shared], help="Vaciar toda la memoria del usuario")
+    mem_sub.add_parser("on", parents=[shared], help="Activar aprendizaje automático")
+    mem_sub.add_parser("off", parents=[shared], help="Pausar aprendizaje automático")
+
+    # project
+    p_proj = sub.add_parser(
+        "project",
+        parents=[shared],
+        help="Gestionar proyectos aislados (ls, create, show, edit, rm)",
+    )
+    proj_sub = p_proj.add_subparsers(dest="project_cmd", metavar="<acción>")
+    proj_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar proyectos")
+    p_proj_cr = proj_sub.add_parser("create", parents=[shared], help="Crear proyecto aislado")
+    p_proj_cr.add_argument("name", help="Nombre del proyecto")
+    p_proj_cr.add_argument("--desc", dest="description", default="", help="Descripción opcional")
+    p_proj_cr.add_argument("--color", default="#6ea8fe", help="Color HEX (ej: #34d399)")
+    p_proj_cr.add_argument("--instructions", default="", help="Instrucciones personalizadas")
+    p_proj_cr.add_argument(
+        "--file",
+        dest="instructions_file",
+        help="Cargar instrucciones desde archivo (.md/.txt/.pdf/.docx)",
+    )
+    p_proj_sh = proj_sub.add_parser(
+        "show", parents=[shared], help="Ver detalles y chats de un proyecto"
+    )
+    p_proj_sh.add_argument("project_ref", help="Nombre o ID del proyecto")
+    p_proj_ed = proj_sub.add_parser("edit", parents=[shared], help="Editar un proyecto existente")
+    p_proj_ed.add_argument("project_ref", help="Nombre o ID del proyecto")
+    p_proj_ed.add_argument("--name", help="Nuevo nombre")
+    p_proj_ed.add_argument("--desc", dest="description", help="Nueva descripción")
+    p_proj_ed.add_argument("--color", help="Nuevo color HEX")
+    p_proj_ed.add_argument("--instructions", help="Nuevas instrucciones")
+    p_proj_ed.add_argument(
+        "--file", dest="instructions_file", help="Cargar instrucciones desde archivo"
+    )
+    p_proj_rm = proj_sub.add_parser(
+        "rm", parents=[shared], help="Eliminar un proyecto y sus conversaciones"
+    )
+    p_proj_rm.add_argument("project_ref", help="Nombre o ID del proyecto")
+
+    # mcp
+    p_mcp = sub.add_parser(
+        "mcp",
+        parents=[shared],
+        help="Gestionar conectores MCP (ls, catalog, add, connect, on, off, rm)",
+    )
+    mcp_sub = p_mcp.add_subparsers(dest="mcp_cmd", metavar="<acción>")
+    mcp_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar MCPs configurados")
+    mcp_sub.add_parser("catalog", parents=[shared], help="Ver catálogo 1-clic de MCPs")
+    p_mcp_add = mcp_sub.add_parser(
+        "add", parents=[shared], help="Añadir servidor MCP (Stdio o HTTP)"
+    )
+    p_mcp_add.add_argument("name", help="Nombre del conector (ej: Nextcloud)")
+    p_mcp_add.add_argument("--url", default="", help="URL MCP HTTP (ej: http://servidor:8000/mcp)")
+    p_mcp_add.add_argument(
+        "--command", dest="mcp_command", default="", help="Comando Stdio (ej: npx, uvx)"
+    )
+    p_mcp_add.add_argument(
+        "--args", dest="mcp_args", default="", help="Argumentos Stdio entre comillas"
+    )
+    p_mcp_add.add_argument(
+        "--env", action="append", default=[], help="Variable CLAVE=valor (repetible)"
+    )
+    p_mcp_add.add_argument(
+        "--header", action="append", default=[], help="Cabecera HTTP K=V (repetible)"
+    )
+    p_mcp_add.add_argument("--no-connect", action="store_true", help="Guardar sin probar conexión")
+    p_mcp_con = mcp_sub.add_parser(
+        "connect",
+        aliases=["test"],
+        parents=[shared],
+        help="Conectar/probar un MCP y descubrir tools",
+    )
+    p_mcp_con.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
+    p_mcp_on = mcp_sub.add_parser("on", parents=[shared], help="Activar un MCP en el chat")
+    p_mcp_on.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
+    p_mcp_off = mcp_sub.add_parser("off", parents=[shared], help="Desactivar un MCP")
+    p_mcp_off.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
+    p_mcp_rm = mcp_sub.add_parser("rm", parents=[shared], help="Eliminar un MCP")
+    p_mcp_rm.add_argument("mcp_ref", help="Nombre, slug o ID del MCP")
+
+    # schedule
+    p_sch = sub.add_parser(
+        "schedule",
+        parents=[shared],
+        help="Gestionar tareas programadas (ls, add, run, runs, clear-runs, on, off, rm)",
+    )
+    sch_sub = p_sch.add_subparsers(dest="schedule_cmd", metavar="<acción>")
+    sch_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar tareas programadas")
+    p_sch_add = sch_sub.add_parser("add", parents=[shared], help="Crear tarea programada")
+    p_sch_add.add_argument("--title", required=True, help="Título corto")
+    p_sch_add.add_argument("--prompt", required=True, help="Instrucción a ejecutar")
+    p_sch_add.add_argument(
+        "--preset", choices=["daily", "hourly", "weekly", "custom"], default="daily"
+    )
+    p_sch_add.add_argument("--time", default="09:00", help="Hora HH:MM (default: 09:00)")
+    p_sch_add.add_argument("--weekday", type=int, default=1, help="Día 0=Dom..6=Sáb")
+    p_sch_add.add_argument(
+        "--cron", default="", help="Expresión cron de 5 campos (si --preset custom)"
+    )
+    p_sch_add.add_argument("-m", "--model", default="", help="Alias de modelo")
+    p_sch_run = sch_sub.add_parser("run", parents=[shared], help="Ejecutar tarea ahora")
+    p_sch_run.add_argument("task_id", type=int, help="ID numérico de la tarea")
+    p_sch_run.add_argument("--no-notify", action="store_true", help="No enviar avisos externos")
+    p_sch_runs = sch_sub.add_parser("runs", parents=[shared], help="Ver historial de ejecuciones")
+    p_sch_runs.add_argument("task_id", type=int, help="ID de la tarea")
+    p_sch_runs.add_argument("-n", "--limit", type=int, default=15)
+    p_sch_clr = sch_sub.add_parser(
+        "clear-runs", parents=[shared], help="Borrar historial de una tarea"
+    )
+    p_sch_clr.add_argument("task_id", type=int, help="ID de la tarea")
+    p_sch_on = sch_sub.add_parser("on", parents=[shared], help="Activar tarea")
+    p_sch_on.add_argument("task_id", type=int)
+    p_sch_off = sch_sub.add_parser("off", parents=[shared], help="Pausar tarea")
+    p_sch_off.add_argument("task_id", type=int)
+    p_sch_rm = sch_sub.add_parser("rm", parents=[shared], help="Eliminar tarea y su historial")
+    p_sch_rm.add_argument("task_id", type=int)
+
+    # notify
+    p_not = sub.add_parser(
+        "notify",
+        parents=[shared],
+        help="Configurar y probar avisos por Telegram o Discord (show, set, test)",
+    )
+    not_sub = p_not.add_subparsers(dest="notify_cmd", metavar="<acción>")
+    not_sub.add_parser("show", parents=[shared], help="Ver estado de canales de aviso")
+    p_not_set = not_sub.add_parser("set", parents=[shared], help="Configurar Telegram o Discord")
+    tg_grp = p_not_set.add_mutually_exclusive_group()
+    tg_grp.add_argument("--telegram-on", dest="telegram_on", action="store_true", default=None)
+    tg_grp.add_argument("--telegram-off", dest="telegram_on", action="store_false")
+    p_not_set.add_argument("--telegram-token", help="Bot Token de @BotFather")
+    p_not_set.add_argument("--telegram-chat-id", help="Chat ID de Telegram")
+    dc_grp = p_not_set.add_mutually_exclusive_group()
+    dc_grp.add_argument("--discord-on", dest="discord_on", action="store_true", default=None)
+    dc_grp.add_argument("--discord-off", dest="discord_on", action="store_false")
+    p_not_set.add_argument("--discord-webhook", help="URL del Webhook de Discord")
+    p_not_tst = not_sub.add_parser("test", parents=[shared], help="Enviar aviso de prueba")
+    p_not_tst.add_argument("channel", choices=["telegram", "discord"])
 
     # service management
     p_svc = sub.add_parser(
@@ -3469,6 +3702,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stream=not args.no_stream,
                 show_thinking=not args.no_think,
                 log_history=not args.no_log,
+                ephemeral=bool(args.ephemeral),
+                project_ref=str(args.chat_project or ""),
                 files=[Path(f).expanduser() for f in args.files],
                 images=[Path(i).expanduser() for i in args.images],
             )
@@ -3732,6 +3967,38 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "data":
             return _cmd_data(config, console, args)
+
+        if cmd == "learn":
+            from llmctl.cli_workspace import run_learn_cmd
+
+            return run_learn_cmd(
+                config, console, text=" ".join(args.text).strip(), category=args.category
+            )
+
+        if cmd == "memory":
+            from llmctl.cli_workspace import run_memory_cmd
+
+            return run_memory_cmd(config, console, args)
+
+        if cmd == "project":
+            from llmctl.cli_workspace import run_project_cmd
+
+            return run_project_cmd(config, console, args)
+
+        if cmd == "mcp":
+            from llmctl.cli_workspace import run_mcp_cmd
+
+            return run_mcp_cmd(config, console, args)
+
+        if cmd == "schedule":
+            from llmctl.cli_workspace import run_schedule_cmd
+
+            return run_schedule_cmd(config, console, args)
+
+        if cmd == "notify":
+            from llmctl.cli_workspace import run_notify_cmd
+
+            return run_notify_cmd(config, console, args)
 
         if cmd == "service":
             if args.action == "install" and (args.web_proxy or args.no_web_proxy):

@@ -198,6 +198,29 @@ def clear_user_memory(config: AppConfig) -> int:
         return removed
 
 
+def parse_learn_command(text: str) -> tuple[bool, str, str]:
+    """Parse `/learn [[category]] <fact>` or bare `/learn` from chat input.
+
+    Returns `(is_learn_command, category, fact_text)`.
+    """
+    stripped = text.strip()
+    low = stripped.lower()
+    if low == "/learn":
+        return True, "contexto", ""
+    if not low.startswith("/learn "):
+        return False, "", text
+
+    body = stripped[len("/learn") :].strip()
+    category = "contexto"
+    if body.startswith("[") and "]" in body:
+        close_idx = body.find("]")
+        cand = body[1:close_idx].strip().lower()
+        if cand in VALID_MEMORY_CATEGORIES:
+            category = cand
+            body = body[close_idx + 1 :].strip()
+    return True, category, body
+
+
 def build_user_context_prompt(config: AppConfig, *, max_facts: int = 30) -> str:
     """Build a compact system-prompt block from persisted user memory (empty if disabled)."""
     store = load_user_memory(config)

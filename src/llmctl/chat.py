@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 import shlex
 import sys
@@ -13,16 +14,30 @@ from pathlib import Path
 from typing import Any
 
 from llmctl.attachments import AttachmentError, load_attachment_from_path
+from llmctl.cli_workspace import resolve_project_ref
 from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.context_budget import fit_messages_to_context
 from llmctl.exporter import export_report
-from llmctl.history import record_chat_turn
+from llmctl.history import build_project_context_prompt, record_chat_turn
 from llmctl.http_client import HttpError, request_json, stream_sse_json
 from llmctl.i18n import tr
+from llmctl.mcp_client import (
+    McpError,
+    build_openai_tools_from_mcps,
+    call_mcp_tool,
+    load_mcp_servers,
+    parse_slash_mcp_command,
+)
 from llmctl.presets import list_presets
 from llmctl.research import run_research_cli
 from llmctl.troubleshoot import diagnose_error
 from llmctl.ui import Console
+from llmctl.user_context import (
+    add_user_fact,
+    build_user_context_prompt,
+    learn_from_exchange,
+    parse_learn_command,
+)
 
 _IMAGE_MIME_FALLBACKS = {
     ".png": "image/png",
@@ -150,6 +165,115 @@ def export_transcript_markdown(
     return export_report(md_text, destination, title=f"Chat with {alias}")
 
 
+def _handle_cli_learn(
+    config: AppConfig,
+    console: Console,
+    *,
+    alias: str,
+    raw_input: str,
+    messages: list[dict[str, Any]],
+) -> bool:
+    """Handle `/learn [text]` in terminal chat; return True if handled."""
+    is_learn, category, fact_text = parse_learn_command(raw_input)
+    if not is_learn:
+        return False
+    if fact_text:
+        saved = add_user_fact(config, fact_text, category=category)
+        if saved is None:
+            console.warn(
+                tr(
+                    "Ese recuerdo ya existía en tu memoria personal.",
+                    "That fact already exists in your user memory.",
+                )
+            )
+        else:
+            console.ok(
+                tr(
+                    "Guardado en tu memoria personal ([{cat}]): {txt}",
+                    "Saved to your user memory ([{cat}]): {txt}",
+                    cat=saved.category,
+                    txt=saved.text,
+                )
+            )
+        return True
+
+    last_user = ""
+    last_asst = ""
+    for m in reversed(messages):
+        role = m.get("role")
+        if role == "assistant" and not last_asst:
+            last_asst = _message_plain_text(m.get("content", ""))
+        elif role == "user" and not last_user:
+            last_user = _message_plain_text(m.get("content", ""))
+        if last_user and last_asst:
+            break
+    if not last_user:
+        console.info(
+            tr(
+                "Uso: /learn <hecho sobre ti>  o  /learn [preferencia|perfil|tecnologia] <hecho> "
+                "(o escribe /learn tras chatear para extraer contexto de la conversación).",
+                "Usage: /learn <fact about you>  or  /learn [preferencia|perfil|tecnologia] <fact> "
+                "(or run /learn after chatting to extract context from the conversation).",
+            )
+        )
+        return True
+    console.info(
+        tr("Analizando la conversación para guardar recuerdos...", "Learning from chat...")
+    )
+    added = learn_from_exchange(
+        config, model=alias, user_message=last_user, assistant_message=last_asst
+    )
+    if not added:
+        console.info(
+            tr(
+                "No se detectaron datos duraderos nuevos en los últimos turnos.",
+                "No new durable user facts detected in the recent turns.",
+            )
+        )
+    else:
+        for f in added:
+            console.ok(f"[{f.category}] {f.text}")
+    return True
+
+
+def _run_cli_mcp_slash_if_matched(
+    config: AppConfig,
+    *,
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[Any, str]]]:
+    """If the last user message invokes `/<mcp>`, strip prefix and return scoped tools."""
+    if not messages or messages[-1].get("role") != "user":
+        return messages, [], {}
+    raw_txt = _message_plain_text(messages[-1].get("content", ""))
+    if not raw_txt.strip().startswith("/"):
+        return messages, [], {}
+    servers = load_mcp_servers(config)
+    srv, tool_name, rest = parse_slash_mcp_command(raw_txt, servers)
+    if srv is None:
+        return messages, [], {}
+
+    updated = [dict(m) for m in messages]
+    if isinstance(updated[-1].get("content"), str):
+        updated[-1]["content"] = rest or f"Usa {srv.name}"
+    tools, dispatch = build_openai_tools_from_mcps([srv])
+    if tool_name:
+        tools = [
+            t
+            for t in tools
+            if dispatch.get(str((t.get("function") or {}).get("name") or ""), (None, ""))[1]
+            == tool_name
+        ]
+    hint = (
+        f"El usuario invocó el conector MCP «{srv.name}». Tienes acceso a sus herramientas "
+        "disponibles: decide cuáles necesitas llamar para responder con datos reales."
+    )
+    if updated and updated[0].get("role") == "system":
+        updated[0]["content"] = f"{updated[0]['content']}\n\n{hint}"
+    else:
+        updated.insert(0, {"role": "system", "content": hint})
+    return updated, tools, dispatch
+
+
 def _send_turn(
     alias: str,
     messages: list[dict[str, Any]],
@@ -162,6 +286,9 @@ def _send_turn(
     show_thinking: bool = True,
 ) -> tuple[str, str, TurnStats] | None:
     """Send one chat turn and print streaming (or complete) output."""
+    turn_messages, mcp_tools, mcp_dispatch = _run_cli_mcp_slash_if_matched(
+        config, messages=messages
+    )
 
     def _on_ctx_progress(_step: int, _total: int, label: str) -> None:
         if not console.json_mode:
@@ -170,10 +297,88 @@ def _send_turn(
     fitted_messages, _ctx_meta = fit_messages_to_context(
         config,
         model=alias,
-        messages=messages,
+        messages=turn_messages,
+        tools=mcp_tools or None,
         on_progress=_on_ctx_progress,
         requester=request_json,
     )
+
+    if mcp_tools:
+        for _ in range(4):
+            try:
+                probe = request_json(
+                    config.chat_completions_url,
+                    method="POST",
+                    payload={
+                        "model": alias,
+                        "messages": fitted_messages,
+                        "tools": mcp_tools,
+                        "tool_choice": "auto",
+                        "temperature": temperature,
+                        "stream": False,
+                    },
+                    token=config.api_key,
+                    timeout=300.0,
+                )
+            except HttpError as exc:
+                console.error(str(exc))
+                hint = diagnose_error(str(exc))
+                if hint:
+                    console.hint(hint)
+                return None
+            choices = probe.get("choices") if isinstance(probe, dict) else None
+            msg_obj = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
+            tcalls = msg_obj.get("tool_calls") or []
+            if not isinstance(tcalls, list) or not tcalls:
+                content = str(msg_obj.get("content") or "")
+                reasoning = str(msg_obj.get("reasoning_content") or "")
+                if console.json_mode:
+                    console.emit_json(
+                        {"model": alias, "content": content, "reasoning_content": reasoning}
+                    )
+                else:
+                    console.line(content)
+                return content, reasoning, TurnStats(tokens=max(1, len(content.split())))
+            fitted_messages.append(
+                {
+                    "role": "assistant",
+                    "content": str(msg_obj.get("content") or ""),
+                    "tool_calls": tcalls,
+                }
+            )
+            for tc in tcalls:
+                if not isinstance(tc, dict):
+                    continue
+                tc_id = str(tc.get("id") or "call_1")
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    parsed_args = (
+                        json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    )
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    parsed_args = {}
+                target_pair = mcp_dispatch.get(fn_name)
+                if not target_pair:
+                    tool_out = json.dumps({"error": f"Unknown tool: {fn_name}"})
+                else:
+                    srv_obj, real_name = target_pair
+                    if not console.json_mode:
+                        console.info(f"MCP {srv_obj.name} · {real_name}...")
+                    try:
+                        tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
+                    except McpError as mexc:
+                        tool_out = json.dumps({"error": str(mexc)})
+                fitted_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "name": fn_name,
+                        "content": tool_out[:10_000],
+                    }
+                )
+
     payload: dict[str, Any] = {
         "model": alias,
         "messages": fitted_messages,
@@ -312,6 +517,8 @@ def run_chat(
     stream: bool = True,
     show_thinking: bool = True,
     log_history: bool = True,
+    ephemeral: bool = False,
+    project_ref: str = "",
     files: Sequence[Path] = (),
     images: Sequence[Path] = (),
     stdin_text: str | None = None,
@@ -324,12 +531,41 @@ def run_chat(
         except OSError:
             piped = ""
 
-    messages: list[dict[str, Any]] = []
+    effective_log = log_history and not ephemeral
+    sys_blocks: list[str] = []
     if system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
+        sys_blocks.append(system_prompt.strip())
+    if project_ref.strip():
+        proj = resolve_project_ref(config, project_ref)
+        if proj is None:
+            console.error(
+                tr("Proyecto no encontrado: {p}", "Project not found: {p}", p=project_ref)
+            )
+            return 1
+        proj_ctx = build_project_context_prompt(config, proj.id)
+        if proj_ctx:
+            sys_blocks.append(proj_ctx)
+    if not ephemeral:
+        user_ctx = build_user_context_prompt(config)
+        if user_ctx:
+            sys_blocks.append(user_ctx)
+
+    messages: list[dict[str, Any]] = []
+    if sys_blocks:
+        messages.append({"role": "system", "content": "\n\n".join(sys_blocks)})
 
     has_one_shot = bool(prompt.strip() or (piped is not None and piped.strip()) or files or images)
     if has_one_shot:
+        if (
+            prompt.strip()
+            and not (piped and piped.strip())
+            and not files
+            and not images
+            and _handle_cli_learn(
+                config, console, alias=alias, raw_input=prompt.strip(), messages=messages
+            )
+        ):
+            return 0
         try:
             user_msg = build_user_message(
                 prompt,
@@ -351,7 +587,7 @@ def run_chat(
             stream=stream,
             show_thinking=show_thinking,
         )
-        if result is not None and log_history:
+        if result is not None and effective_log:
             reply_text, _, stats = result
             record_chat_turn(
                 config,
@@ -390,11 +626,11 @@ def run_chat(
     )
     console.info(
         tr(
-            "Comandos: /help, /attach <ruta>, /research [--rigor 1..5] [tema], "
-            "/save <archivo.md|.docx>, /export <archivo.md|.docx>, /model, /stats, "
+            "Comandos: /help, /learn <hecho>, /<mcp> <consulta>, /attach <ruta>, "
+            "/research [--rigor 1..5] [tema], /save <archivo.md|.docx>, /model, /stats, "
             "/think, /clear, /exit",
-            "Commands: /help, /attach <path>, /research [--rigor 1..5] [topic], "
-            "/save <file.md|.docx>, /export <file.md|.docx>, /model, /stats, "
+            "Commands: /help, /learn <fact>, /<mcp> <query>, /attach <path>, "
+            "/research [--rigor 1..5] [topic], /save <file.md|.docx>, /model, /stats, "
             "/think, /clear, /exit",
         )
     )
@@ -413,18 +649,24 @@ def run_chat(
         if user_input == "/help":
             console.info(
                 tr(
+                    "/learn [[cat]] <hecho> (guardar en memoria personal), "
+                    "/<mcp> <consulta> (invocar conector MCP), "
                     "/attach <ruta...> (adjuntar PDF/DOCX/MD/img), "
                     "/research [--rigor 1..5] [tema] (Deep Research), "
-                    "/export <ruta.md|.docx> (exportar último informe), "
-                    "/save <ruta.md|.docx> (guardar chat), /model [alias], "
+                    "/export <ruta.md|.docx>, /save <ruta.md|.docx>, /model [alias], "
                     "/system <texto>, /stats, /think, /clear, /exit",
+                    "/learn [[cat]] <fact> (save to user memory), "
+                    "/<mcp> <query> (invoke MCP connector), "
                     "/attach <path...> (attach PDF/DOCX/MD/img), "
                     "/research [--rigor 1..5] [topic] (Deep Research), "
-                    "/export <path.md|.docx> (export last report), "
-                    "/save <path.md|.docx> (save chat), /model [alias], "
+                    "/export <path.md|.docx>, /save <path.md|.docx>, /model [alias], "
                     "/system <text>, /stats, /think, /clear, /exit",
                 )
             )
+            continue
+        if _handle_cli_learn(
+            config, console, alias=active_alias, raw_input=user_input, messages=messages
+        ):
             continue
         if user_input == "/clear":
             messages = [m for m in messages if m["role"] == "system"]
@@ -639,7 +881,7 @@ def run_chat(
         session.turns += 1
         session.total_tokens += turn_stats.tokens
         session.last = turn_stats
-        if log_history:
+        if effective_log:
             record_chat_turn(
                 config,
                 alias=active_alias,

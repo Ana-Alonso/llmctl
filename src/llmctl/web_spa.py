@@ -3367,10 +3367,15 @@ async function openProjectWorkspace(projectId) {
   }
 }
 
-/* Slash `/` MCP Command Autocomplete (general tool call; LLM chooses specific sub-tools) */
+/* Slash `/` Command Autocomplete (/learn + general MCP connectors) */
 function buildSlashCandidates(query) {
   const q = String(query || '').toLowerCase();
-  const out = [];
+  const out = [
+    {
+      cmd: '/learn',
+      desc: 'Guardar un recuerdo en tu memoria personal (/learn <dato> o /learn)',
+    },
+  ];
   const activeMcps = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected' && s.slug);
   for (const s of activeMcps) {
     const cnt = s.tool_count || (s.tools || []).length;
@@ -3407,7 +3412,7 @@ function renderSlashMenu() {
   menu.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'slash-head';
-  head.innerHTML = '<span>Conectores MCP (/nombre) · el modelo elige la herramienta</span><span>Tab / Enter</span>';
+  head.innerHTML = '<span>Comandos (/learn y conectores MCP)</span><span>Tab / Enter</span>';
   menu.appendChild(head);
   if (!state.slashItems.length) {
     const empty = document.createElement('div');
