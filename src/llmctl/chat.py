@@ -14,12 +14,14 @@ from typing import Any
 
 from llmctl.attachments import AttachmentError, load_attachment_from_path
 from llmctl.config import AppConfig, parse_rigor_level
+from llmctl.context_budget import fit_messages_to_context
 from llmctl.exporter import export_report
 from llmctl.history import record_chat_turn
 from llmctl.http_client import HttpError, request_json, stream_sse_json
 from llmctl.i18n import tr
 from llmctl.presets import list_presets
 from llmctl.research import run_research_cli
+from llmctl.troubleshoot import diagnose_error
 from llmctl.ui import Console
 
 _IMAGE_MIME_FALLBACKS = {
@@ -160,9 +162,21 @@ def _send_turn(
     show_thinking: bool = True,
 ) -> tuple[str, str, TurnStats] | None:
     """Send one chat turn and print streaming (or complete) output."""
+
+    def _on_ctx_progress(_step: int, _total: int, label: str) -> None:
+        if not console.json_mode:
+            console.info(label)
+
+    fitted_messages, _ctx_meta = fit_messages_to_context(
+        config,
+        model=alias,
+        messages=messages,
+        on_progress=_on_ctx_progress,
+        requester=request_json,
+    )
     payload: dict[str, Any] = {
         "model": alias,
-        "messages": messages,
+        "messages": fitted_messages,
         "temperature": temperature,
         "stream": stream and (not console.json_mode),
     }
@@ -182,6 +196,9 @@ def _send_turn(
             )
         except HttpError as exc:
             console.error(str(exc))
+            hint = diagnose_error(str(exc))
+            if hint:
+                console.hint(hint)
             return None
         elapsed = max(0.001, time.monotonic() - t0)
         choices = data.get("choices") if isinstance(data, dict) else None
@@ -260,6 +277,9 @@ def _send_turn(
                 console.stdout.flush()
     except HttpError as exc:
         console.error(str(exc))
+        hint = diagnose_error(str(exc))
+        if hint:
+            console.hint(hint)
         return None
     except KeyboardInterrupt:
         console.stdout.write("\n")

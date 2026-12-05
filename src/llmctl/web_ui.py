@@ -39,6 +39,7 @@ from llmctl.config import (
     parse_rigor_level,
     verify_web_password,
 )
+from llmctl.context_budget import fit_messages_to_context
 from llmctl.exporter import build_docx_bytes
 from llmctl.hardware import detect_hardware
 from llmctl.history import (
@@ -126,6 +127,7 @@ from llmctl.service.base import (
 )
 from llmctl.service.systemd import SystemdBackend
 from llmctl.tester import list_deep_research_models
+from llmctl.troubleshoot import format_error_with_hint
 from llmctl.ui import Console
 from llmctl.user_context import (
     add_user_fact,
@@ -1366,7 +1368,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     if att.kind == "image" and att.data_url:
                         img_urls.append(att.data_url)
                     elif att.text:
-                        text_parts.append(f"[{att.name}]\n```\n{att.text[:16_000]}\n```")
+                        text_parts.append(f"[{att.name}]\n```\n{att.text[:200_000]}\n```")
                 combined = "\n\n".join(text_parts)
                 if img_urls:
                     parts: list[dict[str, Any]] = [
@@ -1420,6 +1422,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self._send_sse_headers()
 
             try:
+                # Auto-chunk into mini-prompts if total prompt/history exceeds model ctx_size
+                def _on_ctx_progress(step: int, total: int, label: str) -> None:
+                    self._write_sse("status", {"step": step, "total": total, "message": label})
+
+                messages, _ctx_info = fit_messages_to_context(
+                    state.config,
+                    model=model,
+                    messages=messages,
+                    tools=mcp_tools or None,
+                    on_progress=_on_ctx_progress,
+                    requester=request_json,
+                )
+
                 if mcp_tools:
                     for _ in range(4):
                         probe = request_json(
@@ -1559,7 +1574,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
                     threading.Thread(target=_learn_bg, daemon=True).start()
             except HttpError as exc:
-                self._write_sse("error", {"message": str(exc)})
+                self._write_sse("error", {"message": format_error_with_hint(str(exc))})
 
         def _handle_schedule_create(self, body: dict[str, Any]) -> None:
             preset = str(body.get("preset") or "daily").strip().lower()
