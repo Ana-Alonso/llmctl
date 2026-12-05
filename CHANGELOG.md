@@ -2,6 +2,18 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.12.0] - 2026-12-05
+
+### Added
+- **Automatic Context-Overflow Chunking (`context_budget.py`)**:
+  - Automatically detects the active model's `ctx-size` from `models.ini` and checks every chat turn (Web UI + terminal `llmctl chat`) before sending to `llama-server`.
+  - When a prompt, large attachment, or long conversation exceeds `ctx-size`, `llmctl` automatically compacts older history into a rolling summary and splits oversized prompts along paragraph/line boundaries into bounded **mini-prompts** (Map-Reduce), streaming live progress (`event: status` pills in Web UI / `[INFO]` in CLI) before synthesizing the final answer.
+  - Raised Web UI document attachment ceiling from 16k to 200k characters so large PDFs/DOCX/text files are processed in mini-prompts instead of being silently truncated.
+- **Actionable Error Troubleshooting (`troubleshoot.py`)**:
+  - Runtime, MCP, network, context, and VRAM errors now display OS-specific copy-pasteable fix instructions (e.g., installing `uv`/`uvx`, `node`/`npx`, `llama-server`, fixing `HTTP 401` auth headers, `Connection refused`, `n_ctx` limits, or OOM) directly inside MCP cards, Web UI chat errors, and CLI output.
+- **Reorganized, User-Friendly Documentation (`docs/` + streamlined READMEs)**:
+  - Restructured `README.md` and `README.es.md` into clean task-oriented overviews with 2-minute quickstarts and added focused guides in `docs/GETTING_STARTED.md`, `docs/HOMELAB_AND_MCPS.md`, `docs/PRIVACY_AND_DATA.md`, and `docs/CLI_REFERENCE.md`.
+
 ## [0.11.0] - 2026-12-05
 
 ### Added

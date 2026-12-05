@@ -1,0 +1,76 @@
+# Referencia completa del CLI (`llmctl`)
+
+> Consejo: si omites `<alias>` en `load`, `unload`, `pull`, `test`, `chat`, `rm`, `show`, `inspect`, `tune` o `set`, se abre un selector interactivo con flechas y búsqueda en vivo.
+
+### Flags globales
+`--lang auto|en|es` · `--json` · `-y/--yes` · `-q/--quiet` · `-v/--verbose` · `--no-color` · `--profile <nombre>` · `--api-url <url>` · `--api-key <token>` · `--backend auto|systemd|launchd|process|remote` · `-i/--interactive` · `-V/--version`
+
+---
+
+## Modelos y presets
+
+| Comando | Descripción |
+| :--- | :--- |
+| `llmctl get [org/repo[:quant]\|archivo.gguf]` | Todo en uno: inspecciona sin descargar, verifica VRAM/RAM, registra con `tune` óptimo y carga (`-i`, `-n`, `--ctx`, `--kv-type`, `--no-pull`, `--force`). |
+| `llmctl add [repo\|archivo.gguf]` | Añade modelo de Hugging Face o `.gguf` local (`-i`, `-n`, `--file`, `--mmproj`, `--auto-mmproj`, `--cpu-optimize`, `--cpu-moe`, `--no-restart`). |
+| `llmctl import ollama \| lmstudio \| jan` | Importa modelos GGUF ya descargados sin duplicar espacio (`--all`, `--dir`, `--cpu-optimize`). |
+| `llmctl scan <carpeta>` | Escanea recursivamente una carpeta buscando `.gguf` y los registra con `--add`. |
+| `llmctl ls` | Lista presets configurados y tamaño de caché (`--json`, `--names-only`). |
+| `llmctl ps` | Muestra modelos cargados en VRAM y disponibles en el router. |
+| `llmctl show [alias]` | Ver todas las opciones, ruta `.gguf` y cabecera GGUF de un preset. |
+| `llmctl set [alias] k=v [--unset k]` | Edita o quita parámetros de un preset en `models.ini` de forma atómica. |
+| `llmctl clone <origen> <destino> [k=v]` | Duplica un preset con overrides opcionales. |
+| `llmctl load [alias]` | Carga un modelo concreto en VRAM vía `/models/load`. |
+| `llmctl unload [alias \| --all]` | Descarga un modelo concreto (o todos con `--all`) de la VRAM. |
+| `llmctl pull [alias]` | Pre-descarga y carga un modelo con progreso en vivo. |
+| `llmctl rm [alias]` | Elimina un preset (`-i` interactivo, `--purge` borra caché si nadie más la usa). |
+| `llmctl clean` | Detecta y limpia carpetas huérfanas en caché (`--dry-run`, `--yes`). |
+
+---
+
+## Interacción, Web UI e investigación
+
+| Comando | Descripción |
+| :--- | :--- |
+| `llmctl web` | Abre la Web UI local (`--port`, `--host`, `--proxy`, `--start-server`, `--no-open`). |
+| `llmctl chat [alias] [prompt]` | Chat en terminal con SSE, `--image`, `-f archivo`, `--no-think`, auto-chunking de contexto largo y soporte de pipes. |
+| `llmctl research [alias] "<tema>"` | Deep Research multimodal (PDF/DOCX/XLSX/PPTX/EPUB/imágenes, rigor `--rigor 1..5`, `--out informe.docx`, `--local-only`). |
+| `llmctl cmd "<tarea>"` | Asistente de comandos shell en lenguaje natural con confirmación previa. |
+| `llmctl history` | Consulta historial local SQLite de chats y benchmarks (`--bench`, `--search`, `--clear`). |
+| `llmctl test [alias]` | Suite auto-detectada (texto, visión, tools, embeddings, FIM). |
+| `llmctl bench <aliases>` | Compara TTFT, prompt tok/s, generación tok/s y uso de VRAM. |
+
+---
+
+## Hardware, GGUF y diagnóstico
+
+| Comando | Descripción |
+| :--- | :--- |
+| `llmctl inspect [target]` | Lee cabecera GGUF local o remota (HTTP `Range`, sin descargar) y calcula VRAM + KV cache real. |
+| `llmctl tune [alias]` | Calcula ajustes óptimos (`ctx-size`, capas GPU, KV quant, MoE, threads) y los aplica con `--apply`. |
+| `llmctl top` | Monitor en vivo a pantalla completa de GPU/VRAM, RAM, CPU y modelos cargados (`-n`, `--once`). |
+| `llmctl gpu` | Muestra VRAM/Metal/Vulkan, núcleos CPU y RAM disponible. |
+| `llmctl free` | Libera toda la VRAM vía API router o reinicio. |
+| `llmctl doctor` | Diagnostica entorno, binario, hardware, configuración y servicio. |
+| `llmctl validate` | Audita `models.ini` buscando typos, rutas rotas y riesgos de OOM. |
+
+---
+
+## Servicio, Homelab, Privacidad y utilidades
+
+| Comando | Descripción |
+| :--- | :--- |
+| `llmctl init` | Asistente guiado de configuración inicial. |
+| `llmctl on \| off \| restart` | Inicia, detiene o reinicia `llama-server` (y el proxy Web UI si está activo). |
+| `llmctl status \| logs` | Estado del servicio y logs en tiempo real (`--no-follow`, `-n`). |
+| `llmctl config` | Abre `models.ini` (`--app` abre `config.toml`, `--show` muestra config efectiva, `--set-homelab` configura Homelab). |
+| `llmctl --set-homelab` | Asistente de modo servidor local (LAN/Tailscale, login PBKDF2 opcional, SSH). |
+| `llmctl tunnel [user@host]` | Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab. |
+| `llmctl data info\|export\|import\|purge` | Inventario de archivos locales, backup/restauración `.zip` y borrado físico en cascada. |
+| `llmctl service install\|uninstall\|info` | Gestiona el servicio del SO (`systemd`, `launchd` o proceso; `--web-proxy`). |
+| `llmctl profile list\|set\|use\|rm` | Gestiona perfiles locales y remotos (con API key). |
+| `llmctl server install\|update\|status` | Instala o actualiza binarios oficiales de `llama.cpp`. |
+| `llmctl skill add\|import\|list\|rm\|run` | Gestiona y ejecuta bundles `SKILL.md`. |
+| `llmctl integrate <tool>` | Genera config para `opencode`, `continue`, `cline`, `aider`, `zed`, `claude-code`. |
+| `llmctl env` | Exporta `OPENAI_BASE_URL` y `OPENAI_API_KEY` para tu shell. |
+| `llmctl completion bash\|zsh\|fish\|powershell` | Genera script de autocompletado para tu shell. |

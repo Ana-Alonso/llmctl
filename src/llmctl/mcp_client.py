@@ -22,6 +22,7 @@ from llmctl import __version__
 from llmctl.config import AppConfig, _restrict_file_permissions
 from llmctl.http_client import default_headers, validate_http_url
 from llmctl.i18n import tr
+from llmctl.troubleshoot import format_error_with_hint, suggest_fix_for_missing_command
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 _SAFE_TOOL_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -490,14 +491,14 @@ def _stdio_mcp_session(
             env=child_env,
         )
     except OSError as exc:
-        raise McpError(
-            tr(
-                "No se pudo arrancar el comando MCP '{cmd}': {err}",
-                "Could not start MCP command '{cmd}': {err}",
-                cmd=server.command,
-                err=exc,
-            )
-        ) from exc
+        base_msg = tr(
+            "No se pudo arrancar el comando MCP '{cmd}': {err}",
+            "Could not start MCP command '{cmd}': {err}",
+            cmd=server.command,
+            err=exc,
+        )
+        hint = suggest_fix_for_missing_command(server.command)
+        raise McpError(f"{base_msg}\n\n{hint}") from exc
 
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
     out_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
@@ -610,7 +611,7 @@ def test_and_discover_mcp(
         target.last_error = ""
     except (McpError, ValueError) as exc:
         target.last_status = "error"
-        target.last_error = str(exc)
+        target.last_error = format_error_with_hint(str(exc), context="mcp")
 
     _save_all_mcp_servers(config, servers)
     return target

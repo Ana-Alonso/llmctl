@@ -508,6 +508,15 @@ SPA_HTML = r"""<!DOCTYPE html>
     transition: background .14s ease, color .14s ease;
   }
   .tool-more-btn:hover { background: rgba(59,130,246,0.24); color: #fff; }
+  .err-box {
+    margin-top: 8px; padding: 9px 11px; border-radius: 10px; font-size: 12px; line-height: 1.5;
+    background: var(--err-bg); border: 1px solid rgba(248,113,113,0.34); color: #fecaca;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .err-box .err-fix {
+    margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(248,113,113,0.35);
+    color: #fde68a; font-family: var(--font-mono); font-size: 11.5px;
+  }
   .priv-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     padding: 10px 0; border-bottom: 1px solid var(--border);
@@ -2356,7 +2365,13 @@ async function sendChat(text) {
       const dtLine = blk.split('\n').find(l => l.startsWith('data:'));
       if (!evLine || !dtLine) continue;
       const evName = evLine.slice(6).trim(), data = JSON.parse(dtLine.slice(5).trim());
-      if (evName === 'tool') {
+      if (evName === 'status') {
+        dots.style.display = 'none';
+        let stPill = mcpAct.querySelector('#ctx_chunk_status');
+        if (!stPill) { stPill = document.createElement('span'); stPill.id = 'ctx_chunk_status'; mcpAct.appendChild(stPill); }
+        stPill.className = 'mcp-pill';
+        stPill.innerHTML = `${ICONS.loader}<span>${escHtml(data.message || 'Procesando...')}</span>`;
+      } else if (evName === 'tool') {
         dots.style.display = 'none';
         const pillId = `mcp_${data.server}_${data.tool}`.replace(/[^a-zA-Z0-9_]/g, '_');
         let pill = mcpAct.querySelector(`#${pillId}`);
@@ -2365,17 +2380,21 @@ async function sendChat(text) {
         pill.innerHTML = `${data.status === 'done' ? ICONS.check : ICONS.loader}<span>MCP ${escHtml(data.server)} · ${escHtml(data.tool)}</span>`;
       } else if (evName === 'thinking') {
         dots.style.display = 'none';
+        const stPill = mcpAct.querySelector('#ctx_chunk_status');
+        if (stPill) { stPill.className = 'mcp-pill done'; }
         thBox.style.display = 'block';
         thinking += data.text || '';
         thPre.textContent = thinking;
       } else if (evName === 'token') {
         dots.style.display = 'none';
+        const stPill = mcpAct.querySelector('#ctx_chunk_status');
+        if (stPill) { stPill.className = 'mcp-pill done'; }
         mdDiv.classList.add('streaming-md');
         full += data.text || '';
         mdDiv.innerHTML = renderMarkdown(full);
       } else if (evName === 'error') {
         dots.style.display = 'none';
-        mdDiv.innerHTML = `<div class="dr-cap-bar err">${escHtml(data.message)}</div>`;
+        mdDiv.innerHTML = formatErrorBoxHtml(data.message);
       }
       $('feed').scrollTop = $('feed').scrollHeight;
     }
@@ -2934,6 +2953,18 @@ function renderMcpCatalog() {
   }
 }
 
+function formatErrorBoxHtml(rawMsg) {
+  const txt = String(rawMsg || '').trim();
+  if (!txt) return '';
+  const idx = txt.indexOf('\n\n');
+  if (idx > 0) {
+    const head = txt.slice(0, idx).trim();
+    const fix = txt.slice(idx + 2).trim();
+    return `<div class="err-box"><div>${escHtml(head)}</div><div class="err-fix">${escHtml(fix)}</div></div>`;
+  }
+  return `<div class="err-box">${escHtml(txt)}</div>`;
+}
+
 function renderMcps() {
   const box = $('mcpList');
   box.innerHTML = '';
@@ -2972,7 +3003,7 @@ function renderMcps() {
             ${stTxt}
           </div>
           <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-top:5px;">${escHtml(endpoint)}</div>
-          ${s.last_error ? `<div style="font-size:12px;color:var(--err);margin-top:4px;">${escHtml(s.last_error)}</div>` : ''}
+          ${s.last_error ? formatErrorBoxHtml(s.last_error) : ''}
           ${toolsHtml ? `<div class="tool-badges">${toolsHtml}</div>` : ''}
         </div>
         <div class="item-actions">
