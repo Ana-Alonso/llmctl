@@ -16,9 +16,12 @@ from llmctl.config import AppConfig, load_config
 
 def _setup_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppConfig:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
     cfg = load_config()
     cfg.models_ini.parent.mkdir(parents=True, exist_ok=True)
     cfg.models_ini.write_text(
@@ -291,7 +294,7 @@ def test_chat_cli_learn_project_and_ephemeral(
 
     monkeypatch.setattr(chat, "request_json", _fake_req)
     assert (
-        cli.main(["--json", "chat", "demo-model", "--project", "Trabajo", "--no-stream", "Hola"])
+        cli.main(["--json", "chat", "--project", "Trabajo", "--no-stream", "demo-model", "Hola"])
         == 0
     )
     capsys.readouterr()
@@ -300,10 +303,63 @@ def test_chat_cli_learn_project_and_ephemeral(
     assert "unidades métricas" in sys_content
 
     assert (
-        cli.main(["--json", "chat", "demo-model", "--ephemeral", "--no-stream", "Hola temp"]) == 0
+        cli.main(["--json", "chat", "--ephemeral", "--no-stream", "demo-model", "Hola temp"]) == 0
     )
     capsys.readouterr()
     assert captured[-1]["messages"][0]["role"] == "user"
+
+    # CLI `/<mcp>` slash invocation scopes tools and dispatches tool call
+    from llmctl import mcp_client
+
+    mcp_client.save_mcp_server(
+        cfg,
+        mcp_client.McpServerConfig(
+            id="srv_nc_cli",
+            name="Nextcloud",
+            transport="http",
+            url="http://127.0.0.1:8000/mcp",
+            enabled=True,
+            last_status="connected",
+            cached_tools=[{"name": "list_events", "description": "Lista eventos"}],
+        ),
+    )
+    tool_calls_seen: list[str] = []
+    call_idx = {"n": 0}
+
+    def _fake_mcp_req(_url: str, *, payload: dict[str, Any] | None = None, **_k: Any) -> Any:
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "mcp_srv_nc_cli_list_events",
+                                        "arguments": "{}",
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        return {"choices": [{"message": {"role": "assistant", "content": "Tienes 1 evento."}}]}
+
+    monkeypatch.setattr(chat, "request_json", _fake_mcp_req)
+    monkeypatch.setattr(
+        chat,
+        "call_mcp_tool",
+        lambda _srv, name, _args: (tool_calls_seen.append(name), "Reunión 10:00")[1],
+    )
+    assert cli.main(["chat", "--no-stream", "demo-model", "/nextcloud ¿qué eventos tengo?"]) == 0
+    assert tool_calls_seen == ["list_events"]
+    assert "Tienes 1 evento." in capsys.readouterr().out
 
 
 def test_web_ui_slash_learn_command_and_spa_marker(
