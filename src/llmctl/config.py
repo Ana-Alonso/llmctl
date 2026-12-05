@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import os
+import secrets
 import shutil
 import sys
 import tomllib
@@ -354,6 +357,15 @@ class AppConfig:
     research_rigor: int = DEFAULT_RESEARCH_RIGOR
     web_proxy: bool = False
     web_upstream_port: int = DEFAULT_WEB_UPSTREAM_PORT
+    homelab_enabled: bool = False
+    homelab_bind_host: str = DEFAULT_HOST
+    homelab_address: str = ""
+    homelab_require_login: bool = False
+    homelab_password_hash: str = ""
+    homelab_allow_remote_stdio_mcp: bool = False
+    homelab_ssh_enabled: bool = False
+    homelab_ssh_target: str = ""
+    homelab_ssh_port: int = 22
     sys_platform: str = field(default_factory=lambda: sys.platform)
 
     @property
@@ -412,6 +424,15 @@ class AppConfig:
             "research_rigor": self.research_rigor,
             "web_proxy": self.web_proxy,
             "web_upstream_port": self.web_upstream_port,
+            "homelab_enabled": self.homelab_enabled,
+            "homelab_bind_host": self.homelab_bind_host,
+            "homelab_address": self.homelab_address,
+            "homelab_require_login": self.homelab_require_login,
+            "homelab_has_password": bool(self.homelab_password_hash),
+            "homelab_allow_remote_stdio_mcp": self.homelab_allow_remote_stdio_mcp,
+            "homelab_ssh_enabled": self.homelab_ssh_enabled,
+            "homelab_ssh_target": self.homelab_ssh_target,
+            "homelab_ssh_port": self.homelab_ssh_port,
             "is_remote": self.is_remote,
         }
 
@@ -664,6 +685,71 @@ def set_config_server_binary(config_file: Path, binary_path: Path) -> None:
     _save_toml_file(config_file, raw)
 
 
+def hash_web_password(password: str, *, iterations: int = 200_000) -> str:
+    """Hash a Web UI login password using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    clean = password.strip()
+    if len(clean) < 4:
+        raise ValueError("La contraseña debe tener al menos 4 caracteres.")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", clean.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${dk.hex()}"
+
+
+def verify_web_password(password: str, stored_hash: str) -> bool:
+    """Verify *password* against a PBKDF2-HMAC-SHA256 hash in constant time."""
+    parts = stored_hash.strip().split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iters = int(parts[1])
+        salt = bytes.fromhex(parts[2])
+        expected = bytes.fromhex(parts[3])
+    except ValueError:
+        return False
+    if iters < 10_000 or not salt or not expected:
+        return False
+    candidate = hashlib.pbkdf2_hmac("sha256", password.strip().encode("utf-8"), salt, iters)
+    return hmac.compare_digest(candidate, expected)
+
+
+def set_config_homelab(
+    config_file: Path,
+    *,
+    enabled: bool,
+    bind_host: str = "0.0.0.0",  # noqa: S104
+    server_address: str = "",
+    require_login: bool = False,
+    password: str | None = None,
+    allow_remote_stdio_mcp: bool = False,
+    ssh_enabled: bool = False,
+    ssh_target: str = "",
+    ssh_port: int = 22,
+    enable_web_proxy: bool = True,
+) -> dict[str, Any]:
+    """Persist [homelab] settings (and optional PBKDF2 login hash) in config.toml (0600)."""
+    raw = _load_toml_file(config_file)
+    hl = dict(_toml_section(raw, "homelab"))
+    hl["enabled"] = bool(enabled)
+    hl["bind_host"] = bind_host.strip() or ("0.0.0.0" if enabled else DEFAULT_HOST)  # noqa: S104
+    hl["server_address"] = server_address.strip()
+    hl["require_login"] = bool(require_login)
+    hl["allow_remote_stdio_mcp"] = bool(allow_remote_stdio_mcp)
+    hl["ssh_enabled"] = bool(ssh_enabled)
+    hl["ssh_target"] = ssh_target.strip()
+    hl["ssh_port"] = max(1, min(65535, int(ssh_port)))
+    if password is not None and password.strip():
+        hl["password_hash"] = hash_web_password(password)
+    elif not require_login:
+        hl.pop("password_hash", None)
+    raw["homelab"] = hl
+    if enabled and enable_web_proxy:
+        web_sec = dict(_toml_section(raw, "web"))
+        web_sec["proxy"] = True
+        raw["web"] = web_sec
+    _save_toml_file(config_file, raw)
+    return hl
+
+
 def set_config_web_proxy(
     config_file: Path,
     *,
@@ -717,6 +803,7 @@ def load_config(
     profiles_sec = _toml_section(raw, "profiles")
     search_sec = _toml_section(raw, "search")
     web_sec = _toml_section(raw, "web")
+    homelab_sec = _toml_section(raw, "homelab")
 
     active_profile = str(
         profile_override
@@ -902,6 +989,22 @@ def load_config(
     if web_upstream_port == port:
         web_upstream_port = port + 1 if port < 65535 else DEFAULT_WEB_UPSTREAM_PORT
 
+    homelab_enabled = bool(homelab_sec.get("enabled", False))
+    homelab_bind_host = (
+        str(homelab_sec.get("bind_host") or ("0.0.0.0" if homelab_enabled else host)).strip()  # noqa: S104
+        or DEFAULT_HOST
+    )
+    homelab_address = str(homelab_sec.get("server_address") or "").strip()
+    homelab_require_login = bool(homelab_sec.get("require_login", False))
+    homelab_password_hash = str(homelab_sec.get("password_hash") or "").strip()
+    homelab_allow_remote_stdio_mcp = bool(homelab_sec.get("allow_remote_stdio_mcp", False))
+    homelab_ssh_enabled = bool(homelab_sec.get("ssh_enabled", False))
+    homelab_ssh_target = str(homelab_sec.get("ssh_target") or "").strip()
+    try:
+        homelab_ssh_port = max(1, min(65535, int(homelab_sec.get("ssh_port", 22))))
+    except (TypeError, ValueError):
+        homelab_ssh_port = 22
+
     return AppConfig(
         config_file=cfg_file,
         models_ini=models_ini,
@@ -929,5 +1032,14 @@ def load_config(
         research_rigor=research_rigor,
         web_proxy=web_proxy,
         web_upstream_port=web_upstream_port,
+        homelab_enabled=homelab_enabled,
+        homelab_bind_host=homelab_bind_host,
+        homelab_address=homelab_address,
+        homelab_require_login=homelab_require_login,
+        homelab_password_hash=homelab_password_hash,
+        homelab_allow_remote_stdio_mcp=homelab_allow_remote_stdio_mcp,
+        homelab_ssh_enabled=homelab_ssh_enabled,
+        homelab_ssh_target=homelab_ssh_target,
+        homelab_ssh_port=homelab_ssh_port,
         sys_platform=plat,
     )

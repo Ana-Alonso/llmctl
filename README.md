@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Native Packages (from [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.9.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.9.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.10.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.10.0_all.deb`
 - **macOS / Linux (Homebrew):** `llmctl.rb` formula attached to each release.
 - **Windows (Scoop):** `llmctl.json` manifest attached to each release.
 
@@ -93,7 +93,8 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
 - **Onboarding & Setup:**
   - `llmctl init` — Guided first-run setup (hardware probe, config/presets init, optional `llama-server` install, Ollama import or HF preset, shell completion hint)
   - `llmctl doctor` — Check environment, binary, active profile, `models.ini`, hardware, and service (`--json`)
-  - `llmctl config` — Open `models.ini` (`--app` opens `config.toml`, `--init` creates starter config, `--show` prints effective config)
+  - `llmctl config` — Open `models.ini` (`--app` opens `config.toml`, `--init` creates starter config, `--show` prints effective config, `--set-homelab` configures LAN/Tailscale Homelab mode with optional password login & SSH)
+  - `llmctl tunnel [user@host]` — Open a local SSH port-forward (`ssh -N -L`) to access your remote Homelab Web UI securely on `127.0.0.1`
 - **Models & Presets:**
   - `llmctl get [org/repo[:quant]|file.gguf]` — All-in-one pipeline: zero-download GGUF `inspect` + real VRAM/RAM fit check (suggests smaller quants on OOM) + `add` with optimal `tune` settings (`n-gpu-layers`, `cpu-moe`, KV quant, auto-`mmproj`) + `pull`/`load` (`-i` live HF search, `-n alias`, `--ctx`, `--kv-type`, `--no-pull`, `--force`, `--json`)
   - `llmctl add [repo|file.gguf]` — Add a Hugging Face repo or local `.gguf` (`-i` live search with arrow selector, auto-`mmproj`, and CPU-only tuning; `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
@@ -111,7 +112,7 @@ llmctl top                        # live VRAM/RAM/CPU & loaded-models dashboard
   - `llmctl clean` — Detect and remove orphaned HF cache directories (`--dry-run`, `--yes`)
 - **Deep Research, Local Web UI, Scheduler & MCPs (Zero Runtime Deps):**
   - `llmctl research [alias] "<topic>"` — Multimodal Deep Research with editable plan, agentic web search (DuckDuckGo / SearXNG / Brave / Tavily + OpenAlex & arXiv scholarly APIs), 1–5 academic rigor scale (`--rigor 1..5`), multi-format attachments (`-f report.pdf -f slides.pptx -f data.xlsx -f img.png`), `--local-only`, strict `Vision + Tools + Thinking` capability gate (`--ignore-capabilities`), clickable citations, and native `.docx` / `.md` export (`--out report.docx`, `--list`, `--show <id>`, `--export <id>`)
-  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Dark-studio local Web UI with Chat, **Temporary Chats**, **User Memory** (auto-learns durable user context), **Isolated Projects** (shared context per project + custom instructions), Multimodal Deep Research, **Scheduled Tasks** (cron/daily/hourly/weekly runner with collapsible run history & Telegram/Discord/Browser Push alerts), **1-Click Popular MCP Connectors** (Stdio & HTTP), live GPU VRAM load/unload controls, and 4-state model capability inspector
+  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Dark-studio local/Homelab Web UI (optional password login) with Chat, **`/mcp` slash-command autocomplete**, **Temporary Chats**, **User Memory** (auto-learns durable user context), **Isolated Project Folders** (editable name, color, description, instructions, or file upload `.md`/`.txt`/`.pdf`/`.docx`), Multimodal Deep Research, **Scheduled Tasks** (cron/daily/hourly/weekly runner with collapsible run history & Telegram/Discord/Browser Push alerts), **1-Click Personal/Homelab MCP Connectors** (duplicate-free), live GPU VRAM load/unload controls, and 4-state model capability inspector
   - `llmctl service install --web-proxy` — Configures automatic login/boot startup serving the Web UI on `http://localhost:8080` while transparently proxying `/v1/*`, `/models*`, `/slots`, and `/health` to `llama-server` on `:8081` (zero config changes for Cline, OpenCode, Continue, Aider, or `llmctl`)
 - **Monitor, GGUF Inspector, Chat, Benchmark & Diagnostics:**
   - `llmctl inspect [alias|file.gguf|org/repo[:quant]|url]` — Parse local **or remote Hugging Face** GGUF v2/v3 headers via HTTP `Range` (zero download!) and compute exact VRAM + KV-cache fit (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)

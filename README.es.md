@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.9.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.9.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.10.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.10.0_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 
@@ -93,7 +93,8 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
 - **Inicio y configuración:**
   - `llmctl init` — Asistente guiado de primera ejecución (hardware, `config.toml`, `models.ini`, `llama-server`, importación de Ollama o alta en HF y autocompletado)
   - `llmctl doctor` — Comprueba entorno, binario, perfil, `models.ini`, hardware y servicio (`--json`)
-  - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva)
+  - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva, `--set-homelab` configura el modo Homelab LAN/Tailscale con login opcional y SSH)
+  - `llmctl tunnel [user@host]` — Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab para usar la Web UI de forma segura en `127.0.0.1`
 - **Modelos y presets:**
   - `llmctl get [org/repo[:quant]|archivo.gguf]` — Flujo todo en uno: `inspect` remoto sin descarga + comprobación real de VRAM/RAM (sugiere cuantizaciones menores si no cabe) + `add` ya optimizado con `tune` (`n-gpu-layers`, `cpu-moe`, cuantización KV, auto-`mmproj`) + `pull`/`load` (`-i` búsqueda HF en vivo, `-n alias`, `--ctx`, `--kv-type`, `--no-pull`, `--force`, `--json`)
   - `llmctl add [repo|archivo.gguf]` — Añade un modelo de Hugging Face o un `.gguf` local (`-i` búsqueda en vivo con selector de flechas, auto-`mmproj` y optimización CPU-only, `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
@@ -111,7 +112,7 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
   - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
 - **Deep Research, Web UI local, Tareas Programadas y MCPs (sin dependencias externas):**
   - `llmctl research [alias] "<tema>"` — Deep Research multimodal con plan editable, búsqueda web agéntica (DuckDuckGo / SearXNG / Brave / Tavily + APIs científicas OpenAlex y arXiv), baremo de rigor académico 1–5 (`--rigor 1..5`), adjuntos multiformato (`-f informe.pdf -f slides.pptx -f datos.xlsx -f img.png`), `--local-only`, filtro estricto `Vision + Tools + Thinking` (`--ignore-capabilities`), citas verificadas clicables y exportación nativa a `.docx` / `.md` (`--out informe.docx`, `--list`, `--show <id>`, `--export <id>`)
-  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Interfaz Web local con Chat, **Chats temporales**, **Memoria del usuario** (aprende tu contexto automáticamente), **Proyectos aislados** (contexto compartido por proyecto + instrucciones propias), Deep Research multimodal, **Programado** (historial desplegable, borrado individual/total y avisos por Telegram HTML, Discord y navegador), **Conectores MCP populares en 1 clic**, carga/descarga de modelos en VRAM en vivo e inspector de capacidades de 4 estados
+  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Interfaz Web local/Homelab (con login opcional por contraseña) con Chat, **comandos `/mcp` con autocompletado**, **Chats temporales**, **Memoria del usuario** (aprende tu contexto automáticamente), **Proyectos como carpetas aisladas** (editables en nombre, color, descripción, instrucciones o carga de archivo `.md`/`.txt`/`.pdf`/`.docx`), Deep Research multimodal, **Programado** (historial desplegable, borrado individual/total y avisos por Telegram HTML, Discord y navegador), **Conectores MCP de productividad y hogar en 1 clic** (sin duplicados), carga/descarga de modelos en VRAM en vivo e inspector de capacidades de 4 estados
   - `llmctl service install --web-proxy` — Instala el arranque automático al iniciar sesión sirviendo la Web UI en `http://localhost:8080` y reenviando `/v1/*`, `/models*`, `/slots` y `/health` a `llama-server` en `:8081` (Cline, OpenCode, Continue, Aider y `llmctl` siguen funcionando en `:8080` sin cambiar nada)
 - **Monitor, inspector GGUF, chat, benchmark y diagnóstico:**
   - `llmctl inspect [alias|archivo.gguf|org/repo[:quant]|url]` — Lee cabeceras GGUF v2/v3 locales **o remotas en Hugging Face vía HTTP `Range`** (sin descargar el modelo) y calcula VRAM + KV cache real (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)

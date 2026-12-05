@@ -86,7 +86,8 @@ def build_server_argv(config: AppConfig, *, port_override: int | None = None) ->
 
 def build_web_proxy_argv(config: AppConfig) -> list[str]:
     """Construct the argv list to run `llmctl web --proxy` in front of llama-server."""
-    upstream_host = "127.0.0.1" if config.host in {"0.0.0.0", "::", ""} else config.host  # noqa: S104
+    bind_host = config.homelab_bind_host if config.homelab_enabled else config.host
+    upstream_host = "127.0.0.1" if bind_host in {"0.0.0.0", "::", ""} else bind_host  # noqa: S104
     upstream = f"http://{upstream_host}:{config.web_upstream_port}"
     return [
         sys.executable,
@@ -100,7 +101,7 @@ def build_web_proxy_argv(config: AppConfig) -> list[str]:
         "--proxy",
         "--no-open",
         "--host",
-        config.host,
+        bind_host,
         "--port",
         str(config.port),
         "--upstream",

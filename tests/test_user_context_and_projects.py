@@ -203,7 +203,16 @@ def test_web_ui_v090_memory_projects_mcp_catalog_and_run_deletion(
         assert st_m == 200
         assert len(mcp_data["catalog"]) == len(mcp_client.POPULAR_MCP_CATALOG)
         cat_names = {c["name"] for c in mcp_data["catalog"]}
-        assert {"Fetch Web", "Filesystem", "GitHub", "Obsidian Vault"}.issubset(cat_names)
+        assert {
+            "Fetch Web",
+            "Filesystem",
+            "Obsidian Vault",
+            "Notion",
+            "Todoist",
+            "Home Assistant",
+        }.issubset(cat_names)
+        assert "GitHub" not in cat_names
+        assert "Playwright Browser" not in cat_names
 
         # 3. User memory endpoints
         st_mf, mf = _req(

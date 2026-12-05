@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hmac
 import json
 import queue
 import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -30,7 +32,13 @@ from llmctl.attachments import (
     AttachmentError,
     extract_attachments_from_bytes,
 )
-from llmctl.config import LOOPBACK_HOSTS, AppConfig, normalize_api_root, parse_rigor_level
+from llmctl.config import (
+    LOOPBACK_HOSTS,
+    AppConfig,
+    normalize_api_root,
+    parse_rigor_level,
+    verify_web_password,
+)
 from llmctl.exporter import build_docx_bytes
 from llmctl.hardware import detect_hardware
 from llmctl.history import (
@@ -60,6 +68,7 @@ from llmctl.http_client import (
 )
 from llmctl.i18n import tr
 from llmctl.mcp_client import (
+    McpDuplicateError,
     McpError,
     McpServerConfig,
     build_openai_tools_from_mcps,
@@ -67,6 +76,7 @@ from llmctl.mcp_client import (
     delete_mcp_server,
     list_popular_mcp_catalog,
     load_mcp_servers,
+    parse_slash_mcp_command,
     save_mcp_server,
     test_and_discover_mcp,
     toggle_mcp_server,
@@ -250,6 +260,41 @@ class WebUIState:
             str, tuple[ResearchPlan, list[ResearchSource], list[Attachment]]
         ] = OrderedDict()
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
+        self._sessions: dict[str, float] = {}
+
+    def login_required(self) -> bool:
+        return bool(self.config.homelab_require_login and self.config.homelab_password_hash)
+
+    def create_session(self, *, ttl_seconds: float = 7 * 86400.0) -> str:
+        tok = secrets.token_urlsafe(32)
+        now = time.time()
+        with self._lock:
+            expired = [k for k, exp in self._sessions.items() if exp <= now]
+            for k in expired:
+                self._sessions.pop(k, None)
+            self._sessions[tok] = now + ttl_seconds
+        return tok
+
+    def validate_session(self, tok: str) -> bool:
+        clean = tok.strip()
+        if not clean:
+            return False
+        now = time.time()
+        with self._lock:
+            exp = self._sessions.get(clean)
+            if exp is None:
+                return False
+            if exp <= now:
+                self._sessions.pop(clean, None)
+                return False
+            return True
+
+    def revoke_session(self, tok: str) -> None:
+        clean = tok.strip()
+        if not clean:
+            return
+        with self._lock:
+            self._sessions.pop(clean, None)
 
     def store_attachment(self, att: Attachment) -> str:
         att_id = uuid.uuid4().hex[:12]
@@ -328,9 +373,50 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(data)
 
-        def _send_json(self, status: int, payload: Any) -> None:
+        def _send_json(
+            self, status: int, payload: Any, *, extra_headers: dict[str, str] | None = None
+        ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self._send_bytes(status, raw, "application/json; charset=utf-8")
+            self._send_bytes(
+                status, raw, "application/json; charset=utf-8", extra_headers=extra_headers
+            )
+
+        def _extract_session_cookie(self) -> str:
+            raw_cookie = self.headers.get("Cookie") or ""
+            for part in raw_cookie.split(";"):
+                st = part.strip()
+                if st.startswith("llmctl_session="):
+                    return st[len("llmctl_session=") :].strip()
+            return ""
+
+        def _is_authenticated(self) -> bool:
+            if not state.login_required():
+                return True
+            if state.validate_session(self._extract_session_cookie()):
+                return True
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer ") and state.config.api_key:
+                candidate = auth[7:].strip()
+                if hmac.compare_digest(candidate, state.config.api_key):
+                    return True
+            return False
+
+        def _require_auth(self, path: str) -> bool:
+            if not state.login_required():
+                return True
+            if not path.startswith("/api/") or path.startswith("/api/auth/"):
+                return True
+            if self._is_authenticated():
+                return True
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "auth_required", "message": "Inicia sesión para continuar."},
+            )
+            return False
+
+        def _client_is_loopback(self) -> bool:
+            peer = str(self.client_address[0])
+            return peer in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
         def _read_json_body(self) -> dict[str, Any] | None:
             try:
@@ -509,6 +595,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/auth/status":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "require_login": state.login_required(),
+                        "authenticated": self._is_authenticated(),
+                        "homelab_enabled": state.config.homelab_enabled,
+                        "homelab_address": state.config.homelab_address,
+                    },
+                )
+                return
+
+            if not self._require_auth(path):
+                return
+
             if path == "/api/config":
                 reachable, _ = check_json_endpoint(
                     state.config.health_url, token=state.config.api_key, timeout=1.5
@@ -532,6 +633,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "proxy_enabled": state.proxy_enabled,
                         "server_reachable": reachable,
                         "hardware": _compact_hardware_vram(),
+                        "homelab": {
+                            "enabled": state.config.homelab_enabled,
+                            "require_login": state.login_required(),
+                            "address": state.config.homelab_address,
+                            "ssh_enabled": state.config.homelab_ssh_enabled,
+                            "ssh_target": state.config.homelab_ssh_target,
+                            "allow_remote_stdio_mcp": state.config.homelab_allow_remote_stdio_mcp,
+                        },
                         "has_search_api_key": bool(state.config.search_api_key),
                         "supported_extensions": SUPPORTED_EXTENSIONS_DISPLAY,
                     },
@@ -749,6 +858,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if state.proxy_enabled and is_llama_proxy_path(parsed.path):
                 self._proxy_to_upstream("DELETE")
                 return
+            if not self._require_auth(parsed.path):
+                return
             m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
             if m_att:
                 removed = state.delete_attachment(m_att.group(1))
@@ -810,6 +921,39 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if body is None:
                 return
 
+            if path == "/api/auth/login":
+                if not state.login_required():
+                    self._send_json(HTTPStatus.OK, {"ok": True, "require_login": False})
+                    return
+                pw = str(body.get("password") or "")
+                if not verify_web_password(pw, state.config.homelab_password_hash):
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"ok": False, "error": "Contraseña incorrecta."},
+                    )
+                    return
+                tok = state.create_session()
+                cookie = f"llmctl_session={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "authenticated": True},
+                    extra_headers={"Set-Cookie": cookie},
+                )
+                return
+
+            if path == "/api/auth/logout":
+                state.revoke_session(self._extract_session_cookie())
+                cookie = "llmctl_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "authenticated": False},
+                    extra_headers={"Set-Cookie": cookie},
+                )
+                return
+
+            if not self._require_auth(path):
+                return
+
             if path == "/api/attachments/extract":
                 filename = str(body.get("filename") or "").strip()
                 content_b64 = str(body.get("content_b64") or "").strip()
@@ -827,13 +971,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
 
+                include_text = bool(body.get("include_text", False))
+                store_att = bool(body.get("store", not include_text))
                 items: list[dict[str, object]] = []
                 for att in extracted:
-                    aid = state.store_attachment(att)
                     summary = att.to_summary_dict()
-                    summary["id"] = aid
+                    if store_att:
+                        aid = state.store_attachment(att)
+                        summary["id"] = aid
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
+                    if include_text and att.text:
+                        summary["text"] = att.text[:32000]
                     items.append(summary)
                 self._send_json(HTTPStatus.OK, {"attachments": items})
                 return
@@ -1173,10 +1322,43 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 else:
                     messages[-1]["content"] = combined
 
-            self._send_sse_headers()
             use_mcps = bool(body.get("use_mcps", True))
             mcp_servers = load_mcp_servers(state.config) if use_mcps else []
-            mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(mcp_servers)
+            slash_srv, slash_tool, slash_rest = parse_slash_mcp_command(
+                last_user_plain, mcp_servers
+            )
+            if slash_srv is not None:
+                # Strip `/mcp-slug` from the last user message and scope MCP tools to that target
+                for m in reversed(messages):
+                    if m.get("role") == "user":
+                        if isinstance(m.get("content"), str):
+                            m["content"] = slash_rest or f"Usa {slash_srv.name}"
+                        break
+                last_user_plain = slash_rest or last_user_plain
+                scoped_servers = [slash_srv]
+                mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(scoped_servers)
+                if slash_tool is not None:
+                    mcp_tools = [
+                        t
+                        for t in mcp_tools
+                        if mcp_dispatch.get(
+                            str((t.get("function") or {}).get("name") or ""), (None, "")
+                        )[1]
+                        == slash_tool
+                    ]
+                slash_hint = (
+                    f"El usuario invocó explícitamente el conector MCP «{slash_srv.name}»"
+                    + (f" (herramienta «{slash_tool}»)" if slash_tool else "")
+                    + ". Utiliza su herramienta disponible para responder con datos reales."
+                )
+                if messages and messages[0].get("role") == "system":
+                    messages[0]["content"] = f"{messages[0]['content']}\n\n{slash_hint}"
+                else:
+                    messages.insert(0, {"role": "system", "content": slash_hint})
+            else:
+                mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(mcp_servers)
+
+            self._send_sse_headers()
 
             try:
                 if mcp_tools:
@@ -1383,10 +1565,30 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     "enabled": bool(body.get("enabled", True)),
                 }
             )
+            if (
+                srv.transport == "stdio"
+                and state.config.homelab_enabled
+                and not state.config.homelab_allow_remote_stdio_mcp
+                and not self._client_is_loopback()
+            ):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {
+                        "error": (
+                            "Por seguridad, añadir conectores MCP Stdio desde clientes remotos "
+                            "está desactivado en modo Homelab (usa MCP HTTP o actívalo con "
+                            "llmctl config --set-homelab --allow-remote-stdio)."
+                        )
+                    },
+                )
+                return
             try:
                 saved = save_mcp_server(state.config, srv)
                 if body.get("auto_connect", True):
                     saved = test_and_discover_mcp(state.config, saved.id)
+            except McpDuplicateError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
             except (ValueError, KeyError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
