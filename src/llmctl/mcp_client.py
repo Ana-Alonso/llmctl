@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import urllib.error
@@ -24,6 +25,193 @@ from llmctl.i18n import tr
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 _SAFE_TOOL_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "fetch",
+        "name": "Fetch Web",
+        "category": "Web",
+        "description": "Lee páginas web y convierte contenido a Markdown limpio para el modelo.",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-fetch"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "filesystem",
+        "name": "Filesystem",
+        "category": "Archivos",
+        "description": "Lee, busca y explora archivos dentro de la carpeta local que autorices.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem"],
+        "requires_input": True,
+        "input_kind": "arg",
+        "input_label": "Carpeta permitida",
+        "input_placeholder": "/home/usuario/documentos",
+        "env_key": "",
+    },
+    {
+        "id": "memory",
+        "name": "Memory Graph",
+        "category": "Productividad",
+        "description": "Grafo de conocimiento persistente para entidades y relaciones.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-memory"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "context7",
+        "name": "Context7 Docs",
+        "category": "Desarrollo",
+        "description": "Documentación oficial actualizada de librerías y frameworks al instante.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@upstash/context7-mcp@latest"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "playwright",
+        "name": "Playwright",
+        "category": "Web",
+        "description": "Controla un navegador real para consultar webs dinámicas y hacer capturas.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@playwright/mcp@latest"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "sequential-thinking",
+        "name": "Sequential Thinking",
+        "category": "Razonamiento",
+        "description": (
+            "Herramienta estructurada de razonamiento paso a paso para problemas complejos."
+        ),
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "github",
+        "name": "GitHub",
+        "category": "Desarrollo",
+        "description": "Consulta repositorios, issues, PRs y código directamente en GitHub.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-github"],
+        "requires_input": True,
+        "input_kind": "env",
+        "input_label": "Personal Access Token (ghp_...)",
+        "input_placeholder": "ghp_...",
+        "env_key": "GITHUB_PERSONAL_ACCESS_TOKEN",
+    },
+    {
+        "id": "brave-search",
+        "name": "Brave Search",
+        "category": "Web",
+        "description": "Búsqueda web y local rápida mediante la API de Brave Search.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+        "requires_input": True,
+        "input_kind": "env",
+        "input_label": "Brave API Key",
+        "input_placeholder": "BSA...",
+        "env_key": "BRAVE_API_KEY",
+    },
+    {
+        "id": "git",
+        "name": "Git Local",
+        "category": "Desarrollo",
+        "description": "Inspecciona commits, diffs, ramas e historial de un repositorio Git local.",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-git", "--repository"],
+        "requires_input": True,
+        "input_kind": "arg",
+        "input_label": "Ruta del repositorio Git",
+        "input_placeholder": "/home/usuario/mi-repo",
+        "env_key": "",
+    },
+    {
+        "id": "sqlite",
+        "name": "SQLite",
+        "category": "Datos",
+        "description": "Consulta esquemas y ejecuta queries SQL sobre una base SQLite local.",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-sqlite", "--db-path"],
+        "requires_input": True,
+        "input_kind": "arg",
+        "input_label": "Ruta al archivo .db",
+        "input_placeholder": "/home/usuario/datos.db",
+        "env_key": "",
+    },
+    {
+        "id": "postgres",
+        "name": "PostgreSQL",
+        "category": "Datos",
+        "description": "Inspecciona tablas y consulta bases PostgreSQL en modo solo lectura.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-postgres"],
+        "requires_input": True,
+        "input_kind": "arg",
+        "input_label": "URL de conexión PostgreSQL",
+        "input_placeholder": "postgresql://user:pass@localhost/dbname",
+        "env_key": "",
+    },
+    {
+        "id": "obsidian",
+        "name": "Obsidian Vault",
+        "category": "Productividad",
+        "description": "Lee y busca notas Markdown directamente en tu bóveda de Obsidian.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "mcp-obsidian"],
+        "requires_input": True,
+        "input_kind": "arg",
+        "input_label": "Ruta de tu Vault de Obsidian",
+        "input_placeholder": "/home/usuario/Obsidian",
+        "env_key": "",
+    },
+]
+
+
+def list_popular_mcp_catalog() -> list[dict[str, object]]:
+    """Return popular 1-click MCP presets annotated with local runtime availability."""
+    out: list[dict[str, object]] = []
+    for item in POPULAR_MCP_CATALOG:
+        cmd = str(item.get("command") or "")
+        out.append(
+            {
+                **item,
+                "runtime_available": bool(cmd and shutil.which(cmd)),
+            }
+        )
+    return out
 
 
 class McpError(RuntimeError):

@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.8.4-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.8.4_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.9.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.9.0_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 
@@ -111,7 +111,7 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
   - `llmctl clean` — Detecta y borra carpetas huérfanas en caché (`--dry-run`, `--yes`)
 - **Deep Research, Web UI local, Tareas Programadas y MCPs (sin dependencias externas):**
   - `llmctl research [alias] "<tema>"` — Deep Research multimodal con plan editable, búsqueda web agéntica (DuckDuckGo / SearXNG / Brave / Tavily + APIs científicas OpenAlex y arXiv), baremo de rigor académico 1–5 (`--rigor 1..5`), adjuntos multiformato (`-f informe.pdf -f slides.pptx -f datos.xlsx -f img.png`), `--local-only`, filtro estricto `Vision + Tools + Thinking` (`--ignore-capabilities`), citas verificadas clicables y exportación nativa a `.docx` / `.md` (`--out informe.docx`, `--list`, `--show <id>`, `--export <id>`)
-  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Interfaz Web local con Chat, Deep Research multimodal, **Programado** (tareas recurrentes por hora/día/semana o cron), **Conectores MCP** (servidores Stdio y HTTP JSON-RPC 2.0 integrados en vivo en el chat) e inspector de capacidades (`Vision`, `Tools`, `Thinking`, `Code`, `Audio`, `Embed`, `MoE`, `Quant`, `ctx-size`)
+  - `llmctl web [--port 8080] [--proxy] [--start-server] [--no-open]` — Interfaz Web local con Chat, **Chats temporales**, **Memoria del usuario** (aprende tu contexto automáticamente), **Proyectos aislados** (contexto compartido por proyecto + instrucciones propias), Deep Research multimodal, **Programado** (historial desplegable, borrado individual/total y avisos por Telegram HTML, Discord y navegador), **Conectores MCP populares en 1 clic**, carga/descarga de modelos en VRAM en vivo e inspector de capacidades de 4 estados
   - `llmctl service install --web-proxy` — Instala el arranque automático al iniciar sesión sirviendo la Web UI en `http://localhost:8080` y reenviando `/v1/*`, `/models*`, `/slots` y `/health` a `llama-server` en `:8081` (Cline, OpenCode, Continue, Aider y `llmctl` siguen funcionando en `:8080` sin cambiar nada)
 - **Monitor, inspector GGUF, chat, benchmark y diagnóstico:**
   - `llmctl inspect [alias|archivo.gguf|org/repo[:quant]|url]` — Lee cabeceras GGUF v2/v3 locales **o remotas en Hugging Face vía HTTP `Range`** (sin descargar el modelo) y calcula VRAM + KV cache real (`--ctx N`, `--kv-type f16|q8_0|q4_0`, `--json`)

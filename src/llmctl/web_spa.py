@@ -587,6 +587,78 @@ SPA_HTML = r"""<!DOCTYPE html>
   .toast.ok { border-color: rgba(52,211,153,0.4); }
   .toast.err { border-color: rgba(248,113,113,0.45); color: #fecaca; }
 
+  /* Projects, Memory, MCP Catalog & Collapsible Run Accordions */
+  .proj-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .proj-pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+    padding: 3px 9px; border-radius: 99px; background: var(--bg-surface); border: 1px solid var(--border-strong);
+    color: var(--text);
+  }
+  .proj-pill button {
+    background: none; border: none; color: var(--muted); cursor: pointer; padding: 0; display: grid; place-items: center;
+  }
+  .proj-pill button:hover { color: var(--text); }
+  .color-dots { display: flex; align-items: center; gap: 7px; }
+  .color-swatch {
+    width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer;
+    transition: transform .14s ease, border-color .14s ease;
+  }
+  .color-swatch:hover { transform: scale(1.12); }
+  .color-swatch.active { border-color: #fff; transform: scale(1.12); }
+
+  .mcp-catalog-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 10px; margin-bottom: 18px;
+  }
+  .mcp-cat-card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+    padding: 13px 14px; display: flex; flex-direction: column; gap: 8px;
+    transition: border-color .16s ease, transform .16s var(--ease);
+  }
+  .mcp-cat-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+  .mcp-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .mcp-cat-desc { font-size: 12px; color: var(--muted); line-height: 1.45; flex: 1; }
+  .mcp-cat-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .mcp-cat-foot input { flex: 1; min-width: 0; font-size: 12px; padding: 5px 8px; }
+
+  .sched-runs-drawer {
+    margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+    display: none; flex-direction: column; gap: 7px; animation: fadeUp .18s var(--ease);
+  }
+  .sched-runs-drawer.open { display: flex; }
+  .sched-runs-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .run-item {
+    background: var(--bg-surface); border: 1px solid var(--border); border-radius: 11px;
+    overflow: hidden; transition: border-color .15s ease;
+  }
+  .run-item:hover, .run-item[open] { border-color: var(--border-strong); }
+  .run-summary {
+    list-style: none; padding: 9px 11px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    user-select: none;
+  }
+  .run-summary::-webkit-details-marker { display: none; }
+  .run-sum-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .run-sum-chev { color: var(--muted); transition: transform .18s var(--ease); flex-shrink: 0; }
+  .run-item[open] .run-sum-chev { transform: rotate(90deg); }
+  .run-sum-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-soft); white-space: nowrap; }
+  .run-sum-prev { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .run-body {
+    padding: 12px 14px 14px; border-top: 1px solid var(--border); background: rgba(0,0,0,0.16);
+  }
+  .run-body-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: 10px; }
+
+  .fact-card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 14px; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    animation: fadeUp .2s var(--ease);
+  }
+  .fact-card:hover { border-color: var(--border-strong); }
+  .fact-text { font-size: 13.5px; color: var(--text); line-height: 1.45; }
+
   @keyframes fadeUp { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes springPop { from { opacity: 0; transform: scale(0.96) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
@@ -667,9 +739,34 @@ SPA_HTML = r"""<!DOCTYPE html>
         </span>
         <span class="count-pill" id="mcpCount">0</span>
       </button>
+      <button class="nav-btn" id="navMemory" data-view="memory">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+          <span>Memoria</span>
+        </span>
+        <span class="count-pill" id="memoryCount">0</span>
+      </button>
     </nav>
 
     <div class="sb-scroll">
+      <div>
+        <div class="sb-section-title" title="Espacios de trabajo aislados con contexto propio entre sus conversaciones">
+          <button type="button" class="sb-section-toggle" id="projSectionToggle" aria-expanded="true">
+            <svg class="ic ic-sm sb-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <span>Proyectos</span>
+          </button>
+          <div class="sb-section-actions">
+            <button type="button" class="sb-mini-btn" id="newProjectBtn" title="Crear proyecto">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <span class="count-pill" id="projCount">0</span>
+          </div>
+        </div>
+        <div class="sb-section-body" id="projSectionBody">
+          <div class="history-list" id="projList"></div>
+        </div>
+      </div>
+
       <div>
         <div class="sb-section-title" title="Historial persistente en SQLite (limpieza automática a los 90 días)">
           <button type="button" class="sb-section-toggle" id="convSectionToggle" aria-expanded="true">
@@ -1010,7 +1107,6 @@ SPA_HTML = r"""<!DOCTYPE html>
 
         <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Mis tareas programadas</span></div>
         <div id="schedList"></div>
-        <div id="schedRunsArea"></div>
       </div>
     </section>
 
@@ -1020,13 +1116,24 @@ SPA_HTML = r"""<!DOCTYPE html>
         <div class="view-head">
           <div>
             <h1>Conectores MCP</h1>
-            <p>Añade y conecta servidores <strong>Model Context Protocol</strong> (Stdio locales o HTTP remotos). Sus herramientas descubiertas quedan disponibles automáticamente en el chat con tus modelos locales.</p>
+            <p>Conecta en 1 clic los servidores <strong>Model Context Protocol</strong> más populares o añade uno personalizado (Stdio local o HTTP). Sus herramientas quedan disponibles automáticamente en el chat.</p>
+          </div>
+          <div class="seg-mini" id="mcpCatFilterSeg">
+            <button type="button" data-cat="all" class="active">Todos</button>
+            <button type="button" data-cat="Web">Web</button>
+            <button type="button" data-cat="Archivos">Archivos</button>
+            <button type="button" data-cat="Desarrollo">Dev</button>
+            <button type="button" data-cat="Datos">Datos</button>
+            <button type="button" data-cat="Productividad">Notas</button>
           </div>
         </div>
 
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Conexiones directas (MCPs populares)</span></div>
+        <div class="mcp-catalog-grid" id="mcpCatalogGrid"></div>
+
         <div class="card">
           <div class="card-title">
-            <span>Añadir servidor MCP</span>
+            <span>Añadir servidor MCP personalizado</span>
             <div class="seg-mini" id="mcpTransportSeg">
               <button type="button" data-transport="stdio" class="active">Stdio (local)</button>
               <button type="button" data-transport="http">HTTP / Streamable</button>
@@ -1061,6 +1168,117 @@ SPA_HTML = r"""<!DOCTYPE html>
 
         <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Servidores configurados</span></div>
         <div id="mcpList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: PROYECTO AISLADO -->
+    <section class="view-panel" id="projectView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1 id="projViewTitle">Proyectos</h1>
+            <p id="projViewSub">Agrupa conversaciones sobre un mismo tema con contexto compartido y totalmente aislado del resto de chats.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;" id="projViewActions"></div>
+        </div>
+
+        <div class="card" id="projCreateCard" style="display:none;">
+          <div class="card-title"><span>Nuevo proyecto aislado</span></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field">
+              <label>Nombre del proyecto</label>
+              <input class="clean-input" id="projNewName" placeholder="ej: Tesis IA, App Finanzas, Viaje Japón..." />
+            </div>
+            <div class="field">
+              <label>Color</label>
+              <div class="color-dots" id="projColorDots" style="padding-top:5px;">
+                <button type="button" class="color-swatch active" data-color="#6ea8fe" style="background:#6ea8fe"></button>
+                <button type="button" class="color-swatch" data-color="#34d399" style="background:#34d399"></button>
+                <button type="button" class="color-swatch" data-color="#fbbf24" style="background:#fbbf24"></button>
+                <button type="button" class="color-swatch" data-color="#c084fc" style="background:#c084fc"></button>
+                <button type="button" class="color-swatch" data-color="#f87171" style="background:#f87171"></button>
+                <button type="button" class="color-swatch" data-color="#38bdf8" style="background:#38bdf8"></button>
+              </div>
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label>Descripción breve (opcional)</label>
+            <input class="clean-input" id="projNewDesc" placeholder="Objetivo o alcance del proyecto..." />
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label>Instrucciones personalizadas del proyecto (se inyectan en cada chat del proyecto)</label>
+            <textarea class="clean-textarea" id="projNewInst" rows="3" placeholder="ej: Responde siempre en español técnico, prioriza Python 3.12 sin dependencias..."></textarea>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn" id="cancelProjCreateBtn">Cancelar</button>
+            <button type="button" class="btn btn-primary" id="saveProjCreateBtn">Crear proyecto</button>
+          </div>
+        </div>
+
+        <div id="projDetailArea" style="display:none;">
+          <div class="card">
+            <div class="card-title">
+              <span>Instrucciones y contexto aislado del proyecto</span>
+              <button type="button" class="btn btn-sm btn-primary" id="saveProjInstBtn">Guardar cambios</button>
+            </div>
+            <div class="field">
+              <label>Descripción</label>
+              <input class="clean-input" id="projEditDesc" placeholder="Descripción opcional del proyecto..." />
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <label>Instrucciones (compartidas solo entre las conversaciones de este proyecto)</label>
+              <textarea class="clean-textarea" id="projEditInst" rows="3" placeholder="Instrucciones persistentes para este proyecto..."></textarea>
+            </div>
+          </div>
+          <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
+            <span>Conversaciones de este proyecto</span>
+            <span class="count-pill" id="projConvCount">0</span>
+          </div>
+          <div id="projConvList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: MEMORIA DEL USUARIO -->
+    <section class="view-panel" id="memoryView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Memoria del usuario</h1>
+            <p>Aprende de forma automática tus preferencias, stack, idioma o contexto a partir de tus conversaciones (nunca en chats temporales). Todo se guarda en local en <code>user_memory.json</code>.</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label class="chk-label" style="font-size:13px;">
+              <span>Aprender automáticamente</span>
+              <label class="switch"><input type="checkbox" id="memEnabledChk" checked /><span class="slider"></span></label>
+            </label>
+            <button type="button" class="btn btn-sm btn-danger" id="clearMemBtn">Vaciar memoria</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Añadir recuerdo manualmente</span></div>
+          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 160px auto;align-items:end;">
+            <div class="field">
+              <label>Qué quieres que recuerde sobre ti</label>
+              <input class="clean-input" id="memFactInput" placeholder="ej: Vivo en Madrid, uso Fedora Linux y prefiero respuestas concisas" />
+            </div>
+            <div class="field">
+              <label>Categoría</label>
+              <select class="clean-select" id="memFactCat">
+                <option value="perfil">Perfil</option>
+                <option value="preferencia">Preferencia</option>
+                <option value="tecnologia">Tecnología</option>
+                <option value="proyecto">Proyecto</option>
+                <option value="contexto" selected>Contexto</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary" id="addMemFactBtn">Añadir</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Recuerdos guardados</span></div>
+        <div id="memFactList"></div>
       </div>
     </section>
   </main>
@@ -1138,7 +1356,17 @@ const state = {
   notifCfg: null,
   notifEs: null,
   mcpServers: [],
+  mcpCatalog: [],
+  mcpCatFilter: 'all',
   mcpTransport: 'stdio',
+  projects: [],
+  projCollapsed: false,
+  activeProjectId: '',
+  projNewColor: '#6ea8fe',
+  memoryEnabled: true,
+  memoryFacts: [],
+  openSchedRuns: {},
+  schedRunsCache: {},
   typeTimer: null,
 };
 
@@ -1220,6 +1448,8 @@ function switchView(view) {
   $('chatView').classList.toggle('active', view === 'chat');
   $('scheduledView').classList.toggle('active', view === 'scheduled');
   $('mcpsView').classList.toggle('active', view === 'mcps');
+  $('projectView').classList.toggle('active', view === 'project');
+  $('memoryView').classList.toggle('active', view === 'memory');
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
@@ -1229,6 +1459,7 @@ function switchView(view) {
     loadNotifications();
   }
   if (view === 'mcps') loadMcps();
+  if (view === 'memory') loadMemory();
 }
 
 function exitEmptyState() {
@@ -1239,12 +1470,17 @@ function exitEmptyState() {
 
 function resetToEmptyState(opts = {}) {
   const keepTemp = Boolean(opts && opts.keepTemp);
+  const keepProject = Boolean(opts && opts.keepProject);
   if (!keepTemp && state.tempChat) {
     state.tempChat = false;
+  }
+  if (!keepProject) {
+    state.activeProjectId = '';
   }
   state.messages = [];
   state.currentConvId = null;
   updateTempChatUI();
+  renderProjectsSidebar();
   renderConversationList();
   switchView('chat');
   $('mainEl').classList.add('empty-state');
@@ -1604,6 +1840,10 @@ function updateRigorUI() {
   updateTopModeIndicator();
 }
 
+function getActiveProjectObj() {
+  return state.projects.find(p => p.id === state.activeProjectId) || null;
+}
+
 function updateTopModeIndicator() {
   const el = $('modeIndicator');
   if (state.activeView === 'scheduled') {
@@ -1616,6 +1856,20 @@ function updateTopModeIndicator() {
     el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg><span>Conectores MCP</span>`;
     return;
   }
+  if (state.activeView === 'memory') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `${ICONS.spark}<span>Memoria del usuario</span>`;
+    return;
+  }
+  if (state.activeView === 'project') {
+    const p = getActiveProjectObj();
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = p
+      ? `<span class="proj-dot" style="background:${escHtml(p.color)}"></span><span>Proyecto · ${escHtml(p.name)}</span>`
+      : `<span>Nuevo proyecto</span>`;
+    return;
+  }
+  const activeProj = getActiveProjectObj();
   if (state.drMode) {
     const prof = state.rigorProfiles[state.rigorLevel];
     el.className = 'mode-indicator dr-on';
@@ -1623,6 +1877,13 @@ function updateTopModeIndicator() {
   } else if (state.tempChat) {
     el.className = 'mode-indicator temp-on';
     el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Chat temporal · No se guarda</span>`;
+  } else if (activeProj) {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<span class="proj-dot" style="background:${escHtml(activeProj.color)}"></span><span id="topProjLink" style="cursor:pointer;" title="Abrir configuración del proyecto">Proyecto · ${escHtml(activeProj.name)}</span><button type="button" id="exitProjBtn" title="Salir del proyecto" style="background:none;border:none;color:inherit;cursor:pointer;display:grid;place-items:center;padding:0;margin-left:2px;">${ICONS.x}</button>`;
+    const link = el.querySelector('#topProjLink');
+    const exitB = el.querySelector('#exitProjBtn');
+    if (link) link.onclick = () => openProjectWorkspace(activeProj.id);
+    if (exitB) exitB.onclick = (e) => { e.stopPropagation(); resetToEmptyState({ keepProject: false }); };
   } else {
     el.className = 'mode-indicator';
     el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Chat local</span>`;
@@ -1885,7 +2146,14 @@ async function sendChat(text) {
 
   const res = await fetch('/api/chat', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages: state.messages, attachment_ids, ephemeral: state.tempChat }),
+    body: JSON.stringify({
+      model,
+      messages: state.messages,
+      attachment_ids,
+      ephemeral: state.tempChat,
+      project_id: state.activeProjectId || '',
+      conversation_id: state.currentConvId || '',
+    }),
   });
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -1940,12 +2208,19 @@ async function persistCurrentConversation(model) {
   try {
     const r = await fetch('/api/conversations', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: state.currentConvId, title, model, messages: state.messages }),
+      body: JSON.stringify({
+        id: state.currentConvId,
+        title,
+        model,
+        messages: state.messages,
+        project_id: state.activeProjectId || '',
+      }),
     });
     if (r.ok) {
       const d = await r.json();
       if (d.conversation && d.conversation.id) state.currentConvId = d.conversation.id;
       loadConversations();
+      if (state.activeProjectId) loadProjects();
     }
   } catch (_) {}
 }
@@ -1953,7 +2228,7 @@ async function persistCurrentConversation(model) {
 async function loadConversations() {
   try {
     const q = ($('convFilter')?.value || '').trim();
-    const qs = new URLSearchParams({ limit: String(state.convLimit), offset: '0' });
+    const qs = new URLSearchParams({ limit: String(state.convLimit), offset: '0', project_id: '' });
     if (q) qs.set('q', q);
     const res = await fetch(`/api/conversations?${qs.toString()}`);
     const data = await res.json();
@@ -2025,12 +2300,14 @@ async function openConversation(convId) {
   const conv = await res.json();
   state.tempChat = false;
   state.currentConvId = conv.id;
+  state.activeProjectId = conv.project_id || '';
   state.messages = conv.messages || [];
   if (conv.model) state.selectedModel = conv.model;
   updateTempChatUI();
   switchView('chat');
   exitEmptyState();
   renderModelsUI();
+  renderProjectsSidebar();
   renderConversationList();
   const feed = $('feed');
   feed.innerHTML = '';
@@ -2105,6 +2382,7 @@ function renderSchedules() {
   for (const t of filtered) {
     const card = document.createElement('div');
     card.className = 'item-card';
+    const isOpen = Boolean(state.openSchedRuns[t.id]);
     const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
       : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
       : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>'));
@@ -2122,10 +2400,14 @@ function renderSchedules() {
         <div class="item-actions">
           <label class="switch" title="Activar / Pausar"><input type="checkbox" ${t.enabled ? 'checked' : ''} class="tog-chk" /><span class="slider"></span></label>
           <button class="btn btn-sm run-btn">${ICONS.play}<span>Ejecutar ahora</span></button>
-          <button class="btn btn-sm runs-btn">Historial</button>
+          <button class="btn btn-sm runs-btn ${isOpen ? 'btn-primary' : ''}"><span>Historial</span></button>
           <button class="btn btn-sm btn-danger del-btn">${ICONS.trash}</button>
         </div>
-      </div>`;
+      </div>
+      <div class="sched-runs-drawer ${isOpen ? 'open' : ''}"></div>`;
+    const drawer = card.querySelector('.sched-runs-drawer');
+    const runsBtn = card.querySelector('.runs-btn');
+
     card.querySelector('.tog-chk').onchange = async (e) => {
       await fetch(`/api/schedules/${t.id}/toggle`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2142,47 +2424,106 @@ function renderSchedules() {
       btn.disabled = false; btn.innerHTML = `${ICONS.play}<span>Ejecutar ahora</span>`;
       if (r.ok && d.run) {
         showToast(d.run.status === 'ok' ? 'Tarea ejecutada con éxito' : 'Tarea finalizada con error', d.run.status === 'ok' ? 'ok' : 'err');
-        loadSchedules();
-        showScheduleRuns(t);
+        state.openSchedRuns[t.id] = true;
+        delete state.schedRunsCache[t.id];
+        await loadSchedules();
       }
     };
-    card.querySelector('.runs-btn').onclick = () => showScheduleRuns(t);
+    runsBtn.onclick = async () => {
+      const nextOpen = !state.openSchedRuns[t.id];
+      state.openSchedRuns[t.id] = nextOpen;
+      drawer.classList.toggle('open', nextOpen);
+      runsBtn.classList.toggle('btn-primary', nextOpen);
+      if (nextOpen) {
+        await loadAndRenderTaskRuns(t, drawer);
+      }
+    };
     card.querySelector('.del-btn').onclick = async () => {
       await fetch(`/api/schedules/${t.id}`, { method: 'DELETE' });
+      delete state.openSchedRuns[t.id];
+      delete state.schedRunsCache[t.id];
       showToast('Tarea eliminada');
       loadSchedules();
     };
     list.appendChild(card);
+    if (isOpen) {
+      loadAndRenderTaskRuns(t, drawer);
+    }
   }
 }
 
-async function showScheduleRuns(task) {
-  const res = await fetch(`/api/schedules/${task.id}/runs`);
-  const data = await res.json();
-  const runs = data.runs || [];
-  const area = $('schedRunsArea');
+async function loadAndRenderTaskRuns(task, drawer) {
+  drawer.innerHTML = `<div style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;">${ICONS.loader}<span>Cargando historial...</span></div>`;
+  try {
+    const res = await fetch(`/api/schedules/${task.id}/runs`);
+    const data = await res.json();
+    const runs = data.runs || [];
+    state.schedRunsCache[task.id] = runs;
+    renderTaskRunsDrawer(task, drawer, runs);
+  } catch (_) {
+    drawer.innerHTML = '<div style="font-size:12px;color:var(--err);">Error cargando historial.</div>';
+  }
+}
+
+function renderTaskRunsDrawer(task, drawer, runs) {
+  drawer.innerHTML = '';
   if (!runs.length) {
-    area.innerHTML = `<div class="card" style="color:var(--muted);font-size:13px;">Aún no hay ejecuciones para "${escHtml(task.title)}".</div>`;
+    drawer.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">Aún no hay ejecuciones registradas para "${escHtml(task.title)}".</div>`;
     return;
   }
-  area.innerHTML = `<div class="sb-section-title" style="padding:0;margin:16px 0 8px;"><span>Ejecuciones: ${escHtml(task.title)}</span></div>`;
+  const head = document.createElement('div');
+  head.className = 'sched-runs-head';
+  head.innerHTML = `
+    <span>${runs.length} ${runs.length === 1 ? 'ejecución guardada' : 'ejecuciones guardadas'} · pulsa una para desplegar</span>
+    <button type="button" class="btn btn-sm btn-danger clear-runs-btn">${ICONS.trash}<span>Borrar historial</span></button>`;
+  head.querySelector('.clear-runs-btn').onclick = async () => {
+    await fetch(`/api/schedules/${task.id}/runs`, { method: 'DELETE' });
+    state.schedRunsCache[task.id] = [];
+    renderTaskRunsDrawer(task, drawer, []);
+    showToast('Historial de la tarea borrado');
+  };
+  drawer.appendChild(head);
+
   for (const r of runs) {
-    const c = document.createElement('div');
-    c.className = 'report-card';
-    c.innerHTML = `
-      <div class="report-header">
-        <div style="font-size:12px;color:var(--muted);">${escHtml(r.ran_at)} · ${r.elapsed_s}s · ${escHtml(r.status.toUpperCase())}</div>
-        <div class="report-actions">
-          <button class="btn btn-sm btn-primary exp-docx">${ICONS.download}<span>.docx</span></button>
-          <button class="btn btn-sm exp-md">${ICONS.download}<span>.md</span></button>
+    const det = document.createElement('details');
+    det.className = 'run-item';
+    const preview = String(r.output_md || '').replace(/[#*`>_~]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
+    const badgeCls = r.status === 'ok' ? 'ok' : 'err';
+    det.innerHTML = `
+      <summary class="run-summary">
+        <span class="run-sum-left">
+          <span class="run-sum-chev">${ICONS.chevRight}</span>
+          <span class="tag-soft ${badgeCls}">${escHtml((r.status || 'ok').toUpperCase())}</span>
+          <span class="run-sum-meta">${escHtml(r.ran_at)} · ${r.elapsed_s}s</span>
+          <span class="run-sum-prev">${escHtml(preview || '(sin salida)')}</span>
+        </span>
+        <button type="button" class="sb-mini-btn del-run-btn" title="Borrar esta ejecución">${ICONS.trash}</button>
+      </summary>
+      <div class="run-body">
+        <div class="run-body-actions">
+          <button type="button" class="btn btn-sm copy-run-btn">${ICONS.copy}<span>Copiar</span></button>
+          <button type="button" class="btn btn-sm exp-md">${ICONS.download}<span>.md</span></button>
+          <button type="button" class="btn btn-sm btn-primary exp-docx">${ICONS.download}<span>.docx</span></button>
         </div>
-      </div>
-      <div class="md">${renderMarkdown(r.output_md)}</div>`;
-    c.querySelector('.exp-docx').onclick = () => downloadExport(r.output_md, task.title, 'docx');
-    c.querySelector('.exp-md').onclick = () => downloadExport(r.output_md, task.title, 'md');
-    area.appendChild(c);
+        <div class="md">${renderMarkdown(r.output_md || '')}</div>
+      </div>`;
+    det.querySelector('.del-run-btn').onclick = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      await fetch(`/api/schedules/runs/${r.id}`, { method: 'DELETE' });
+      const next = (state.schedRunsCache[task.id] || runs).filter(x => x.id !== r.id);
+      state.schedRunsCache[task.id] = next;
+      renderTaskRunsDrawer(task, drawer, next);
+      showToast('Ejecución eliminada');
+    };
+    det.querySelector('.copy-run-btn').onclick = () => {
+      navigator.clipboard?.writeText(r.output_md || '');
+      showToast('Salida copiada al portapapeles');
+    };
+    det.querySelector('.exp-docx').onclick = () => downloadExport(r.output_md, task.title, 'docx');
+    det.querySelector('.exp-md').onclick = () => downloadExport(r.output_md, task.title, 'md');
+    drawer.appendChild(det);
   }
-  area.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function updateSchedPresetFields() {
@@ -2255,6 +2596,13 @@ function connectNotificationStream() {
         } catch (_) {}
       }
     });
+    es.addEventListener('memory_updated', (ev) => {
+      const d = JSON.parse(ev.data || '{}');
+      loadMemory();
+      if (d.added > 0) {
+        showToast(`Memoria actualizada (+${d.added})`);
+      }
+    });
   } catch (_) {}
 }
 
@@ -2275,11 +2623,82 @@ async function loadMcps() {
   const res = await fetch('/api/mcps');
   const data = await res.json();
   state.mcpServers = data.servers || [];
+  state.mcpCatalog = data.catalog || [];
   const connCount = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected').length;
   $('mcpCount').textContent = String(state.mcpServers.length);
   $('mcpCount').classList.toggle('ok', connCount > 0);
+  renderMcpCatalog();
   renderMcps();
   renderModelsUI();
+}
+
+function renderMcpCatalog() {
+  const grid = $('mcpCatalogGrid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const installedNames = new Set(state.mcpServers.map(s => (s.name || '').toLowerCase()));
+  const items = state.mcpCatalog.filter(c => state.mcpCatFilter === 'all' || c.category === state.mcpCatFilter);
+  for (const item of items) {
+    const already = installedNames.has((item.name || '').toLowerCase());
+    const card = document.createElement('div');
+    card.className = 'mcp-cat-card';
+    const rtBadge = item.runtime_available
+      ? `<span class="tag-soft ok">${escHtml(item.command)}</span>`
+      : `<span class="tag-soft warn" title="Instala ${escHtml(item.command)} en tu sistema">${escHtml(item.command)}</span>`;
+    const inputHtml = item.requires_input
+      ? `<input class="clean-input cat-in" type="${item.input_kind === 'env' ? 'password' : 'text'}" placeholder="${escHtml(item.input_placeholder || item.input_label)}" title="${escHtml(item.input_label)}" />`
+      : '';
+    card.innerHTML = `
+      <div class="mcp-cat-head">
+        <strong style="font-size:13.5px;">${escHtml(item.name)}</strong>
+        <span style="display:flex;gap:4px;align-items:center;">
+          ${already ? '<span class="tag-soft on">Añadido</span>' : ''}
+          <span class="tag-soft">${escHtml(item.category)}</span>
+          ${rtBadge}
+        </span>
+      </div>
+      <div class="mcp-cat-desc">${escHtml(item.description)}</div>
+      <div class="mcp-cat-foot">
+        ${inputHtml}
+        <button type="button" class="btn btn-sm ${already ? '' : 'btn-primary'} cat-connect-btn">${item.requires_input ? 'Conectar' : 'Conectar ahora'}</button>
+      </div>`;
+    const btn = card.querySelector('.cat-connect-btn');
+    const inp = card.querySelector('.cat-in');
+    btn.onclick = async () => {
+      const val = inp ? inp.value.trim() : '';
+      if (item.requires_input && !val) {
+        inp.focus();
+        showToast(`Introduce: ${item.input_label}`, 'err');
+        return;
+      }
+      const args = [...(item.args || [])];
+      const env = {};
+      if (item.requires_input) {
+        if (item.input_kind === 'arg') args.push(val);
+        else if (item.input_kind === 'env' && item.env_key) env[item.env_key] = val;
+      }
+      btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
+      const r = await fetch('/api/mcps', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: item.name,
+          transport: item.transport || 'stdio',
+          command: item.command,
+          args,
+          env,
+          auto_connect: true,
+        }),
+      });
+      const d = await r.json();
+      btn.disabled = false; btn.textContent = item.requires_input ? 'Conectar' : 'Conectar ahora';
+      if (!r.ok) return showToast(d.error || 'Error conectando MCP', 'err');
+      if (inp) inp.value = '';
+      const ok = d.server && d.server.last_status === 'connected';
+      showToast(ok ? `${item.name} conectado (${d.server.tool_count} herramientas)` : `${item.name} guardado (${d.server?.last_error || 'sin conexión'})`, ok ? 'ok' : 'err');
+      loadMcps();
+    };
+    grid.appendChild(card);
+  }
 }
 
 function renderMcps() {
@@ -2420,6 +2839,173 @@ function renderHistoryList() {
   }
 }
 
+/* Isolated Projects */
+async function loadProjects() {
+  try {
+    const res = await fetch('/api/projects');
+    const data = await res.json();
+    state.projects = data.projects || [];
+    $('projCount').textContent = String(state.projects.length);
+    renderProjectsSidebar();
+  } catch (_) {}
+}
+
+function renderProjectsSidebar() {
+  const list = $('projList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!state.projects.length) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:4px 8px;">Pulsa + para crear un proyecto</div>';
+    return;
+  }
+  for (const p of state.projects) {
+    const item = document.createElement('div');
+    item.className = `history-item ${p.id === state.activeProjectId ? 'active' : ''}`;
+    const body = document.createElement('div');
+    body.className = 'history-body';
+    body.innerHTML = `
+      <div class="history-title" style="display:flex;align-items:center;gap:7px;">
+        <span class="proj-dot" style="background:${escHtml(p.color || '#6ea8fe')}"></span>
+        <span style="overflow:hidden;text-overflow:ellipsis;">${escHtml(p.name)}</span>
+      </div>
+      <div class="history-meta">${p.conversation_count || 0} ${(p.conversation_count || 0) === 1 ? 'chat' : 'chats'}</div>`;
+    body.onclick = () => openProjectWorkspace(p.id);
+    const delBtn = document.createElement('button');
+    delBtn.className = 'history-del';
+    delBtn.title = 'Eliminar proyecto';
+    delBtn.innerHTML = ICONS.trash;
+    delBtn.onclick = async (e) => {
+      e.stopPropagation();
+      await fetch(`/api/projects/${p.id}`, { method: 'DELETE' });
+      if (state.activeProjectId === p.id) resetToEmptyState({ keepProject: false });
+      await loadProjects();
+      showToast('Proyecto eliminado');
+    };
+    item.append(body, delBtn);
+    list.appendChild(item);
+  }
+}
+
+function showNewProjectForm() {
+  state.activeProjectId = '';
+  renderProjectsSidebar();
+  switchView('project');
+  $('projViewTitle').textContent = 'Nuevo proyecto';
+  $('projViewSub').textContent = 'Crea un espacio aislado con instrucciones propias y contexto compartido solo entre sus conversaciones.';
+  $('projViewActions').innerHTML = '';
+  $('projCreateCard').style.display = 'block';
+  $('projDetailArea').style.display = 'none';
+  $('projNewName').focus();
+}
+
+async function openProjectWorkspace(projectId) {
+  const res = await fetch(`/api/projects/${projectId}`);
+  if (!res.ok) return showToast('No se pudo cargar el proyecto', 'err');
+  const data = await res.json();
+  const proj = data.project;
+  const convs = data.conversations || [];
+  state.activeProjectId = proj.id;
+  renderProjectsSidebar();
+  switchView('project');
+  $('projCreateCard').style.display = 'none';
+  $('projDetailArea').style.display = 'block';
+  $('projViewTitle').innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;"><span class="proj-dot" style="width:12px;height:12px;background:${escHtml(proj.color)}"></span><span>${escHtml(proj.name)}</span></span>`;
+  $('projViewSub').textContent = proj.description || 'Espacio aislado: las conversaciones aquí comparten contexto entre sí sin mezclarse con otros chats.';
+  $('projEditDesc').value = proj.description || '';
+  $('projEditInst').value = proj.instructions || '';
+  $('projConvCount').textContent = String(convs.length);
+
+  const actBox = $('projViewActions');
+  actBox.innerHTML = '';
+  const newChatBtn = document.createElement('button');
+  newChatBtn.className = 'btn btn-primary';
+  newChatBtn.innerHTML = `${ICONS.play}<span>Nuevo chat en este proyecto</span>`;
+  newChatBtn.onclick = () => {
+    state.activeProjectId = proj.id;
+    resetToEmptyState({ keepProject: true });
+    $('promptInput').focus();
+  };
+  const delProjBtn = document.createElement('button');
+  delProjBtn.className = 'btn btn-danger';
+  delProjBtn.innerHTML = `${ICONS.trash}<span>Eliminar</span>`;
+  delProjBtn.onclick = async () => {
+    await fetch(`/api/projects/${proj.id}`, { method: 'DELETE' });
+    resetToEmptyState({ keepProject: false });
+    await loadProjects();
+    showToast('Proyecto eliminado');
+  };
+  actBox.append(newChatBtn, delProjBtn);
+
+  const list = $('projConvList');
+  list.innerHTML = '';
+  if (!convs.length) {
+    list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Aún no hay conversaciones en este proyecto. Pulsa «Nuevo chat en este proyecto» para empezar.</div>';
+    return;
+  }
+  for (const c of convs) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    card.style.cursor = 'pointer';
+    card.innerHTML = `
+      <div class="item-top" style="align-items:center;">
+        <div>
+          <div style="font-size:14px;font-weight:500;">${escHtml(c.title)}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs · ${escHtml(c.updated_at || '')}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger pconv-del">${ICONS.trash}</button>
+      </div>`;
+    card.onclick = () => openConversation(c.id);
+    card.querySelector('.pconv-del').onclick = async (e) => {
+      e.stopPropagation();
+      await fetch(`/api/conversations/${c.id}`, { method: 'DELETE' });
+      await loadProjects();
+      openProjectWorkspace(proj.id);
+      showToast('Conversación eliminada');
+    };
+    list.appendChild(card);
+  }
+}
+
+/* User Memory View */
+async function loadMemory() {
+  try {
+    const res = await fetch('/api/memory');
+    const data = await res.json();
+    state.memoryEnabled = Boolean(data.enabled);
+    state.memoryFacts = data.facts || [];
+    $('memoryCount').textContent = String(state.memoryFacts.length);
+    $('memoryCount').classList.toggle('ok', state.memoryEnabled && state.memoryFacts.length > 0);
+    if ($('memEnabledChk')) $('memEnabledChk').checked = state.memoryEnabled;
+    renderMemoryView();
+  } catch (_) {}
+}
+
+function renderMemoryView() {
+  const box = $('memFactList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.memoryFacts.length) {
+    box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Aún no hay recuerdos guardados. A medida que converses (fuera de chats temporales), llmctl irá aprendiendo tus preferencias automáticamente, o puedes añadir uno arriba.</div>';
+    return;
+  }
+  for (const f of state.memoryFacts) {
+    const row = document.createElement('div');
+    row.className = 'fact-card';
+    row.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+        <span class="tag-soft on">${escHtml(f.category || 'contexto')}</span>
+        <span class="fact-text">${escHtml(f.text)}</span>
+      </div>
+      <button type="button" class="btn btn-sm btn-danger mem-del">${ICONS.trash}</button>`;
+    row.querySelector('.mem-del').onclick = async () => {
+      await fetch(`/api/memory/facts/${f.id}`, { method: 'DELETE' });
+      loadMemory();
+      showToast('Recuerdo eliminado');
+    };
+    box.appendChild(row);
+  }
+}
+
 async function init() {
   if (isMobileViewport()) setSidebarOpen(false);
   const res = await fetch('/api/config');
@@ -2439,21 +3025,110 @@ async function init() {
     ${up ? `<a href="${safeUrl(up)}" target="_blank" rel="noopener noreferrer"><span>WebUI nativa de llama-server</span>${ICONS.ext}</a>` : ''}`;
   updateRigorUI();
   renderModelsUI();
+  loadProjects();
   loadConversations();
   loadHistory();
   loadSchedules();
   loadNotifications();
   loadMcps();
+  loadMemory();
   connectNotificationStream();
   startHeroTypewriter();
 }
 
 // Event bindings
-$('navChat').onclick = resetToEmptyState;
+$('navChat').onclick = () => resetToEmptyState({ keepProject: false });
 $('navScheduled').onclick = () => switchView('scheduled');
 $('navMcps').onclick = () => switchView('mcps');
+$('navMemory').onclick = () => switchView('memory');
 $('openSchedFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('scheduled'); };
 $('openMcpFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('mcps'); };
+
+$('projSectionToggle').onclick = () => {
+  state.projCollapsed = !state.projCollapsed;
+  $('projSectionToggle').classList.toggle('collapsed', state.projCollapsed);
+  $('projSectionToggle').setAttribute('aria-expanded', String(!state.projCollapsed));
+  $('projSectionBody').classList.toggle('collapsed', state.projCollapsed);
+};
+$('newProjectBtn').onclick = () => {
+  if (state.projCollapsed) $('projSectionToggle').click();
+  showNewProjectForm();
+};
+for (const sw of $('projColorDots').querySelectorAll('.color-swatch')) {
+  sw.onclick = () => {
+    state.projNewColor = sw.dataset.color || '#6ea8fe';
+    for (const s of $('projColorDots').querySelectorAll('.color-swatch')) s.classList.toggle('active', s === sw);
+  };
+}
+$('cancelProjCreateBtn').onclick = () => resetToEmptyState({ keepProject: false });
+$('saveProjCreateBtn').onclick = async () => {
+  const name = $('projNewName').value.trim();
+  if (!name) return showToast('Escribe un nombre para el proyecto', 'err');
+  const r = await fetch('/api/projects', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      description: $('projNewDesc').value.trim(),
+      instructions: $('projNewInst').value.trim(),
+      color: state.projNewColor,
+    }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.error || 'Error creando proyecto', 'err');
+  $('projNewName').value = ''; $('projNewDesc').value = ''; $('projNewInst').value = '';
+  await loadProjects();
+  showToast(`Proyecto «${d.project.name}» creado`);
+  openProjectWorkspace(d.project.id);
+};
+$('saveProjInstBtn').onclick = async () => {
+  if (!state.activeProjectId) return;
+  const r = await fetch(`/api/projects/${state.activeProjectId}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      description: $('projEditDesc').value.trim(),
+      instructions: $('projEditInst').value.trim(),
+    }),
+  });
+  if (!r.ok) return showToast('Error guardando instrucciones', 'err');
+  await loadProjects();
+  showToast('Instrucciones del proyecto guardadas');
+};
+
+$('memEnabledChk').onchange = async (e) => {
+  const r = await fetch('/api/memory/toggle', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: e.target.checked }),
+  });
+  if (r.ok) {
+    showToast(e.target.checked ? 'Aprendizaje automático activado' : 'Aprendizaje automático pausado');
+    loadMemory();
+  }
+};
+$('addMemFactBtn').onclick = async () => {
+  const text = $('memFactInput').value.trim();
+  if (!text) return showToast('Escribe un recuerdo para guardar', 'err');
+  const r = await fetch('/api/memory/facts', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, category: $('memFactCat').value }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.error || 'No se pudo guardar', 'err');
+  $('memFactInput').value = '';
+  showToast('Recuerdo añadido');
+  loadMemory();
+};
+$('clearMemBtn').onclick = async () => {
+  await fetch('/api/memory', { method: 'DELETE' });
+  showToast('Memoria vaciada');
+  loadMemory();
+};
+for (const btn of $('mcpCatFilterSeg').querySelectorAll('button')) {
+  btn.onclick = () => {
+    state.mcpCatFilter = btn.dataset.cat || 'all';
+    for (const b of $('mcpCatFilterSeg').querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    renderMcpCatalog();
+  };
+}
 
 $('convSectionToggle').onclick = () => {
   state.convCollapsed = !state.convCollapsed;
