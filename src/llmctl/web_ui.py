@@ -43,6 +43,7 @@ from llmctl.context_budget import fit_messages_to_context
 from llmctl.context_paths import (
     browse_filesystem_entries,
     build_folder_attachment_from_uploads,
+    default_allowed_roots,
     extract_at_path_tokens,
     load_any_path_spec,
 )
@@ -722,7 +723,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     lim = max(1, min(60, int((qs.get("limit") or ["25"])[0])))
                 except ValueError:
                     lim = 25
-                entries = browse_filesystem_entries(q_str, limit=lim)
+                mcp_roots = [
+                    Path(a)
+                    for srv in load_mcp_servers(state.config)
+                    if srv.transport == "stdio"
+                    for a in srv.args
+                    if a.startswith(("/", "~"))
+                ]
+                entries = browse_filesystem_entries(
+                    q_str, limit=lim, allowed_roots=default_allowed_roots(mcp_roots)
+                )
                 self._send_json(HTTPStatus.OK, {"entries": entries, "query": q_str})
                 return
 
@@ -1068,8 +1078,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not raw_p:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing path"})
                     return
+                mcp_roots = [
+                    Path(a)
+                    for srv in load_mcp_servers(state.config)
+                    if srv.transport == "stdio"
+                    for a in srv.args
+                    if a.startswith(("/", "~"))
+                ]
                 try:
-                    extracted = load_any_path_spec(raw_p, nodes=load_nodes(state.config))
+                    extracted = load_any_path_spec(
+                        raw_p,
+                        nodes=load_nodes(state.config),
+                        allowed_roots=default_allowed_roots(mcp_roots),
+                    )
                 except (ValueError, OSError, AttachmentError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return

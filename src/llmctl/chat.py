@@ -19,7 +19,7 @@ from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.context_budget import fit_messages_to_context
 from llmctl.context_paths import (
     extract_at_path_tokens,
-    load_any_path_spec,
+    load_cli_path_spec,
     load_path_as_attachments,
 )
 from llmctl.exporter import export_report
@@ -127,7 +127,7 @@ def build_user_message(
                     text_parts.append(f"[{att.name}]\n```\n{att.text.rstrip()}\n```")
 
     for spec in at_paths:
-        loaded = load_any_path_spec(spec, nodes=nodes)
+        loaded = load_cli_path_spec(spec, nodes=nodes)
         for att in loaded:
             if att.kind == "image" and att.data_url:
                 image_data_urls.append(att.data_url)

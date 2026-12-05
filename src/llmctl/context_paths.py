@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,97 @@ _AT_TOKEN_RE = re.compile(
 _SSH_SPEC_RE = re.compile(
     r"^(?P<target>(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9._-]+):(?P<path>(?:/|~/).+)$"
 )
+_SAFE_SSH_TARGET_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+_REMOTE_FETCH_PY = r"""
+import base64, json, os, sys
+from pathlib import Path
+
+SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target"}
+req = json.loads(sys.stdin.read() or "{}")
+target = Path(os.path.expanduser(str(req.get("path") or "")))
+max_files = int(req.get("max_files") or 40)
+max_bytes = int(req.get("max_bytes") or 12582912)
+
+if target.is_file():
+    data = target.read_bytes()
+    if len(data) > max_bytes:
+        print(json.dumps({"error": "File exceeds remote transfer limit"}))
+        sys.exit(0)
+    print(json.dumps({
+        "kind": "file",
+        "name": target.name,
+        "files": [{"rel_path": target.name, "b64": base64.b64encode(data).decode("ascii")}],
+    }))
+elif target.is_dir():
+    items = []
+    total = 0
+    for root, dirs, files in os.walk(target):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith("."))
+        for f in sorted(files):
+            if f.startswith("."):
+                continue
+            p = Path(root) / f
+            try:
+                sz = p.stat().st_size
+                if sz > 2 * 1024 * 1024 or total + sz > max_bytes:
+                    continue
+                data = p.read_bytes()
+            except OSError:
+                continue
+            items.append({
+                "rel_path": p.relative_to(target).as_posix(),
+                "b64": base64.b64encode(data).decode("ascii"),
+            })
+            total += len(data)
+            if len(items) >= max_files:
+                break
+        if len(items) >= max_files:
+            break
+    print(json.dumps({"kind": "dir", "name": target.name or str(target), "files": items}))
+else:
+    print(json.dumps({"error": f"Path not found on remote host: {target}"}))
+""".strip()
+
+# Compile-time constant remote command (all user input travels via stdin JSON, never argv).
+_REMOTE_SSH_COMMAND = f"python3 -c {shlex.quote(_REMOTE_FETCH_PY)}"
+
+
+def default_allowed_roots(extra_roots: Sequence[Path] = ()) -> list[Path]:
+    """Return canonical host directories allowed for chat `@` browsing/attaching."""
+    roots: list[Path] = [Path.home(), Path(tempfile.gettempdir()), Path.cwd(), *extra_roots]
+    seen: set[str] = set()
+    out: list[Path] = []
+    for r in roots:
+        real = os.path.realpath(os.path.expanduser(str(r)))
+        if real not in seen:
+            seen.add(real)
+            out.append(Path(real))
+    return out
+
+
+def _resolve_contained_path(raw_path: str, allowed_roots: Sequence[Path]) -> Path:
+    """Resolve *raw_path* and enforce strict containment inside one of *allowed_roots*."""
+    expanded = os.path.expanduser(raw_path.strip())
+    if not expanded:
+        raise AttachmentError(tr("Ruta vacía.", "Empty path."))
+    abs_target = os.path.realpath(expanded)
+    for root in allowed_roots:
+        root_real = os.path.realpath(str(root))
+        try:
+            rel = os.path.relpath(abs_target, root_real)
+        except ValueError:
+            continue
+        candidate = os.path.normpath(os.path.join(root_real, rel))
+        if candidate == root_real or candidate.startswith(root_real + os.sep):
+            return Path(candidate)
+    raise AttachmentError(
+        tr(
+            "Ruta fuera de las carpetas autorizadas (Home, carpeta de trabajo o rutas MCP): {path}",
+            "Path is outside allowed roots (Home, workspace, or configured MCP paths): {path}",
+            path=raw_path,
+        )
+    )
 
 
 def _should_skip_relpath(parts: Sequence[str]) -> bool:
@@ -78,14 +170,48 @@ def _should_skip_relpath(parts: Sequence[str]) -> bool:
     return False
 
 
+def resolve_registered_node_ssh_path(
+    raw_spec: str,
+    nodes: Sequence[InferenceNode],
+) -> tuple[InferenceNode, str] | None:
+    """Match `node:/path` against registered hybrid nodes with `ssh_target` configured.
+
+    Always returns the trusted server-side *InferenceNode* object from `nodes.json`, never a
+    user-supplied hostname string.
+    """
+    clean = raw_spec.strip()
+    if len(clean) >= 2 and clean[0].isalpha() and clean[1] == ":":
+        return None
+    m = _SSH_SPEC_RE.match(clean)
+    if not m:
+        return None
+    raw_target = m.group("target").strip().lower()
+    remote_path = m.group("path").strip()
+
+    for node in nodes:
+        if node.ssh_target and (
+            node.slug == raw_target
+            or node.name.strip().lower() == raw_target
+            or node.id.lower() == raw_target
+            or node.ssh_target.strip().lower() == raw_target
+        ):
+            return node, remote_path
+    return None
+
+
 def parse_ssh_path_spec(
     raw_spec: str,
     nodes: Sequence[InferenceNode] = (),
 ) -> tuple[str, int, str, str] | None:
-    """Parse `user@host:/path` or `node:/path` into `(ssh_target, ssh_port, remote_path, label)`.
+    """Parse `node:/path` or `user@host:/path` into `(ssh_target, ssh_port, remote_path, label)`.
 
     Returns None if *raw_spec* is a normal local path (including Windows drives like `C:/...`).
     """
+    reg = resolve_registered_node_ssh_path(raw_spec, nodes)
+    if reg is not None:
+        node, remote_path = reg
+        return node.ssh_target.strip(), int(node.ssh_port or 22), remote_path, node.name
+
     clean = raw_spec.strip()
     if len(clean) >= 2 and clean[0].isalpha() and clean[1] == ":":
         return None
@@ -94,25 +220,12 @@ def parse_ssh_path_spec(
         return None
     raw_target = m.group("target").strip()
     remote_path = m.group("path").strip()
+    if not _SAFE_SSH_TARGET_RE.match(raw_target):
+        return None
+    if "@" not in raw_target and "." not in raw_target and "-" not in raw_target:
+        return None
 
-    # Check if raw_target refers to a registered hybrid node with ssh_target configured
-    if "@" not in raw_target:
-        needle = raw_target.lower()
-        for node in nodes:
-            if (
-                node.slug == needle
-                or node.name.strip().lower() == needle
-                or node.id.lower() == needle
-            ):
-                if node.ssh_target:
-                    return node.ssh_target, node.ssh_port, remote_path, node.name
-                return None
-        # Bare host without '@' is only treated as SSH if it looks like a hostname
-        if "." not in raw_target and "-" not in raw_target:
-            return None
-        return raw_target, 22, remote_path, raw_target
-
-    label = raw_target.split("@", 1)[1]
+    label = raw_target.split("@", 1)[1] if "@" in raw_target else raw_target
     return raw_target, 22, remote_path, label
 
 
@@ -140,18 +253,23 @@ def extract_at_path_tokens(text: str) -> tuple[list[str], str]:
 
     working = _AT_TOKEN_RE.sub(_collect_bare, working)
     cleaned = re.sub(r"[ \t]{2,}", " ", working).strip()
-    # Deduplicate preserving order
     unique = list(dict.fromkeys(found))
     return unique, cleaned
 
 
-def browse_filesystem_entries(query: str, *, limit: int = 25) -> list[dict[str, object]]:
-    """Return matching directories and files on the host for live `@` path autocomplete."""
+def browse_filesystem_entries(
+    query: str,
+    *,
+    limit: int = 25,
+    allowed_roots: Sequence[Path] | None = None,
+) -> list[dict[str, object]]:
+    """Return matching directories and files inside *allowed_roots* for live `@` autocomplete."""
+    roots = list(allowed_roots) if allowed_roots is not None else default_allowed_roots()
     raw = query.strip()
-    home = Path.home()
+    home = Path.home().resolve()
 
     if not raw or raw in {"~", "~/"}:
-        base_dir = home
+        raw_base = str(home)
         prefix = ""
         show_hidden = False
         use_tilde = True
@@ -159,14 +277,19 @@ def browse_filesystem_entries(query: str, *, limit: int = 25) -> list[dict[str, 
         use_tilde = raw.startswith("~/")
         expanded = os.path.expanduser(raw)
         if raw.endswith(("/", "\\")):
-            base_dir = Path(expanded)
+            raw_base = expanded
             prefix = ""
             show_hidden = False
         else:
             p = Path(expanded)
-            base_dir = p.parent
+            raw_base = str(p.parent)
             prefix = p.name
             show_hidden = prefix.startswith(".")
+
+    try:
+        base_dir = _resolve_contained_path(raw_base, roots)
+    except AttachmentError:
+        return []
 
     if not base_dir.is_dir():
         return []
@@ -363,12 +486,14 @@ def build_folder_attachment_from_uploads(
 def load_path_as_attachments(
     raw_path: str,
     *,
+    allowed_roots: Sequence[Path] | None = None,
     max_files: int = DEFAULT_MAX_FOLDER_FILES,
     max_total_chars: int = DEFAULT_MAX_FOLDER_CHARS,
     render_scanned_pdf_images: bool = True,
 ) -> list[Attachment]:
-    """Load a local/server file OR directory into normalized Attachment objects."""
-    target = Path(raw_path.strip()).expanduser()
+    """Load a contained local/server file OR directory into normalized Attachment objects."""
+    roots = list(allowed_roots) if allowed_roots is not None else default_allowed_roots()
+    target = _resolve_contained_path(raw_path, roots)
     if target.is_file():
         return load_attachment_from_path(
             target, render_scanned_pdf_images=render_scanned_pdf_images
@@ -406,56 +531,6 @@ def load_path_as_attachments(
     raise AttachmentError(tr("Ruta no encontrada: {path}", "Path not found: {path}", path=raw_path))
 
 
-_REMOTE_FETCH_PY = r"""
-import base64, json, os, sys
-from pathlib import Path
-
-SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target"}
-target = Path(os.path.expanduser(sys.argv[1]))
-max_files = int(sys.argv[2])
-max_bytes = int(sys.argv[3])
-
-if target.is_file():
-    data = target.read_bytes()
-    if len(data) > max_bytes:
-        print(json.dumps({"error": "File exceeds remote transfer limit"}))
-        sys.exit(0)
-    print(json.dumps({
-        "kind": "file",
-        "name": target.name,
-        "files": [{"rel_path": target.name, "b64": base64.b64encode(data).decode("ascii")}],
-    }))
-elif target.is_dir():
-    items = []
-    total = 0
-    for root, dirs, files in os.walk(target):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith("."))
-        for f in sorted(files):
-            if f.startswith("."):
-                continue
-            p = Path(root) / f
-            try:
-                sz = p.stat().st_size
-                if sz > 2 * 1024 * 1024 or total + sz > max_bytes:
-                    continue
-                data = p.read_bytes()
-            except OSError:
-                continue
-            items.append({
-                "rel_path": p.relative_to(target).as_posix(),
-                "b64": base64.b64encode(data).decode("ascii"),
-            })
-            total += len(data)
-            if len(items) >= max_files:
-                break
-        if len(items) >= max_files:
-            break
-    print(json.dumps({"kind": "dir", "name": target.name or str(target), "files": items}))
-else:
-    print(json.dumps({"error": f"Path not found on remote host: {target}"}))
-""".strip()
-
-
 def load_ssh_path_as_attachments(
     ssh_target: str,
     remote_path: str,
@@ -466,29 +541,47 @@ def load_ssh_path_as_attachments(
     max_total_chars: int = DEFAULT_MAX_FOLDER_CHARS,
     timeout: float = 20.0,
 ) -> list[Attachment]:
-    """Read a file or folder from a remote device over SSH into Attachment objects (mixed path)."""
+    """Read a file or folder from a trusted SSH host into Attachment objects (mixed path).
+
+    The remote path and limits are passed strictly via stdin JSON to a constant Python command,
+    so user-supplied paths never appear in the subprocess command line.
+    """
+    clean_target = ssh_target.strip()
+    if not _SAFE_SSH_TARGET_RE.match(clean_target):
+        raise AttachmentError(tr("Destino SSH inválido.", "Invalid SSH destination."))
     ssh_bin = shutil.which("ssh")
     if not ssh_bin:
         raise AttachmentError(
             tr("No se encontró 'ssh' en PATH.", "'ssh' binary not found in PATH.")
         )
-    cmd = [ssh_bin]
-    if ssh_port != 22:
-        cmd.extend(["-p", str(int(ssh_port))])
-    remote_argv = (
-        f"python3 -c {shlex.quote(_REMOTE_FETCH_PY)} "
-        f"{shlex.quote(remote_path)} {int(max_files)} {int(DEFAULT_MAX_REMOTE_BYTES)}"
+    port_num = max(1, min(65535, int(ssh_port)))
+    cmd = [ssh_bin, "-o", "BatchMode=yes"]
+    if port_num != 22:
+        cmd.extend(["-p", str(port_num)])
+    cmd.extend(["--", clean_target, _REMOTE_SSH_COMMAND])
+    stdin_payload = json.dumps(
+        {
+            "path": remote_path,
+            "max_files": int(max_files),
+            "max_bytes": int(DEFAULT_MAX_REMOTE_BYTES),
+        }
     )
-    cmd.extend([ssh_target.strip(), remote_argv])
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(
+            cmd,
+            input=stdin_payload,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise AttachmentError(
             tr(
                 "No se pudo leer la ruta remota por SSH ({target}): {err}",
                 "Could not read remote path over SSH ({target}): {err}",
-                target=ssh_target,
+                target=clean_target,
                 err=exc,
             )
         ) from exc
@@ -500,7 +593,7 @@ def load_ssh_path_as_attachments(
                 "Error leyendo {path} en {target} vía SSH: {err}",
                 "Failed reading {path} on {target} via SSH: {err}",
                 path=remote_path,
-                target=ssh_target,
+                target=clean_target,
                 err=detail or f"exit {proc.returncode}",
             )
         )
@@ -508,12 +601,12 @@ def load_ssh_path_as_attachments(
     try:
         payload = json.loads(proc.stdout.strip())
     except json.JSONDecodeError as exc:
-        raise AttachmentError(f"Respuesta inválida desde {ssh_target}: {exc}") from exc
+        raise AttachmentError(f"Respuesta inválida desde {clean_target}: {exc}") from exc
 
     if not isinstance(payload, dict) or payload.get("error"):
         raise AttachmentError(str(payload.get("error") or "Error leyendo ruta remota"))
 
-    host_lbl = label or ssh_target
+    host_lbl = label or clean_target
     raw_files = payload.get("files") or []
     decoded: list[tuple[str, bytes]] = []
     for item in raw_files:
@@ -533,14 +626,14 @@ def load_ssh_path_as_attachments(
         )
         for a in atts:
             a.name = f"{host_lbl}:{a.name}"
-            a.source_path = f"ssh://{ssh_target}:{remote_path}"
+            a.source_path = f"ssh://{clean_target}:{remote_path}"
         return atts
 
     folder_name = str(payload.get("name") or Path(remote_path).name or "remoto")
     return _pack_folder_attachments(
         f"{host_lbl}:{folder_name}",
         decoded,
-        source_path=f"ssh://{ssh_target}:{remote_path}",
+        source_path=f"ssh://{clean_target}:{remote_path}",
         max_files=max_files,
         max_total_chars=max_total_chars,
     )
@@ -550,10 +643,38 @@ def load_any_path_spec(
     raw_spec: str,
     *,
     nodes: Sequence[InferenceNode] = (),
+    allowed_roots: Sequence[Path] | None = None,
     max_files: int = DEFAULT_MAX_FOLDER_FILES,
     max_total_chars: int = DEFAULT_MAX_FOLDER_CHARS,
 ) -> list[Attachment]:
-    """Resolve either a local/server path OR a mixed SSH/node path (`user@host:/path`)."""
+    """Resolve a contained host path OR a registered hybrid-node SSH path (Web UI safe)."""
+    reg = resolve_registered_node_ssh_path(raw_spec, nodes)
+    if reg is not None:
+        node, remote_path = reg
+        return load_ssh_path_as_attachments(
+            node.ssh_target.strip(),
+            remote_path,
+            ssh_port=int(node.ssh_port or 22),
+            label=node.name,
+            max_files=max_files,
+            max_total_chars=max_total_chars,
+        )
+    return load_path_as_attachments(
+        raw_spec,
+        allowed_roots=allowed_roots,
+        max_files=max_files,
+        max_total_chars=max_total_chars,
+    )
+
+
+def load_cli_path_spec(
+    raw_spec: str,
+    *,
+    nodes: Sequence[InferenceNode] = (),
+    max_files: int = DEFAULT_MAX_FOLDER_FILES,
+    max_total_chars: int = DEFAULT_MAX_FOLDER_CHARS,
+) -> list[Attachment]:
+    """Resolve any local path or SSH path (`user@host:/path` / `node:/path`) from local CLI."""
     ssh_parsed = parse_ssh_path_spec(raw_spec, nodes=nodes)
     if ssh_parsed is not None:
         ssh_target, ssh_port, remote_path, label = ssh_parsed
@@ -565,4 +686,11 @@ def load_any_path_spec(
             max_files=max_files,
             max_total_chars=max_total_chars,
         )
-    return load_path_as_attachments(raw_spec, max_files=max_files, max_total_chars=max_total_chars)
+    target = Path(raw_spec.strip()).expanduser()
+    roots = default_allowed_roots([target.parent if target.is_file() else target])
+    return load_path_as_attachments(
+        raw_spec,
+        allowed_roots=roots,
+        max_files=max_files,
+        max_total_chars=max_total_chars,
+    )
