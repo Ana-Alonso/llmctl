@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import re
+import shutil
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -30,6 +33,7 @@ from llmctl.config import (
     parse_rigor_level,
     save_profile,
     set_active_profile,
+    set_config_homelab,
     set_config_web_proxy,
     write_default_config,
 )
@@ -121,6 +125,7 @@ ALL_KNOWN_COMMANDS = [
     "status",
     "logs",
     "config",
+    "tunnel",
     "service",
     "profile",
     "server",
@@ -366,8 +371,15 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "config",
                     tr(
-                        "Editar models.ini (--app config.toml, --show ver todo)",
-                        "Edit models.ini (--app config.toml, --show effective)",
+                        "Editar models.ini (--app, --show, --set-homelab)",
+                        "Edit models.ini (--app, --show, --set-homelab)",
+                    ),
+                ),
+                (
+                    "tunnel [target]",
+                    tr(
+                        "Abrir túnel SSH seguro al homelab configurado",
+                        "Open a secure SSH tunnel to your configured homelab",
                     ),
                 ),
                 (
@@ -655,6 +667,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-V", "--version", action="version", version=f"llmctl {__version__}")
     parser.add_argument(
         "-i", "--interactive", action="store_true", help="Abrir el menú interactivo principal"
+    )
+    parser.add_argument(
+        "--set-homelab",
+        dest="root_set_homelab",
+        action="store_true",
+        help="Abrir asistente de configuración de modo servidor local (Homelab)",
     )
     _add_global_flags(parser, suppress_defaults=False)
 
@@ -1164,6 +1182,55 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument(
         "--show", action="store_true", help="Mostrar la configuración efectiva resuelta"
     )
+    p_cfg.add_argument(
+        "--set-homelab",
+        dest="set_homelab",
+        action="store_true",
+        help="Configurar modo servidor local (Homelab): red, login opcional y SSH",
+    )
+    p_cfg.add_argument("--disable-homelab", action="store_true", help="Desactivar modo Homelab")
+    p_cfg.add_argument("--bind-host", help="IP de escucha del servidor Web UI (ej: 0.0.0.0)")
+    p_cfg.add_argument("--address", help="Dirección/URL del homelab (ej: http://192.168.1.50:8080)")
+    login_grp = p_cfg.add_mutually_exclusive_group()
+    login_grp.add_argument(
+        "--login", dest="hl_login", action="store_true", default=None, help="Exigir login en Web UI"
+    )
+    login_grp.add_argument(
+        "--no-login",
+        dest="hl_login",
+        action="store_false",
+        help="Desactivar login (ideal si usas Tailscale/red privada)",
+    )
+    p_cfg.add_argument("--password", dest="hl_password", help="Contraseña para el login Web UI")
+    ssh_grp = p_cfg.add_mutually_exclusive_group()
+    ssh_grp.add_argument(
+        "--ssh", dest="hl_ssh", action="store_true", default=None, help="Permitir gestión/túnel SSH"
+    )
+    ssh_grp.add_argument(
+        "--no-ssh", dest="hl_ssh", action="store_false", help="Desactivar acceso SSH en homelab"
+    )
+    p_cfg.add_argument("--ssh-target", help="Destino SSH (ej: usuario@192.168.1.50)")
+    p_cfg.add_argument("--ssh-port", type=int, help="Puerto SSH (default: 22)")
+    p_cfg.add_argument(
+        "--allow-remote-stdio",
+        action="store_true",
+        default=None,
+        help="Permitir añadir MCPs Stdio desde clientes remotos",
+    )
+    p_cfg.add_argument(
+        "--no-restart", action="store_true", help="No reinstalar/reiniciar servicio tras guardar"
+    )
+
+    # tunnel (SSH port-forwarding to homelab)
+    p_tun = sub.add_parser(
+        "tunnel",
+        parents=[shared],
+        help="Abrir túnel SSH local hacia el servidor homelab (Web UI y API en :8080)",
+    )
+    p_tun.add_argument("target", nargs="?", help="Destino SSH (ej: usuario@homelab)")
+    p_tun.add_argument("--local-port", type=int, help="Puerto local (default: puerto de config)")
+    p_tun.add_argument("--remote-port", type=int, help="Puerto remoto (default: puerto de config)")
+    p_tun.add_argument("--ssh-port", type=int, help="Puerto SSH remoto (default: 22)")
 
     # service management
     p_svc = sub.add_parser(
@@ -2035,6 +2102,337 @@ def _cmd_service_action(config: AppConfig, console: Console, action: str) -> int
     return 0 if res.ok else 1
 
 
+def _cmd_set_homelab(
+    config: AppConfig,
+    console: Console,
+    *,
+    disable: bool = False,
+    bind_host: str | None = None,
+    address: str | None = None,
+    require_login: bool | None = None,
+    password: str | None = None,
+    ssh_enabled: bool | None = None,
+    ssh_target: str | None = None,
+    ssh_port: int | None = None,
+    allow_remote_stdio: bool | None = None,
+    no_restart: bool = False,
+) -> int:
+    """Interactive (or flag-driven) wizard to configure local Homelab server mode."""
+    if disable:
+        set_config_homelab(
+            config.config_file,
+            enabled=False,
+            bind_host="127.0.0.1",
+            server_address="",
+            require_login=False,
+            ssh_enabled=False,
+            ssh_target="",
+            ssh_port=22,
+            enable_web_proxy=False,
+        )
+        if console.json_mode:
+            console.emit_json({"ok": True, "homelab_enabled": False})
+        else:
+            console.ok(
+                tr(
+                    "Modo Homelab desactivado (Web UI vuelve a escuchar solo en 127.0.0.1).",
+                    "Homelab mode disabled (Web UI binds to 127.0.0.1 only).",
+                )
+            )
+        return 0
+
+    interactive_flow = (
+        not console.json_mode
+        and not console.assume_yes
+        and bind_host is None
+        and address is None
+        and require_login is None
+        and ssh_enabled is None
+    )
+
+    if interactive_flow:
+        console.header(tr("Configuración de modo Homelab", "Homelab server setup"))
+        console.info(
+            tr(
+                "Expón la Web UI de llmctl en tu red local o Tailscale para usarla desde "
+                "otros dispositivos, manteniendo llama-server interno protegido en 127.0.0.1.",
+                "Expose the llmctl Web UI on your LAN or Tailscale to use it from other devices "
+                "while keeping internal llama-server bound to 127.0.0.1.",
+            )
+        )
+
+    default_bind = "0.0.0.0"  # noqa: S104 - explicit opt-in homelab LAN/Tailscale bind
+    eff_bind = (
+        bind_host.strip()
+        if bind_host is not None
+        else (
+            console.prompt(
+                tr("IP de escucha (0.0.0.0 para LAN/Tailscale)", "Bind host (0.0.0.0 for LAN)"),
+                default=config.homelab_bind_host if config.homelab_enabled else default_bind,
+            )
+            if interactive_flow
+            else default_bind
+        )
+    )
+    eff_addr = (
+        address.strip()
+        if address is not None
+        else (
+            console.prompt(
+                tr(
+                    "Dirección/URL del servidor (ej: http://192.168.1.50:8080 o Tailscale)",
+                    "Server address/URL (e.g. http://192.168.1.50:8080 or Tailscale)",
+                ),
+                default=config.homelab_address or f"http://localhost:{config.port}",
+            )
+            if interactive_flow
+            else config.homelab_address
+        )
+    )
+
+    if require_login is not None:
+        eff_login = bool(require_login)
+    elif interactive_flow:
+        eff_login = console.confirm(
+            tr(
+                "¿Habilitar inicio de sesión con contraseña en la Web UI? "
+                "(No hace falta si solo accedes por Tailscale privado)",
+                "Require password login on the Web UI? (Optional if using private Tailscale)",
+            ),
+            default=config.homelab_require_login,
+        )
+    else:
+        eff_login = config.homelab_require_login
+
+    eff_password = password
+    if eff_login and not (eff_password and eff_password.strip()):
+        if config.homelab_password_hash and not interactive_flow:
+            eff_password = None
+        elif interactive_flow:
+            hint_pw = (
+                tr(
+                    "Nueva contraseña Web UI (vacío para conservar la actual): ",
+                    "New Web UI password (blank to keep current): ",
+                )
+                if config.homelab_password_hash
+                else tr("Contraseña para iniciar sesión en la Web UI: ", "Web UI login password: ")
+            )
+            entered = getpass.getpass(hint_pw)
+            if entered.strip():
+                eff_password = entered.strip()
+            elif not config.homelab_password_hash:
+                console.error(
+                    tr(
+                        "Debes indicar una contraseña para activar el login.",
+                        "A password is required when enabling login.",
+                    )
+                )
+                return 1
+        elif not config.homelab_password_hash:
+            console.error(
+                tr(
+                    "Pasa --password <clave> para activar --login en modo no interactivo.",
+                    "Pass --password <secret> to enable --login non-interactively.",
+                )
+            )
+            return 1
+
+    if allow_remote_stdio is not None:
+        eff_stdio = bool(allow_remote_stdio)
+    elif interactive_flow:
+        eff_stdio = console.confirm(
+            tr(
+                "¿Permitir añadir conectores MCP Stdio desde clientes remotos? "
+                "(Recomendado: No por seguridad)",
+                "Allow adding Stdio MCP connectors from remote clients? (Recommended: No)",
+            ),
+            default=config.homelab_allow_remote_stdio_mcp,
+        )
+    else:
+        eff_stdio = config.homelab_allow_remote_stdio_mcp
+
+    if ssh_enabled is not None:
+        eff_ssh = bool(ssh_enabled)
+    elif interactive_flow:
+        eff_ssh = console.confirm(
+            tr(
+                "¿Habilitar conexión/túnel SSH para administrar este homelab desde la CLI?",
+                "Enable SSH tunnel/management for this homelab from remote CLI clients?",
+            ),
+            default=config.homelab_ssh_enabled,
+        )
+    else:
+        eff_ssh = config.homelab_ssh_enabled
+
+    eff_ssh_target = (
+        ssh_target.strip()
+        if ssh_target is not None
+        else (
+            console.prompt(
+                tr("Destino SSH (ej: usuario@192.168.1.50)", "SSH target (e.g. user@192.168.1.50)"),
+                default=config.homelab_ssh_target,
+            )
+            if (interactive_flow and eff_ssh)
+            else config.homelab_ssh_target
+        )
+    )
+    eff_ssh_port = (
+        int(ssh_port)
+        if ssh_port is not None
+        else (
+            int(
+                console.prompt(
+                    tr("Puerto SSH", "SSH port"),
+                    default=str(config.homelab_ssh_port or 22),
+                )
+                or 22
+            )
+            if (interactive_flow and eff_ssh)
+            else config.homelab_ssh_port
+        )
+    )
+
+    try:
+        set_config_homelab(
+            config.config_file,
+            enabled=True,
+            bind_host=eff_bind,
+            server_address=eff_addr,
+            require_login=eff_login,
+            password=eff_password,
+            allow_remote_stdio_mcp=eff_stdio,
+            ssh_enabled=eff_ssh,
+            ssh_target=eff_ssh_target,
+            ssh_port=eff_ssh_port,
+            enable_web_proxy=True,
+        )
+    except ValueError as exc:
+        console.error(str(exc))
+        return 1
+
+    reloaded = load_config(config_path=config.config_file, ini_override=config.models_ini)
+    restarted = False
+    if not no_restart and select_backend(reloaded).name != "remote":
+        should_apply_svc = (
+            True
+            if console.assume_yes or not interactive_flow
+            else console.confirm(
+                tr(
+                    "¿Aplicar y reiniciar ahora el servicio Web UI en el nuevo host?",
+                    "Reinstall and restart the Web UI service on the new bind host now?",
+                ),
+                default=True,
+            )
+        )
+        if should_apply_svc:
+            rc_inst = _cmd_service_action(reloaded, console, "install")
+            if rc_inst == 0:
+                restarted = _cmd_service_action(reloaded, console, "restart") == 0
+
+    if console.json_mode:
+        console.emit_json(
+            {
+                "ok": True,
+                "config_file": str(config.config_file),
+                "homelab": {
+                    "enabled": reloaded.homelab_enabled,
+                    "bind_host": reloaded.homelab_bind_host,
+                    "server_address": reloaded.homelab_address,
+                    "require_login": reloaded.homelab_require_login,
+                    "has_password": bool(reloaded.homelab_password_hash),
+                    "allow_remote_stdio_mcp": reloaded.homelab_allow_remote_stdio_mcp,
+                    "ssh_enabled": reloaded.homelab_ssh_enabled,
+                    "ssh_target": reloaded.homelab_ssh_target,
+                    "ssh_port": reloaded.homelab_ssh_port,
+                },
+                "restarted": restarted,
+            }
+        )
+        return 0
+
+    console.ok(
+        tr(
+            "Modo Homelab guardado en {cfg} (permisos 0600).",
+            "Homelab settings saved to {cfg} (0600 permissions).",
+            cfg=config.config_file,
+        )
+    )
+    if eff_addr:
+        console.info(f"Web UI: {eff_addr}")
+    if eff_login:
+        console.info(
+            tr(
+                "Login Web UI activado (hash PBKDF2-SHA256 guardado en config.toml).",
+                "Web UI login enabled (PBKDF2-SHA256 hash stored in config.toml).",
+            )
+        )
+    else:
+        console.info(
+            tr(
+                "Login Web UI desactivado (acceso directo en tu red privada / Tailscale).",
+                "Web UI login disabled (direct access on your private network / Tailscale).",
+            )
+        )
+    if eff_ssh and eff_ssh_target:
+        console.info(
+            f"Túnel SSH desde otro equipo: llmctl tunnel {eff_ssh_target}"
+            + (f" --ssh-port {eff_ssh_port}" if eff_ssh_port != 22 else "")
+        )
+    return 0
+
+
+def _cmd_tunnel(
+    config: AppConfig,
+    console: Console,
+    *,
+    target: str | None = None,
+    local_port: int | None = None,
+    remote_port: int | None = None,
+    ssh_port: int | None = None,
+) -> int:
+    """Open an SSH local port-forwarding tunnel (`ssh -N -L`) to a homelab server."""
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        console.error(tr("No se encontró el binario 'ssh' en PATH.", "'ssh' binary not found."))
+        return 1
+    eff_target = (target or config.homelab_ssh_target or "").strip()
+    if not eff_target:
+        console.error(
+            tr(
+                "Indica destino SSH (ej: llmctl tunnel usuario@homelab) o configúralo con "
+                "'llmctl --set-homelab'.",
+                "Provide an SSH target (e.g. llmctl tunnel user@homelab) or configure it with "
+                "'llmctl --set-homelab'.",
+            )
+        )
+        return 1
+    lport = int(local_port or config.port)
+    rport = int(remote_port or config.port)
+    sport = int(ssh_port or config.homelab_ssh_port or 22)
+    argv = [
+        ssh_bin,
+        "-N",
+        "-L",
+        f"127.0.0.1:{lport}:127.0.0.1:{rport}",
+        "-p",
+        str(sport),
+        eff_target,
+    ]
+    console.info(
+        tr(
+            "Abriendo túnel SSH hacia {t} (http://127.0.0.1:{lp} -> remoto :{rp}). "
+            "Pulsa Ctrl+C para cerrar.",
+            "Opening SSH tunnel to {t} (http://127.0.0.1:{lp} -> remote :{rp}). "
+            "Press Ctrl+C to stop.",
+            t=eff_target,
+            lp=lport,
+            rp=rport,
+        )
+    )
+    proc = subprocess.run(argv, check=False)
+    return int(proc.returncode)
+
+
 def _cmd_config(
     config: AppConfig,
     console: Console,
@@ -2714,6 +3112,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         render_grouped_help(Console(color_mode="auto"))
         return 0
 
+    if "--set-homelab" in raw_args and "config" not in raw_args:
+        idx = raw_args.index("--set-homelab")
+        raw_args = [*raw_args[:idx], "config", *raw_args[idx:]]
+
     args = parser.parse_args(raw_args)
     config = load_config(
         config_path=args.config,
@@ -2742,6 +3144,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.show_help or args.command == "help":
             render_grouped_help(console)
             return 0
+
+        if getattr(args, "root_set_homelab", False):
+            return _cmd_set_homelab(config, console)
 
         if args.interactive and not args.command:
             return _run_interactive_menu(config, console)
@@ -3112,12 +3517,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             return select_backend(config).logs(follow=not args.no_follow, lines=args.lines)
 
         if cmd == "config":
+            if getattr(args, "set_homelab", False) or getattr(args, "disable_homelab", False):
+                return _cmd_set_homelab(
+                    config,
+                    console,
+                    disable=bool(args.disable_homelab),
+                    bind_host=args.bind_host,
+                    address=args.address,
+                    require_login=args.hl_login,
+                    password=args.hl_password,
+                    ssh_enabled=args.hl_ssh,
+                    ssh_target=args.ssh_target,
+                    ssh_port=args.ssh_port,
+                    allow_remote_stdio=args.allow_remote_stdio,
+                    no_restart=bool(args.no_restart),
+                )
             return _cmd_config(
                 config,
                 console,
                 app_cfg=args.app,
                 init_cfg=args.init,
                 show_cfg=args.show,
+            )
+
+        if cmd == "tunnel":
+            return _cmd_tunnel(
+                config,
+                console,
+                target=args.target,
+                local_port=args.local_port,
+                remote_port=args.remote_port,
+                ssh_port=args.ssh_port,
             )
 
         if cmd == "service":

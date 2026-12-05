@@ -31,7 +31,9 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "id": "fetch",
         "name": "Fetch Web",
         "category": "Web",
-        "description": "Lee páginas web y convierte contenido a Markdown limpio para el modelo.",
+        "description": (
+            "Lee artículos y páginas web convirtiéndolos en Markdown limpio para el modelo."
+        ),
         "transport": "stdio",
         "command": "uvx",
         "args": ["mcp-server-fetch"],
@@ -40,92 +42,6 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "input_label": "",
         "input_placeholder": "",
         "env_key": "",
-    },
-    {
-        "id": "filesystem",
-        "name": "Filesystem",
-        "category": "Archivos",
-        "description": "Lee, busca y explora archivos dentro de la carpeta local que autorices.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem"],
-        "requires_input": True,
-        "input_kind": "arg",
-        "input_label": "Carpeta permitida",
-        "input_placeholder": "/home/usuario/documentos",
-        "env_key": "",
-    },
-    {
-        "id": "memory",
-        "name": "Memory Graph",
-        "category": "Productividad",
-        "description": "Grafo de conocimiento persistente para entidades y relaciones.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-memory"],
-        "requires_input": False,
-        "input_kind": "",
-        "input_label": "",
-        "input_placeholder": "",
-        "env_key": "",
-    },
-    {
-        "id": "context7",
-        "name": "Context7 Docs",
-        "category": "Desarrollo",
-        "description": "Documentación oficial actualizada de librerías y frameworks al instante.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@upstash/context7-mcp@latest"],
-        "requires_input": False,
-        "input_kind": "",
-        "input_label": "",
-        "input_placeholder": "",
-        "env_key": "",
-    },
-    {
-        "id": "playwright",
-        "name": "Playwright",
-        "category": "Web",
-        "description": "Controla un navegador real para consultar webs dinámicas y hacer capturas.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@playwright/mcp@latest"],
-        "requires_input": False,
-        "input_kind": "",
-        "input_label": "",
-        "input_placeholder": "",
-        "env_key": "",
-    },
-    {
-        "id": "sequential-thinking",
-        "name": "Sequential Thinking",
-        "category": "Razonamiento",
-        "description": (
-            "Herramienta estructurada de razonamiento paso a paso para problemas complejos."
-        ),
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
-        "requires_input": False,
-        "input_kind": "",
-        "input_label": "",
-        "input_placeholder": "",
-        "env_key": "",
-    },
-    {
-        "id": "github",
-        "name": "GitHub",
-        "category": "Desarrollo",
-        "description": "Consulta repositorios, issues, PRs y código directamente en GitHub.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-github"],
-        "requires_input": True,
-        "input_kind": "env",
-        "input_label": "Personal Access Token (ghp_...)",
-        "input_placeholder": "ghp_...",
-        "env_key": "GITHUB_PERSONAL_ACCESS_TOKEN",
     },
     {
         "id": "brave-search",
@@ -142,52 +58,12 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "env_key": "BRAVE_API_KEY",
     },
     {
-        "id": "git",
-        "name": "Git Local",
-        "category": "Desarrollo",
-        "description": "Inspecciona commits, diffs, ramas e historial de un repositorio Git local.",
-        "transport": "stdio",
-        "command": "uvx",
-        "args": ["mcp-server-git", "--repository"],
-        "requires_input": True,
-        "input_kind": "arg",
-        "input_label": "Ruta del repositorio Git",
-        "input_placeholder": "/home/usuario/mi-repo",
-        "env_key": "",
-    },
-    {
-        "id": "sqlite",
-        "name": "SQLite",
-        "category": "Datos",
-        "description": "Consulta esquemas y ejecuta queries SQL sobre una base SQLite local.",
-        "transport": "stdio",
-        "command": "uvx",
-        "args": ["mcp-server-sqlite", "--db-path"],
-        "requires_input": True,
-        "input_kind": "arg",
-        "input_label": "Ruta al archivo .db",
-        "input_placeholder": "/home/usuario/datos.db",
-        "env_key": "",
-    },
-    {
-        "id": "postgres",
-        "name": "PostgreSQL",
-        "category": "Datos",
-        "description": "Inspecciona tablas y consulta bases PostgreSQL en modo solo lectura.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-postgres"],
-        "requires_input": True,
-        "input_kind": "arg",
-        "input_label": "URL de conexión PostgreSQL",
-        "input_placeholder": "postgresql://user:pass@localhost/dbname",
-        "env_key": "",
-    },
-    {
         "id": "obsidian",
         "name": "Obsidian Vault",
-        "category": "Productividad",
-        "description": "Lee y busca notas Markdown directamente en tu bóveda de Obsidian.",
+        "category": "Notas",
+        "description": (
+            "Lee, busca y consulta notas Markdown directamente en tu bóveda de Obsidian."
+        ),
         "transport": "stdio",
         "command": "npx",
         "args": ["-y", "mcp-obsidian"],
@@ -197,18 +73,101 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "input_placeholder": "/home/usuario/Obsidian",
         "env_key": "",
     },
+    {
+        "id": "notion",
+        "name": "Notion",
+        "category": "Notas",
+        "description": "Consulta y organiza tus páginas, apuntes y bases de datos en Notion.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@notionhq/notion-mcp-server"],
+        "requires_input": True,
+        "input_kind": "env",
+        "input_label": "Notion Integration Token",
+        "input_placeholder": "ntn_...",
+        "env_key": "NOTION_TOKEN",
+    },
+    {
+        "id": "todoist",
+        "name": "Todoist",
+        "category": "Productividad",
+        "description": "Consulta, crea y completa tus tareas y recordatorios diarios en Todoist.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@abhiz123/todoist-mcp-server"],
+        "requires_input": True,
+        "input_kind": "env",
+        "input_label": "Todoist API Token",
+        "input_placeholder": "Token de integraciones de Todoist",
+        "env_key": "TODOIST_API_TOKEN",
+    },
+    {
+        "id": "memory",
+        "name": "Memory Graph",
+        "category": "Productividad",
+        "description": (
+            "Grafo de conocimiento persistente para conectar ideas, personas y proyectos."
+        ),
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-memory"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "filesystem",
+        "name": "Filesystem",
+        "category": "Archivos",
+        "description": "Lee y busca documentos locales dentro de la carpeta que autorices.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem"],
+        "requires_input": True,
+        "input_kind": "arg",
+        "input_label": "Carpeta permitida",
+        "input_placeholder": "/home/usuario/Documentos",
+        "env_key": "",
+    },
+    {
+        "id": "home-assistant",
+        "name": "Home Assistant",
+        "category": "Hogar",
+        "description": "Consulta sensores y controla la domótica de tu homelab vía MCP HTTP.",
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "url": "http://homeassistant.local:8123/mcp_server/sse",
+        "requires_input": True,
+        "input_kind": "url",
+        "input_label": "URL MCP de Home Assistant",
+        "input_placeholder": "http://192.168.1.20:8123/mcp_server/sse",
+        "env_key": "",
+    },
 ]
 
 
+def slugify_mcp_name(name: str) -> str:
+    """Return a clean lowercase slash-command slug for an MCP server name."""
+    cleaned = _SAFE_TOOL_RE.sub("-", name.strip().lower()).strip("-")
+    return cleaned or "mcp"
+
+
 def list_popular_mcp_catalog() -> list[dict[str, object]]:
-    """Return popular 1-click MCP presets annotated with local runtime availability."""
+    """Return curated personal/productivity/homelab MCP presets with runtime availability."""
     out: list[dict[str, object]] = []
     for item in POPULAR_MCP_CATALOG:
+        transport = str(item.get("transport") or "stdio")
         cmd = str(item.get("command") or "")
         out.append(
             {
                 **item,
-                "runtime_available": bool(cmd and shutil.which(cmd)),
+                "slug": slugify_mcp_name(str(item.get("name") or "")),
+                "runtime_available": True
+                if transport == "http"
+                else bool(cmd and shutil.which(cmd)),
             }
         )
     return out
@@ -216,6 +175,10 @@ def list_popular_mcp_catalog() -> list[dict[str, object]]:
 
 class McpError(RuntimeError):
     """Raised when an MCP handshake, tool discovery, or tool execution fails."""
+
+
+class McpDuplicateError(ValueError):
+    """Raised when attempting to add an MCP server with a name that already exists."""
 
 
 @dataclass
@@ -243,6 +206,7 @@ class McpServerConfig:
         return {
             "id": self.id,
             "name": self.name,
+            "slug": slugify_mcp_name(self.name),
             "transport": self.transport,
             "command": self.command,
             "args": list(self.args),
@@ -332,6 +296,19 @@ def save_mcp_server(config: AppConfig, server: McpServerConfig) -> McpServerConf
         validate_http_url(server.url)
 
     servers = load_mcp_servers(config)
+    new_slug = slugify_mcp_name(server.name)
+    for existing in servers:
+        if existing.id != server.id and (
+            existing.name.strip().lower() == server.name.strip().lower()
+            or slugify_mcp_name(existing.name) == new_slug
+        ):
+            raise McpDuplicateError(
+                tr(
+                    "Ya existe un conector MCP llamado «{name}».",
+                    "An MCP connector named '{name}' already exists.",
+                    name=existing.name,
+                )
+            )
     updated = False
     for idx, existing in enumerate(servers):
         if existing.id == server.id:
@@ -655,3 +632,43 @@ def build_openai_tools_from_mcps(
             )
             dispatch[fn_name] = (srv, raw_name)
     return tool_defs, dispatch
+
+
+def parse_slash_mcp_command(
+    text: str,
+    servers: Sequence[McpServerConfig],
+) -> tuple[McpServerConfig | None, str | None, str]:
+    """Parse `/mcp-slug [prompt]` or `/mcp-slug:tool_name [prompt]` from chat input.
+
+    Returns `(matched_server, matched_tool_name, cleaned_prompt)`.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("/") or len(stripped) < 2:
+        return None, None, text
+
+    parts = stripped.split(None, 1)
+    token = parts[0][1:].strip()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if not token:
+        return None, None, text
+
+    if ":" in token:
+        srv_key, tool_key = token.split(":", 1)
+    else:
+        srv_key, tool_key = token, ""
+    srv_norm = srv_key.strip().lower()
+    tool_norm = tool_key.strip().lower()
+
+    for srv in servers:
+        if not srv.enabled:
+            continue
+        if slugify_mcp_name(srv.name) != srv_norm and srv.name.strip().lower() != srv_norm:
+            continue
+        if tool_norm:
+            for t in srv.cached_tools:
+                tname = str(t.get("name") or "").strip()
+                if tname.lower() == tool_norm:
+                    return srv, tname, rest
+            return srv, None, rest
+        return srv, None, rest
+    return None, None, text

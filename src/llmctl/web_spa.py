@@ -659,6 +659,74 @@ SPA_HTML = r"""<!DOCTYPE html>
   .fact-card:hover { border-color: var(--border-strong); }
   .fact-text { font-size: 13.5px; color: var(--text); line-height: 1.45; }
 
+  /* Project Folders in Sidebar */
+  .proj-folder { display: flex; flex-direction: column; gap: 2px; }
+  .proj-folder-row {
+    padding: 7px 8px; border-radius: 9px; cursor: pointer; border: 1px solid transparent;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .proj-folder-row:hover { background: var(--bg-surface); border-color: var(--border); }
+  .proj-folder-row.active { background: var(--bg-surface); border-color: rgba(110, 168, 254, 0.35); }
+  .proj-folder-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .proj-folder-chev { color: var(--muted); transition: transform .16s var(--ease); flex-shrink: 0; display: grid; place-items: center; }
+  .proj-folder.open .proj-folder-chev { transform: rotate(90deg); }
+  .proj-folder-name { font-size: 12.5px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .proj-folder-cnt { font-family: var(--font-mono); font-size: 10px; color: var(--muted); flex-shrink: 0; }
+  .proj-folder-actions { display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .14s ease; flex-shrink: 0; }
+  .proj-folder-row:hover .proj-folder-actions, .proj-folder-row.active .proj-folder-actions, .proj-folder-actions:focus-within { opacity: 1; }
+  .proj-folder-children {
+    display: none; flex-direction: column; gap: 2px;
+    margin-left: 14px; padding-left: 8px; border-left: 1.5px solid var(--border);
+  }
+  .proj-folder.open .proj-folder-children { display: flex; }
+  .proj-child-item {
+    padding: 5.5px 8px; border-radius: 8px; cursor: pointer; border: 1px solid transparent;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 12px; color: var(--text-soft); transition: background .14s ease, color .14s ease, border-color .14s ease;
+  }
+  .proj-child-item:hover { background: var(--bg-surface); color: var(--text); border-color: var(--border); }
+  .proj-child-item.active { background: var(--bg-surface); color: var(--text); border-color: rgba(110,168,254,0.35); }
+  .proj-child-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  .proj-child-empty { font-size: 11px; color: var(--muted); padding: 4px 8px; }
+  .inst-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+  /* Slash MCP Command Popover */
+  .slash-popover {
+    left: 24px; right: 24px; bottom: 100%; margin-bottom: 8px;
+    max-height: 270px; overflow-y: auto; padding: 6px;
+  }
+  .slash-head {
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+    padding: 4px 8px 6px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .slash-item {
+    width: 100%; background: none; border: none; color: var(--text); text-align: left;
+    padding: 8px 10px; border-radius: 9px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    transition: background .12s ease;
+  }
+  .slash-item:hover, .slash-item.active { background: var(--bg-hover); }
+  .slash-cmd { font-family: var(--font-mono); font-size: 12.5px; color: var(--accent); font-weight: 500; white-space: nowrap; }
+  .slash-desc { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: right; }
+
+  /* Homelab Login Overlay */
+  .login-overlay {
+    position: fixed; inset: 0; z-index: 120; display: none; place-items: center; padding: 20px;
+    background: radial-gradient(65% 50% at 50% 0%, rgba(59,130,246,0.16), transparent 70%), rgba(9,9,11,0.96);
+    backdrop-filter: blur(12px);
+  }
+  .login-overlay.open { display: grid; }
+  .login-card {
+    width: 100%; max-width: 390px; background: var(--bg-elev); border: 1px solid var(--border-strong);
+    border-radius: 20px; padding: 26px 24px 24px; box-shadow: 0 24px 64px rgba(0,0,0,0.68);
+    display: flex; flex-direction: column; gap: 14px; animation: springPop .24s var(--ease);
+  }
+  .login-card h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+  .login-card p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .login-err { font-size: 12.5px; color: #fecaca; background: var(--err-bg); border: 1px solid rgba(248,113,113,0.35); border-radius: 9px; padding: 8px 10px; display: none; }
+  .login-err.show { display: block; }
+
   @keyframes fadeUp { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes springPop { from { opacity: 0; transform: scale(0.96) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
@@ -701,6 +769,27 @@ SPA_HTML = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
+  <div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <form class="login-card" id="loginForm">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        </span>
+        <span>llmctl · Homelab</span>
+      </div>
+      <div>
+        <h2 id="loginTitle">Iniciar sesión</h2>
+        <p>Este servidor local requiere contraseña para acceder a la Web UI y la API.</p>
+      </div>
+      <div class="login-err" id="loginError"></div>
+      <div class="field">
+        <label for="loginPassword">Contraseña</label>
+        <input class="clean-input" type="password" id="loginPassword" autocomplete="current-password" placeholder="Introduce tu contraseña..." required />
+      </div>
+      <button type="submit" class="btn btn-primary" id="loginSubmitBtn" style="justify-content:center;padding:9px 14px;">Entrar</button>
+    </form>
+  </div>
+
   <div class="sb-backdrop" id="sbBackdrop"></div>
   <aside id="sidebar">
     <div class="sb-top">
@@ -838,6 +927,9 @@ SPA_HTML = r"""<!DOCTYPE html>
         <button class="icon-btn" id="refreshBtn" title="Actualizar estado">
           <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
+        <button class="icon-btn" id="logoutBtn" title="Cerrar sesión" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        </button>
       </div>
     </header>
 
@@ -948,10 +1040,11 @@ SPA_HTML = r"""<!DOCTYPE html>
         </div>
 
         <div class="popover models-popover" id="modelsMenu"></div>
+        <div class="popover slash-popover" id="slashMenu"></div>
 
         <div class="composer" id="composer">
           <input type="file" id="fileInput" multiple style="display:none" />
-          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje o arrastra PDF, DOCX, MD, imágenes..."></textarea>
+          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje, /mcp o arrastra PDF, DOCX, MD, imágenes..."></textarea>
           <div class="composer-toolbar">
             <div class="toolbar-left">
               <button class="tool-pill icon-only" id="plusBtn" title="Herramientas">
@@ -1121,10 +1214,10 @@ SPA_HTML = r"""<!DOCTYPE html>
           <div class="seg-mini" id="mcpCatFilterSeg">
             <button type="button" data-cat="all" class="active">Todos</button>
             <button type="button" data-cat="Web">Web</button>
+            <button type="button" data-cat="Notas">Notas</button>
+            <button type="button" data-cat="Productividad">Productividad</button>
             <button type="button" data-cat="Archivos">Archivos</button>
-            <button type="button" data-cat="Desarrollo">Dev</button>
-            <button type="button" data-cat="Datos">Datos</button>
-            <button type="button" data-cat="Productividad">Notas</button>
+            <button type="button" data-cat="Hogar">Hogar</button>
           </div>
         </div>
 
@@ -1206,7 +1299,11 @@ SPA_HTML = r"""<!DOCTYPE html>
             <input class="clean-input" id="projNewDesc" placeholder="Objetivo o alcance del proyecto..." />
           </div>
           <div class="field" style="margin-top:10px;">
-            <label>Instrucciones personalizadas del proyecto (se inyectan en cada chat del proyecto)</label>
+            <div class="inst-label-row">
+              <label>Instrucciones personalizadas del proyecto (se inyectan en cada chat del proyecto)</label>
+              <button type="button" class="btn btn-sm" id="projNewFileBtn">Cargar archivo</button>
+              <input type="file" id="projNewFileInput" accept=".txt,.md,.markdown,.pdf,.docx,.odt,.json,.yaml,.yml,.csv" style="display:none" />
+            </div>
             <textarea class="clean-textarea" id="projNewInst" rows="3" placeholder="ej: Responde siempre en español técnico, prioriza Python 3.12 sin dependencias..."></textarea>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
@@ -1218,16 +1315,37 @@ SPA_HTML = r"""<!DOCTYPE html>
         <div id="projDetailArea" style="display:none;">
           <div class="card">
             <div class="card-title">
-              <span>Instrucciones y contexto aislado del proyecto</span>
+              <span>Configuración e instrucciones del proyecto</span>
               <button type="button" class="btn btn-sm btn-primary" id="saveProjInstBtn">Guardar cambios</button>
             </div>
-            <div class="field">
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field">
+                <label>Nombre del proyecto</label>
+                <input class="clean-input" id="projEditName" placeholder="Nombre del proyecto..." />
+              </div>
+              <div class="field">
+                <label>Color</label>
+                <div class="color-dots" id="projEditColorDots" style="padding-top:5px;">
+                  <button type="button" class="color-swatch" data-color="#6ea8fe" style="background:#6ea8fe"></button>
+                  <button type="button" class="color-swatch" data-color="#34d399" style="background:#34d399"></button>
+                  <button type="button" class="color-swatch" data-color="#fbbf24" style="background:#fbbf24"></button>
+                  <button type="button" class="color-swatch" data-color="#c084fc" style="background:#c084fc"></button>
+                  <button type="button" class="color-swatch" data-color="#f87171" style="background:#f87171"></button>
+                  <button type="button" class="color-swatch" data-color="#38bdf8" style="background:#38bdf8"></button>
+                </div>
+              </div>
+            </div>
+            <div class="field" style="margin-top:10px;">
               <label>Descripción</label>
               <input class="clean-input" id="projEditDesc" placeholder="Descripción opcional del proyecto..." />
             </div>
             <div class="field" style="margin-top:10px;">
-              <label>Instrucciones (compartidas solo entre las conversaciones de este proyecto)</label>
-              <textarea class="clean-textarea" id="projEditInst" rows="3" placeholder="Instrucciones persistentes para este proyecto..."></textarea>
+              <div class="inst-label-row">
+                <label>Instrucciones (compartidas solo entre las conversaciones de este proyecto)</label>
+                <button type="button" class="btn btn-sm" id="projEditFileBtn">Cargar archivo</button>
+                <input type="file" id="projEditFileInput" accept=".txt,.md,.markdown,.pdf,.docx,.odt,.json,.yaml,.yml,.csv" style="display:none" />
+              </div>
+              <textarea class="clean-textarea" id="projEditInst" rows="4" placeholder="Instrucciones persistentes para este proyecto..."></textarea>
             </div>
           </div>
           <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
@@ -1315,6 +1433,9 @@ const ICONS = {
   trash: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>',
   loader: '<svg class="ic ic-sm spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
   chevRight: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>',
+  folder: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  plus: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  edit: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
 };
 
 const HERO_PHRASES = [
@@ -1363,6 +1484,13 @@ const state = {
   projCollapsed: false,
   activeProjectId: '',
   projNewColor: '#6ea8fe',
+  projEditColor: '#6ea8fe',
+  openProjectFolders: {},
+  projectConvsCache: {},
+  homelabRequireLogin: false,
+  slashItems: [],
+  slashIdx: 0,
+  slashOpen: false,
   memoryEnabled: true,
   memoryFacts: [],
   openSchedRuns: {},
@@ -2220,7 +2348,11 @@ async function persistCurrentConversation(model) {
       const d = await r.json();
       if (d.conversation && d.conversation.id) state.currentConvId = d.conversation.id;
       loadConversations();
-      if (state.activeProjectId) loadProjects();
+      if (state.activeProjectId) {
+        state.openProjectFolders[state.activeProjectId] = true;
+        loadProjects();
+        loadProjectFolderConversations(state.activeProjectId);
+      }
     }
   } catch (_) {}
 }
@@ -2329,6 +2461,7 @@ async function openConversation(convId) {
 }
 
 async function handleSubmit() {
+  closeSlashMenu();
   const txt = $('promptInput').value.trim();
   if (!txt && state.attachments.length === 0) return;
   $('promptInput').value = ''; $('promptInput').style.height = 'auto';
@@ -2632,71 +2765,110 @@ async function loadMcps() {
   renderModelsUI();
 }
 
+function findExistingMcp(item) {
+  const iSlug = (item.slug || '').toLowerCase();
+  const iName = (item.name || '').toLowerCase();
+  return state.mcpServers.find(s =>
+    (iSlug && (s.slug || '').toLowerCase() === iSlug) ||
+    (s.name || '').toLowerCase() === iName
+  ) || null;
+}
+
 function renderMcpCatalog() {
   const grid = $('mcpCatalogGrid');
   if (!grid) return;
   grid.innerHTML = '';
-  const installedNames = new Set(state.mcpServers.map(s => (s.name || '').toLowerCase()));
   const items = state.mcpCatalog.filter(c => state.mcpCatFilter === 'all' || c.category === state.mcpCatFilter);
   for (const item of items) {
-    const already = installedNames.has((item.name || '').toLowerCase());
+    const existing = findExistingMcp(item);
+    const isConnected = Boolean(existing && existing.last_status === 'connected');
+    const isHttp = (item.transport || 'stdio') === 'http';
     const card = document.createElement('div');
     card.className = 'mcp-cat-card';
+    const rtLabel = isHttp ? 'HTTP' : (item.command || 'stdio');
     const rtBadge = item.runtime_available
-      ? `<span class="tag-soft ok">${escHtml(item.command)}</span>`
-      : `<span class="tag-soft warn" title="Instala ${escHtml(item.command)} en tu sistema">${escHtml(item.command)}</span>`;
-    const inputHtml = item.requires_input
-      ? `<input class="clean-input cat-in" type="${item.input_kind === 'env' ? 'password' : 'text'}" placeholder="${escHtml(item.input_placeholder || item.input_label)}" title="${escHtml(item.input_label)}" />`
-      : '';
+      ? `<span class="tag-soft ok">${escHtml(rtLabel)}</span>`
+      : `<span class="tag-soft warn" title="Instala ${escHtml(rtLabel)} en tu sistema">${escHtml(rtLabel)}</span>`;
+    let footHtml = '';
+    if (isConnected) {
+      const slugLbl = existing.slug || item.slug || '';
+      footHtml = `<span class="tag-soft ok">Conectado · ${existing.tool_count || 0} herramientas</span>` +
+        (slugLbl ? `<span class="tool-badge">/${escHtml(slugLbl)}</span>` : '');
+    } else if (existing) {
+      footHtml = `<span class="tag-soft warn">Guardado (desconectado)</span>
+        <button type="button" class="btn btn-sm btn-primary cat-reconnect-btn">Reconectar</button>`;
+    } else {
+      const inputHtml = item.requires_input
+        ? `<input class="clean-input cat-in" type="${item.input_kind === 'env' ? 'password' : 'text'}" placeholder="${escHtml(item.input_placeholder || item.input_label)}" title="${escHtml(item.input_label)}" />`
+        : '';
+      footHtml = `${inputHtml}<button type="button" class="btn btn-sm btn-primary cat-connect-btn">${item.requires_input ? 'Conectar' : 'Conectar ahora'}</button>`;
+    }
     card.innerHTML = `
       <div class="mcp-cat-head">
         <strong style="font-size:13.5px;">${escHtml(item.name)}</strong>
         <span style="display:flex;gap:4px;align-items:center;">
-          ${already ? '<span class="tag-soft on">Añadido</span>' : ''}
           <span class="tag-soft">${escHtml(item.category)}</span>
           ${rtBadge}
         </span>
       </div>
       <div class="mcp-cat-desc">${escHtml(item.description)}</div>
-      <div class="mcp-cat-foot">
-        ${inputHtml}
-        <button type="button" class="btn btn-sm ${already ? '' : 'btn-primary'} cat-connect-btn">${item.requires_input ? 'Conectar' : 'Conectar ahora'}</button>
-      </div>`;
+      <div class="mcp-cat-foot">${footHtml}</div>`;
+
+    const reconBtn = card.querySelector('.cat-reconnect-btn');
+    if (reconBtn && existing) {
+      reconBtn.onclick = async () => {
+        reconBtn.disabled = true; reconBtn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
+        const r = await fetch(`/api/mcps/${existing.id}/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const d = await r.json();
+        reconBtn.disabled = false; reconBtn.textContent = 'Reconectar';
+        if (r.ok && d.server) {
+          const ok = d.server.last_status === 'connected';
+          showToast(ok ? `${item.name} conectado (${d.server.tool_count} herramientas)` : `Error en ${item.name}`, ok ? 'ok' : 'err');
+          loadMcps();
+        }
+      };
+    }
+
     const btn = card.querySelector('.cat-connect-btn');
     const inp = card.querySelector('.cat-in');
-    btn.onclick = async () => {
-      const val = inp ? inp.value.trim() : '';
-      if (item.requires_input && !val) {
-        inp.focus();
-        showToast(`Introduce: ${item.input_label}`, 'err');
-        return;
-      }
-      const args = [...(item.args || [])];
-      const env = {};
-      if (item.requires_input) {
-        if (item.input_kind === 'arg') args.push(val);
-        else if (item.input_kind === 'env' && item.env_key) env[item.env_key] = val;
-      }
-      btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
-      const r = await fetch('/api/mcps', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: item.name,
-          transport: item.transport || 'stdio',
-          command: item.command,
-          args,
-          env,
-          auto_connect: true,
-        }),
-      });
-      const d = await r.json();
-      btn.disabled = false; btn.textContent = item.requires_input ? 'Conectar' : 'Conectar ahora';
-      if (!r.ok) return showToast(d.error || 'Error conectando MCP', 'err');
-      if (inp) inp.value = '';
-      const ok = d.server && d.server.last_status === 'connected';
-      showToast(ok ? `${item.name} conectado (${d.server.tool_count} herramientas)` : `${item.name} guardado (${d.server?.last_error || 'sin conexión'})`, ok ? 'ok' : 'err');
-      loadMcps();
-    };
+    if (btn) {
+      btn.onclick = async () => {
+        const val = inp ? inp.value.trim() : '';
+        if (item.requires_input && !val) {
+          inp.focus();
+          showToast(`Introduce: ${item.input_label}`, 'err');
+          return;
+        }
+        const args = [...(item.args || [])];
+        const env = {};
+        let url = '';
+        if (item.requires_input) {
+          if (item.input_kind === 'arg') args.push(val);
+          else if (item.input_kind === 'env' && item.env_key) env[item.env_key] = val;
+          else if (item.input_kind === 'url') url = val;
+        }
+        btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
+        const r = await fetch('/api/mcps', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: item.name,
+            transport: item.transport || 'stdio',
+            command: isHttp ? '' : item.command,
+            args: isHttp ? [] : args,
+            url,
+            env,
+            auto_connect: true,
+          }),
+        });
+        const d = await r.json();
+        btn.disabled = false; btn.textContent = item.requires_input ? 'Conectar' : 'Conectar ahora';
+        if (!r.ok) return showToast(d.error || 'Error conectando MCP', 'err');
+        if (inp) inp.value = '';
+        const ok = d.server && d.server.last_status === 'connected';
+        showToast(ok ? `${item.name} conectado (${d.server.tool_count} herramientas)` : `${item.name} guardado (${d.server?.last_error || 'sin conexión'})`, ok ? 'ok' : 'err');
+        loadMcps();
+      };
+    }
     grid.appendChild(card);
   }
 }
@@ -2705,24 +2877,28 @@ function renderMcps() {
   const box = $('mcpList');
   box.innerHTML = '';
   if (!state.mcpServers.length) {
-    box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Todavía no hay servidores MCP configurados. Añade un servidor Stdio local o HTTP arriba para darle herramientas extra a tus modelos.</div>';
+    box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Todavía no hay servidores MCP configurados. Conecta uno del catálogo o añade uno personalizado arriba para invocarlo en el chat con <code>/nombre</code>.</div>';
     return;
   }
   for (const s of state.mcpServers) {
     const card = document.createElement('div');
     card.className = 'item-card';
-    const dotCls = s.last_status === 'connected' ? 'loaded' : (s.last_status === 'error' ? 'err' : '');
-    const stTxt = s.last_status === 'connected'
+    const isConnected = s.last_status === 'connected';
+    const dotCls = isConnected ? 'loaded' : (s.last_status === 'error' ? 'err' : '');
+    const stTxt = isConnected
       ? `<span class="tag-soft ok">Conectado · ${s.tool_count} herramientas</span>`
       : (s.last_status === 'error' ? `<span class="tag-soft err">Error</span>` : '<span class="tag-soft">Sin probar</span>');
+    const slashTag = s.slug ? `<span class="tool-badge" title="Invocar en el chat con /${escHtml(s.slug)}">/${escHtml(s.slug)}</span>` : '';
     const endpoint = s.transport === 'http' ? s.url : `${s.command} ${(s.args || []).join(' ')}`;
     const toolsHtml = (s.tools || []).map(t => `<span class="tool-badge" title="${escHtml(t.description)}">${escHtml(t.name)}</span>`).join('');
+    const testBtnHtml = isConnected ? '' : '<button class="btn btn-sm mcp-test">Conectar</button>';
     card.innerHTML = `
       <div class="item-top">
         <div>
           <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="status-dot ${dotCls}"></span>
             <span>${escHtml(s.name)}</span>
+            ${slashTag}
             <span class="tag-soft">${escHtml(s.transport.toUpperCase())}</span>
             ${stTxt}
           </div>
@@ -2732,7 +2908,7 @@ function renderMcps() {
         </div>
         <div class="item-actions">
           <label class="switch" title="Activar en chat"><input type="checkbox" ${s.enabled ? 'checked' : ''} class="mcp-tog" /><span class="slider"></span></label>
-          <button class="btn btn-sm mcp-test">Conectar / Probar</button>
+          ${testBtnHtml}
           <button class="btn btn-sm btn-danger mcp-del">${ICONS.trash}</button>
         </div>
       </div>`;
@@ -2744,20 +2920,23 @@ function renderMcps() {
       showToast(e.target.checked ? `MCP ${s.name} activado` : `MCP ${s.name} desactivado`);
       loadMcps();
     };
-    card.querySelector('.mcp-test').onclick = async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
-      const r = await fetch(`/api/mcps/${s.id}/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      const d = await r.json();
-      btn.disabled = false; btn.textContent = 'Conectar / Probar';
-      if (r.ok && d.server) {
-        showToast(
-          d.server.last_status === 'connected' ? `MCP ${s.name}: ${d.server.tool_count} herramientas` : `Error en ${s.name}`,
-          d.server.last_status === 'connected' ? 'ok' : 'err'
-        );
-        loadMcps();
-      }
-    };
+    const testBtn = card.querySelector('.mcp-test');
+    if (testBtn) {
+      testBtn.onclick = async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
+        const r = await fetch(`/api/mcps/${s.id}/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const d = await r.json();
+        btn.disabled = false; btn.textContent = 'Conectar';
+        if (r.ok && d.server) {
+          showToast(
+            d.server.last_status === 'connected' ? `MCP ${s.name}: ${d.server.tool_count} herramientas` : `Error en ${s.name}`,
+            d.server.last_status === 'connected' ? 'ok' : 'err'
+          );
+          loadMcps();
+        }
+      };
+    }
     card.querySelector('.mcp-del').onclick = async () => {
       await fetch(`/api/mcps/${s.id}`, { method: 'DELETE' });
       showToast(`MCP ${s.name} eliminado`);
@@ -2839,10 +3018,11 @@ function renderHistoryList() {
   }
 }
 
-/* Isolated Projects */
+/* Isolated Projects (Folders + Instructions File Loader) */
 async function loadProjects() {
   try {
     const res = await fetch('/api/projects');
+    if (!res.ok) return;
     const data = await res.json();
     state.projects = data.projects || [];
     $('projCount').textContent = String(state.projects.length);
@@ -2850,39 +3030,143 @@ async function loadProjects() {
   } catch (_) {}
 }
 
+async function loadProjectFolderConversations(projectId) {
+  try {
+    const res = await fetch(`/api/projects/${projectId}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.projectConvsCache[projectId] = data.conversations || [];
+    renderProjectsSidebar();
+  } catch (_) {}
+}
+
+async function loadInstructionsFromFile(file, targetTextarea) {
+  if (!file || !targetTextarea) return;
+  const lower = (file.name || '').toLowerCase();
+  const plainExts = ['.txt', '.md', '.markdown', '.json', '.yaml', '.yml', '.csv', '.ini', '.toml', '.prompt'];
+  try {
+    let text = '';
+    if (plainExts.some(ext => lower.endsWith(ext))) {
+      text = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result || ''));
+        fr.onerror = reject;
+        fr.readAsText(file);
+      });
+    } else {
+      const b64 = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result || ''));
+        fr.onerror = reject;
+        fr.readAsDataURL(file);
+      });
+      const r = await fetch('/api/attachments/extract', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, content_b64: b64, include_text: true, store: false }),
+      });
+      const d = await r.json();
+      if (!r.ok) return showToast(d.error || `Error leyendo ${file.name}`, 'err');
+      text = ((d.attachments || []).map(a => a.text || '').filter(Boolean)).join('\n\n');
+    }
+    text = text.trim();
+    if (!text) return showToast(`No se encontró texto legible en ${file.name}`, 'err');
+    const existing = targetTextarea.value.trim();
+    targetTextarea.value = existing ? `${existing}\n\n${text}` : text;
+    showToast(`Instrucciones cargadas desde ${file.name}`);
+  } catch (_) {
+    showToast(`No se pudo leer ${file.name}`, 'err');
+  }
+}
+
 function renderProjectsSidebar() {
   const list = $('projList');
   if (!list) return;
   list.innerHTML = '';
   if (!state.projects.length) {
-    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:4px 8px;">Pulsa + para crear un proyecto</div>';
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:4px 8px;">Pulsa + para crear una carpeta de proyecto</div>';
     return;
   }
   for (const p of state.projects) {
-    const item = document.createElement('div');
-    item.className = `history-item ${p.id === state.activeProjectId ? 'active' : ''}`;
-    const body = document.createElement('div');
-    body.className = 'history-body';
-    body.innerHTML = `
-      <div class="history-title" style="display:flex;align-items:center;gap:7px;">
-        <span class="proj-dot" style="background:${escHtml(p.color || '#6ea8fe')}"></span>
-        <span style="overflow:hidden;text-overflow:ellipsis;">${escHtml(p.name)}</span>
+    const isOpen = Boolean(state.openProjectFolders[p.id]);
+    const wrap = document.createElement('div');
+    wrap.className = `proj-folder ${isOpen ? 'open' : ''}`;
+
+    const row = document.createElement('div');
+    row.className = `proj-folder-row ${p.id === state.activeProjectId ? 'active' : ''}`;
+    const pColor = escHtml(p.color || '#6ea8fe');
+    row.innerHTML = `
+      <div class="proj-folder-left">
+        <span class="proj-folder-chev">${ICONS.chevRight}</span>
+        <span style="color:${pColor};display:grid;place-items:center;">${ICONS.folder}</span>
+        <span class="proj-folder-name" title="${escHtml(p.name)}">${escHtml(p.name)}</span>
+        <span class="proj-folder-cnt">${p.conversation_count || 0}</span>
       </div>
-      <div class="history-meta">${p.conversation_count || 0} ${(p.conversation_count || 0) === 1 ? 'chat' : 'chats'}</div>`;
-    body.onclick = () => openProjectWorkspace(p.id);
-    const delBtn = document.createElement('button');
-    delBtn.className = 'history-del';
-    delBtn.title = 'Eliminar proyecto';
-    delBtn.innerHTML = ICONS.trash;
-    delBtn.onclick = async (e) => {
+      <div class="proj-folder-actions">
+        <button type="button" class="sb-mini-btn p-new-chat" title="Nuevo chat en este proyecto">${ICONS.plus}</button>
+        <button type="button" class="sb-mini-btn p-edit" title="Editar proyecto e instrucciones">${ICONS.edit}</button>
+        <button type="button" class="sb-mini-btn p-del" title="Eliminar proyecto">${ICONS.trash}</button>
+      </div>`;
+
+    row.onclick = () => {
+      const next = !state.openProjectFolders[p.id];
+      state.openProjectFolders[p.id] = next;
+      if (next) {
+        loadProjectFolderConversations(p.id);
+      }
+      renderProjectsSidebar();
+    };
+    row.querySelector('.p-new-chat').onclick = (e) => {
+      e.stopPropagation();
+      state.activeProjectId = p.id;
+      state.openProjectFolders[p.id] = true;
+      resetToEmptyState({ keepProject: true });
+      $('promptInput').focus();
+    };
+    row.querySelector('.p-edit').onclick = (e) => {
+      e.stopPropagation();
+      state.openProjectFolders[p.id] = true;
+      openProjectWorkspace(p.id);
+    };
+    row.querySelector('.p-del').onclick = async (e) => {
       e.stopPropagation();
       await fetch(`/api/projects/${p.id}`, { method: 'DELETE' });
+      delete state.openProjectFolders[p.id];
+      delete state.projectConvsCache[p.id];
       if (state.activeProjectId === p.id) resetToEmptyState({ keepProject: false });
       await loadProjects();
       showToast('Proyecto eliminado');
     };
-    item.append(body, delBtn);
-    list.appendChild(item);
+
+    const childrenBox = document.createElement('div');
+    childrenBox.className = 'proj-folder-children';
+    childrenBox.style.borderLeftColor = p.color || '#6ea8fe';
+    if (isOpen) {
+      const cached = state.projectConvsCache[p.id];
+      if (!cached) {
+        childrenBox.innerHTML = '<div class="proj-child-empty">Cargando chats...</div>';
+      } else if (!cached.length) {
+        childrenBox.innerHTML = '<div class="proj-child-empty">Carpeta vacía — pulsa + para iniciar un chat</div>';
+      } else {
+        for (const c of cached) {
+          const ci = document.createElement('div');
+          ci.className = `proj-child-item ${c.id === state.currentConvId ? 'active' : ''}`;
+          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(c.title)}">${escHtml(c.title)}</span><button type="button" class="history-del" title="Eliminar conversación">${ICONS.trash}</button>`;
+          ci.onclick = () => openConversation(c.id);
+          ci.querySelector('.history-del').onclick = async (e) => {
+            e.stopPropagation();
+            await fetch(`/api/conversations/${c.id}`, { method: 'DELETE' });
+            if (state.currentConvId === c.id) resetToEmptyState({ keepProject: true });
+            await loadProjects();
+            await loadProjectFolderConversations(p.id);
+            showToast('Conversación eliminada');
+          };
+          childrenBox.appendChild(ci);
+        }
+      }
+    }
+
+    wrap.append(row, childrenBox);
+    list.appendChild(wrap);
   }
 }
 
@@ -2891,7 +3175,7 @@ function showNewProjectForm() {
   renderProjectsSidebar();
   switchView('project');
   $('projViewTitle').textContent = 'Nuevo proyecto';
-  $('projViewSub').textContent = 'Crea un espacio aislado con instrucciones propias y contexto compartido solo entre sus conversaciones.';
+  $('projViewSub').textContent = 'Crea una carpeta aislada con instrucciones propias y contexto compartido solo entre sus conversaciones.';
   $('projViewActions').innerHTML = '';
   $('projCreateCard').style.display = 'block';
   $('projDetailArea').style.display = 'none';
@@ -2905,12 +3189,19 @@ async function openProjectWorkspace(projectId) {
   const proj = data.project;
   const convs = data.conversations || [];
   state.activeProjectId = proj.id;
+  state.openProjectFolders[proj.id] = true;
+  state.projectConvsCache[proj.id] = convs;
+  state.projEditColor = proj.color || '#6ea8fe';
   renderProjectsSidebar();
   switchView('project');
   $('projCreateCard').style.display = 'none';
   $('projDetailArea').style.display = 'block';
   $('projViewTitle').innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;"><span class="proj-dot" style="width:12px;height:12px;background:${escHtml(proj.color)}"></span><span>${escHtml(proj.name)}</span></span>`;
-  $('projViewSub').textContent = proj.description || 'Espacio aislado: las conversaciones aquí comparten contexto entre sí sin mezclarse con otros chats.';
+  $('projViewSub').textContent = proj.description || 'Carpeta aislada: las conversaciones aquí comparten contexto entre sí sin mezclarse con otros chats.';
+  $('projEditName').value = proj.name || '';
+  for (const s of $('projEditColorDots').querySelectorAll('.color-swatch')) {
+    s.classList.toggle('active', s.dataset.color === state.projEditColor);
+  }
   $('projEditDesc').value = proj.description || '';
   $('projEditInst').value = proj.instructions || '';
   $('projConvCount').textContent = String(convs.length);
@@ -2930,6 +3221,8 @@ async function openProjectWorkspace(projectId) {
   delProjBtn.innerHTML = `${ICONS.trash}<span>Eliminar</span>`;
   delProjBtn.onclick = async () => {
     await fetch(`/api/projects/${proj.id}`, { method: 'DELETE' });
+    delete state.openProjectFolders[proj.id];
+    delete state.projectConvsCache[proj.id];
     resetToEmptyState({ keepProject: false });
     await loadProjects();
     showToast('Proyecto eliminado');
@@ -2964,6 +3257,86 @@ async function openProjectWorkspace(projectId) {
     };
     list.appendChild(card);
   }
+}
+
+/* Slash `/` MCP Command Autocomplete */
+function buildSlashCandidates(query) {
+  const q = String(query || '').toLowerCase();
+  const out = [];
+  const activeMcps = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected' && s.slug);
+  for (const s of activeMcps) {
+    const baseCmd = `/${s.slug}`;
+    out.push({
+      cmd: baseCmd,
+      desc: `${s.name} · ${s.tool_count || (s.tools || []).length} herramientas`,
+    });
+    for (const t of (s.tools || [])) {
+      out.push({
+        cmd: `/${s.slug}:${t.name}`,
+        desc: t.description || `Herramienta de ${s.name}`,
+      });
+    }
+  }
+  if (!q || q === '/') return out.slice(0, 14);
+  return out.filter(item =>
+    item.cmd.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q.slice(1))
+  ).slice(0, 14);
+}
+
+function closeSlashMenu() {
+  state.slashOpen = false;
+  state.slashItems = [];
+  state.slashIdx = 0;
+  $('slashMenu')?.classList.remove('open');
+}
+
+function applySlashChoice(cmd) {
+  const ta = $('promptInput');
+  ta.value = `${cmd} `;
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+  closeSlashMenu();
+  ta.focus();
+}
+
+function renderSlashMenu() {
+  const menu = $('slashMenu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'slash-head';
+  head.innerHTML = '<span>Comandos MCP (/nombre o /nombre:herramienta)</span><span>Tab / Enter</span>';
+  menu.appendChild(head);
+  if (!state.slashItems.length) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:12px;color:var(--muted);padding:8px 10px;';
+    empty.textContent = 'No hay conectores MCP conectados. Conecta uno en «Conectores MCP».';
+    menu.appendChild(empty);
+    menu.classList.add('open');
+    state.slashOpen = true;
+    return;
+  }
+  state.slashItems.forEach((item, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `slash-item ${idx === state.slashIdx ? 'active' : ''}`;
+    btn.innerHTML = `<span class="slash-cmd">${escHtml(item.cmd)}</span><span class="slash-desc">${escHtml(item.desc)}</span>`;
+    btn.onmousedown = (e) => { e.preventDefault(); applySlashChoice(item.cmd); };
+    menu.appendChild(btn);
+  });
+  menu.classList.add('open');
+  state.slashOpen = true;
+}
+
+function updateSlashMenu() {
+  const val = $('promptInput').value;
+  if (!val.startsWith('/') || /\s/.test(val)) {
+    closeSlashMenu();
+    return;
+  }
+  state.slashItems = buildSlashCandidates(val);
+  state.slashIdx = 0;
+  renderSlashMenu();
 }
 
 /* User Memory View */
@@ -3006,9 +3379,34 @@ function renderMemoryView() {
   }
 }
 
+async function checkAuthStatus() {
+  try {
+    const r = await fetch('/api/auth/status');
+    if (!r.ok) return true;
+    const d = await r.json();
+    state.homelabRequireLogin = Boolean(d.require_login);
+    if ($('logoutBtn')) $('logoutBtn').style.display = state.homelabRequireLogin ? 'grid' : 'none';
+    if (d.require_login && !d.authenticated) {
+      $('loginOverlay')?.classList.add('open');
+      setTimeout(() => $('loginPassword')?.focus(), 60);
+      return false;
+    }
+    $('loginOverlay')?.classList.remove('open');
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
 async function init() {
   if (isMobileViewport()) setSidebarOpen(false);
+  const authed = await checkAuthStatus();
+  if (!authed) return;
   const res = await fetch('/api/config');
+  if (res.status === 401) {
+    $('loginOverlay')?.classList.add('open');
+    return;
+  }
   state.cfg = await res.json();
   for (const p of (state.cfg.rigor_profiles || [])) state.rigorProfiles[p.level] = p;
   state.rigorLevel = state.cfg.research_rigor || 3;
@@ -3016,12 +3414,17 @@ async function init() {
   $('providerSelect').value = state.cfg.search_provider || 'duckduckgo';
   for (const b of $('depthSeg').querySelectorAll('button')) b.classList.toggle('active', b.dataset.depth === state.depth);
   const up = state.cfg.upstream_url || state.cfg.api_root || '';
+  const hl = state.cfg.homelab || {};
+  const hlBadge = hl.enabled
+    ? `<div class="sb-server-line"><span class="tag-soft ok">Homelab</span><code>${escHtml(hl.address || hl.bind_host || '')}</code></div>`
+    : '';
   $('sidebarFooter').innerHTML = `
     <div class="sb-server-line">
       <span class="status-dot ${state.cfg.server_reachable ? 'loaded' : 'err'}"></span>
       <span>llama-server</span>
       <code>${escHtml(up.replace(/^https?:\/\//, ''))}</code>
     </div>
+    ${hlBadge}
     ${up ? `<a href="${safeUrl(up)}" target="_blank" rel="noopener noreferrer"><span>WebUI nativa de llama-server</span>${ICONS.ext}</a>` : ''}`;
   updateRigorUI();
   renderModelsUI();
@@ -3060,6 +3463,22 @@ for (const sw of $('projColorDots').querySelectorAll('.color-swatch')) {
     for (const s of $('projColorDots').querySelectorAll('.color-swatch')) s.classList.toggle('active', s === sw);
   };
 }
+for (const sw of $('projEditColorDots').querySelectorAll('.color-swatch')) {
+  sw.onclick = () => {
+    state.projEditColor = sw.dataset.color || '#6ea8fe';
+    for (const s of $('projEditColorDots').querySelectorAll('.color-swatch')) s.classList.toggle('active', s === sw);
+  };
+}
+$('projNewFileBtn').onclick = () => $('projNewFileInput').click();
+$('projNewFileInput').onchange = (e) => {
+  if (e.target.files && e.target.files[0]) loadInstructionsFromFile(e.target.files[0], $('projNewInst'));
+  e.target.value = '';
+};
+$('projEditFileBtn').onclick = () => $('projEditFileInput').click();
+$('projEditFileInput').onchange = (e) => {
+  if (e.target.files && e.target.files[0]) loadInstructionsFromFile(e.target.files[0], $('projEditInst'));
+  e.target.value = '';
+};
 $('cancelProjCreateBtn').onclick = () => resetToEmptyState({ keepProject: false });
 $('saveProjCreateBtn').onclick = async () => {
   const name = $('projNewName').value.trim();
@@ -3082,16 +3501,60 @@ $('saveProjCreateBtn').onclick = async () => {
 };
 $('saveProjInstBtn').onclick = async () => {
   if (!state.activeProjectId) return;
+  const name = $('projEditName').value.trim();
+  if (!name) return showToast('El proyecto necesita un nombre', 'err');
   const r = await fetch(`/api/projects/${state.activeProjectId}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      name,
+      color: state.projEditColor,
       description: $('projEditDesc').value.trim(),
       instructions: $('projEditInst').value.trim(),
     }),
   });
-  if (!r.ok) return showToast('Error guardando instrucciones', 'err');
+  if (!r.ok) return showToast('Error guardando cambios del proyecto', 'err');
   await loadProjects();
-  showToast('Instrucciones del proyecto guardadas');
+  await openProjectWorkspace(state.activeProjectId);
+  updateTopModeIndicator();
+  showToast('Proyecto actualizado');
+};
+
+$('loginForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const errEl = $('loginError');
+  errEl.classList.remove('show');
+  const pw = $('loginPassword').value;
+  const btn = $('loginSubmitBtn');
+  btn.disabled = true; btn.textContent = 'Entrando...';
+  try {
+    const r = await fetch('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) {
+      errEl.textContent = d.error || 'Contraseña incorrecta.';
+      errEl.classList.add('show');
+      $('loginPassword').select();
+      return;
+    }
+    $('loginPassword').value = '';
+    $('loginOverlay').classList.remove('open');
+    await init();
+    showToast('Sesión iniciada');
+  } catch (_) {
+    errEl.textContent = 'Error de conexión con el servidor.';
+    errEl.classList.add('show');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Entrar';
+  }
+};
+$('logoutBtn').onclick = async () => {
+  await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (state.notifEs) { state.notifEs.close(); state.notifEs = null; }
+  $('loginOverlay').classList.add('open');
+  $('loginPassword').value = '';
+  $('loginPassword').focus();
 };
 
 $('memEnabledChk').onchange = async (e) => {
@@ -3314,8 +3777,39 @@ $('saveMcpBtn').onclick = async () => {
 
 $('promptInput').addEventListener('input', () => {
   const ta = $('promptInput'); ta.style.height = 'auto'; ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+  updateSlashMenu();
 });
-$('promptInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); } });
+$('promptInput').addEventListener('keydown', (e) => {
+  if (state.slashOpen && state.slashItems.length) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.slashIdx = (state.slashIdx + 1) % state.slashItems.length;
+      renderSlashMenu();
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.slashIdx = (state.slashIdx - 1 + state.slashItems.length) % state.slashItems.length;
+      renderSlashMenu();
+      return;
+    }
+    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+      e.preventDefault();
+      applySlashChoice(state.slashItems[state.slashIdx].cmd);
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeSlashMenu();
+      return;
+    }
+  } else if (state.slashOpen && e.key === 'Escape') {
+    e.preventDefault();
+    closeSlashMenu();
+    return;
+  }
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); }
+});
 $('promptInput').addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
   if (files.length) uploadFiles(files);
@@ -3327,6 +3821,7 @@ comp.addEventListener('drop', (e) => { e.preventDefault(); comp.classList.remove
 document.addEventListener('click', (e) => {
   if (!$('toolsMenu').contains(e.target) && e.target !== $('plusBtn')) $('toolsMenu').classList.remove('open');
   if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target)) $('modelsMenu').classList.remove('open');
+  if (!$('slashMenu').contains(e.target) && e.target !== $('promptInput')) closeSlashMenu();
 });
 
 init();

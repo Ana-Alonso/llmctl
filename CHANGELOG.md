@@ -2,6 +2,26 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.10.0] - 2026-12-05
+
+### Added
+- **Homelab Mode & SSH Tunnel (`llmctl --set-homelab`, `llmctl config --set-homelab`, `llmctl tunnel`)**:
+  - Interactive and scriptable CLI setup to expose the `llmctl` Web UI on a local LAN or Tailscale host (`bind_host`, `server_address`, `--login/--no-login`, `--ssh/--no-ssh`, `--ssh-target`, `--ssh-port`, `--allow-remote-stdio`, `--disable-homelab`) while keeping internal `llama-server` safely bound to `127.0.0.1`.
+  - Optional Web UI login gate with PBKDF2-HMAC-SHA256 password hashing (200,000 iterations, constant-time verification), `HttpOnly; SameSite=Strict` session cookies (`llmctl_session`), `/api/auth/status`, `/api/auth/login`, `/api/auth/logout`, Bearer API key fallback, and dark-studio login overlay + logout button.
+  - Remote Stdio MCP guard (`403 Forbidden` for non-loopback clients unless explicitly enabled via `--allow-remote-stdio`).
+  - `llmctl tunnel [user@host]` opens a local SSH port-forward (`ssh -N -L ...`) to access a remote homelab Web UI securely over `127.0.0.1`.
+- **Slash `/` MCP Invocation & Autocomplete in Chat**:
+  - Typing `/` in the chat composer opens an interactive autocomplete menu of connected MCP servers (`/<slug>`) and tools (`/<slug>:<tool>`), with keyboard navigation (`ArrowUp`/`ArrowDown`/`Tab`/`Enter`/`Esc`).
+  - Sending `/<slug> ...` or `/<slug>:<tool> ...` scopes the active MCP tool list exclusively to that server/tool, strips the slash prefix, and instructs the model to invoke it directly.
+- **Projects as Expandable Folders, Full Editing & Instructions File Upload**:
+  - Sidebar projects now behave as expandable colored folders listing their isolated conversations underneath with quick `+` new-chat, edit, and delete actions.
+  - Full project editing (**name, color, description, instructions**) plus 1-click **Cargar archivo** button on both create and edit views supporting `.md`, `.txt`, `.pdf`, `.docx`, `.odt`, `.json`, `.yaml`, and `.csv` via `/api/attachments/extract` (`include_text=True, store=False`).
+
+### Changed
+- **Refocused MCP Catalog & Duplicate Connection Prevention**:
+  - Removed coding/IDE-centric MCPs (`GitHub`, `Git`, `Context7 Docs`, `Playwright Browser`, `SQLite`, `PostgreSQL`, `Sequential Thinking`) and refocused the 1-click catalog on 8 personal/productivity/homelab connectors: `Fetch Web`, `Brave Search`, `Obsidian Vault`, `Notion`, `Todoist`, `Memory Graph`, `Filesystem`, and `Home Assistant` (HTTP).
+  - Connected MCP servers no longer display duplicate Connect buttons in either the catalog or configured servers list (disconnected saved servers show `Reconectar`), and backend `POST /api/mcps` rejects duplicate names/slugs with `409 Conflict`.
+
 ## [0.9.0] - 2026-12-05
 
 ### Added
