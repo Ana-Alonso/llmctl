@@ -137,17 +137,44 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "name": "Nextcloud",
         "category": "Homelab",
         "description": (
-            "Accede a tu calendario, tareas, contactos, notas y archivos de Nextcloud vía MCP HTTP."
+            "Conecta directo a tu Nextcloud (calendario, tareas, contactos, notas y archivos) "
+            "con URL + usuario + App Password vía uvx."
         ),
-        "transport": "http",
-        "command": "",
-        "args": [],
-        "url": "http://nextcloud.local:8000/mcp",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["nextcloud-mcp-server"],
+        "url": "",
         "requires_input": True,
-        "input_kind": "url",
-        "input_label": "URL del servidor MCP de Nextcloud",
-        "input_placeholder": "http://192.168.1.20:8000/mcp",
-        "env_key": "",
+        "input_kind": "env",
+        "input_label": "URL de tu Nextcloud",
+        "input_placeholder": "https://servidor.tailnet.ts.net/nextcloud",
+        "env_key": "NEXTCLOUD_HOST",
+        "fields": [
+            {
+                "key": "NEXTCLOUD_HOST",
+                "label": "URL de tu Nextcloud",
+                "placeholder": "https://servidor.tailnet.ts.net/nextcloud",
+                "kind": "env",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "key": "NEXTCLOUD_USERNAME",
+                "label": "Usuario de Nextcloud",
+                "placeholder": "usuario",
+                "kind": "env",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "key": "NEXTCLOUD_PASSWORD",
+                "label": "Contraseña de aplicación (App Password)",
+                "placeholder": "xxxx-xxxx-xxxx-xxxx",
+                "kind": "env",
+                "required": True,
+                "secret": True,
+            },
+        ],
     },
     {
         "id": "home-assistant",
@@ -161,8 +188,26 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "requires_input": True,
         "input_kind": "url",
         "input_label": "URL MCP de Home Assistant",
-        "input_placeholder": "http://192.168.1.20:8123/mcp_server/sse",
+        "input_placeholder": "http://192.168.1.50:8123/mcp_server/sse",
         "env_key": "",
+        "fields": [
+            {
+                "key": "url",
+                "label": "URL MCP de Home Assistant",
+                "placeholder": "http://192.168.1.50:8123/mcp_server/sse",
+                "kind": "url",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "key": "Authorization",
+                "label": "Long-Lived Access Token (opcional)",
+                "placeholder": "tu-token-home-assistant",
+                "kind": "bearer",
+                "required": False,
+                "secret": True,
+            },
+        ],
     },
     {
         "id": "paperless-ngx",
@@ -178,8 +223,26 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "requires_input": True,
         "input_kind": "url",
         "input_label": "URL MCP de Paperless-ngx",
-        "input_placeholder": "http://192.168.1.20:8010/mcp",
+        "input_placeholder": "http://192.168.1.50:8010/mcp",
         "env_key": "",
+        "fields": [
+            {
+                "key": "url",
+                "label": "URL MCP de Paperless-ngx",
+                "placeholder": "http://192.168.1.50:8010/mcp",
+                "kind": "url",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "key": "Authorization",
+                "label": "Bearer Token (opcional)",
+                "placeholder": "tu-token-paperless",
+                "kind": "bearer",
+                "required": False,
+                "secret": True,
+            },
+        ],
     },
 ]
 
@@ -394,6 +457,14 @@ def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
     stripped = raw_text.strip()
     if not stripped:
         return {}
+    head = stripped[:200].lower()
+    if "<!doctype" in head or "<html" in head:
+        raise McpError(
+            tr(
+                "La URL devolvió una página web HTML en lugar de un servidor MCP JSON-RPC.",
+                "The URL returned an HTML web page instead of a JSON-RPC MCP endpoint.",
+            )
+        )
     if stripped.startswith("{"):
         parsed = json.loads(stripped)
         return parsed if isinstance(parsed, dict) else {}
@@ -406,7 +477,12 @@ def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
                 parsed = json.loads(body)
                 if isinstance(parsed, dict):
                     return parsed
-    raise McpError("Respuesta JSON-RPC inválida desde servidor HTTP MCP.")
+    raise McpError(
+        tr(
+            "Respuesta JSON-RPC inválida desde servidor HTTP MCP.",
+            "Invalid JSON-RPC response from HTTP MCP server.",
+        )
+    )
 
 
 def _http_mcp_session(

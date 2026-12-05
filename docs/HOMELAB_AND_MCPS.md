@@ -55,7 +55,7 @@ Abre **Conectores MCP** en la Web UI para conectar herramientas personales y de 
 
 | Categoría | Conectores incluidos | Qué permiten hacer |
 | :--- | :--- | :--- |
-| **Homelab** | **Nextcloud**, **Home Assistant**, **Paperless-ngx** | Calendario, tareas, contactos, notas, domótica y documentos escaneados vía MCP HTTP. |
+| **Homelab** | **Nextcloud**, **Home Assistant**, **Paperless-ngx** | Nextcloud directo con URL + usuario + App Password (`uvx nextcloud-mcp-server`); Home Assistant y Paperless-ngx vía MCP HTTP con Bearer Token opcional. |
 | **Web** | **Fetch Web**, **Brave Search** | Leer páginas web en Markdown limpio y buscar en internet. |
 | **Notas** | **Obsidian Vault**, **Notion** | Consultar y buscar en tus notas Markdown y páginas de Notion. |
 | **Productividad** | **Todoist**, **Memory Graph** | Gestionar tareas diarias y grafo de conocimiento personal. |
@@ -90,3 +90,50 @@ Cuando un conector falla, `llmctl` te muestra directamente el comando para soluc
 | `No se pudo arrancar el comando MCP 'npx'` | Instala **Node.js**: Fedora `sudo dnf install nodejs`, Ubuntu `sudo apt install nodejs npm`, macOS `brew install node`, Windows `winget install OpenJS.NodeJS.LTS`, y ejecuta `llmctl restart`. |
 | `HTTP 401 / 403` en MCP HTTP | Añade la cabecera `Authorization=Bearer TU_TOKEN` al configurar el servidor MCP o comprueba que tu token no haya caducado. |
 | `Connection refused` | Comprueba que el servicio (Nextcloud MCP, Home Assistant, Paperless-ngx) está encendido y accesible desde el equipo donde corre `llmctl`. |
+| `La URL devolvió una página web HTML` / `Respuesta JSON-RPC inválida` | Esa URL es la web normal (HTML), no un servidor MCP JSON-RPC. Para **Nextcloud**, usa la tarjeta **Nextcloud** del catálogo (conecta directo con URL + usuario + App Password vía `uvx`). |
+
+### Conectar MCPs del Homelab si ejecutas `llmctl` en local
+
+Si `llmctl` corre en tu portátil pero un MCP vive en tu servidor Homelab, puedes lanzarlo por SSH sin abrir puertos:
+
+```bash
+llmctl mcp add Nextcloud --ssh usuario@servidor --command uvx --args "nextcloud-mcp-server"
+```
+
+---
+
+## 6. Enviar modelos locales al servidor (`llmctl push`)
+
+Si tienes modelos `.gguf` descargados en tu portátil (propios, de `llmctl`, Ollama, LM Studio o Jan) y quieres llevarlos a tu servidor Homelab:
+
+```bash
+# Comprueba el hardware del servidor ANTES de copiar ni un solo byte:
+llmctl push ./ruta/modelo.gguf usuario@servidor
+
+# También por alias local o desde Ollama / LM Studio / Jan:
+llmctl push mi-modelo usuario@servidor
+llmctl push llama3 --from ollama usuario@servidor
+
+# Solo comprobar si cabe sin transferir nada:
+llmctl push --check-only ./ruta/modelo.gguf usuario@servidor
+```
+
+- **Si el modelo cabe en el servidor**: lo transfiere con `rsync --partial --progress` (o `scp`), copia también el `mmproj` si existe, lo registra con `llmctl add` y lo optimiza automáticamente para el hardware del servidor con `llmctl tune --apply`.
+- **Si el modelo NO cabe en el servidor**: cancela el envío antes de copiar nada, te avisa de que debe correr en local y te muestra los comandos exactos del **Modo Híbrido**.
+
+---
+
+## 7. Modo Híbrido (inferencia en el portátil, datos en el servidor)
+
+¿Tu portátil tiene más GPU que tu servidor, pero quieres mantener **todas tus conversaciones, proyectos, memoria personal, tareas programadas y conectores MCP** centralizados en el servidor?
+
+1. **En tu portátil (con `llmctl on` corriendo en local)**: abre un puente SSH inverso seguro (sin abrir puertos):
+   ```bash
+   llmctl node bridge usuario@servidor
+   ```
+2. **En tu servidor (una sola vez, por CLI o desde la vista _Nodos híbridos_ de la Web UI)**:
+   ```bash
+   llmctl node add portatil http://127.0.0.1:18081
+   # (O directamente con la IP de Tailscale de tu portátil: http://192.168.1.50:8081)
+   ```
+3. **Listo**: cuando el portátil esté encendido y enlazado, sus modelos aparecerán automáticamente en el selector de la Web UI y del CLI como `alias@portatil`. La inferencia ocurre en la GPU de tu portátil, mientras todo el historial, memoria, proyectos y MCPs permanecen en tu servidor. Si apagas el portátil, el servidor sigue funcionando con normalidad con sus propios modelos.

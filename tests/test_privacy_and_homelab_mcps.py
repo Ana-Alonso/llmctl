@@ -37,10 +37,23 @@ def test_homelab_mcp_catalog_includes_nextcloud_and_paperless() -> None:
     assert "Nextcloud" in by_name
     assert "Home Assistant" in by_name
     assert "Paperless-ngx" in by_name
-    for name in ("Nextcloud", "Home Assistant", "Paperless-ngx"):
+    assert by_name["Nextcloud"]["category"] == "Homelab"
+    assert by_name["Nextcloud"]["transport"] == "stdio"
+    assert by_name["Nextcloud"]["command"] == "uvx"
+    nc_fields = by_name["Nextcloud"]["fields"]
+    assert isinstance(nc_fields, list)
+    assert [f["key"] for f in nc_fields] == [
+        "NEXTCLOUD_HOST",
+        "NEXTCLOUD_USERNAME",
+        "NEXTCLOUD_PASSWORD",
+    ]
+    for name in ("Home Assistant", "Paperless-ngx"):
         assert by_name[name]["category"] == "Homelab"
         assert by_name[name]["transport"] == "http"
         assert by_name[name]["input_kind"] == "url"
+        http_fields = by_name[name]["fields"]
+        assert isinstance(http_fields, list)
+        assert [f["kind"] for f in http_fields] == ["url", "bearer"]
 
 
 def test_cascade_deletion_removes_db_rows_and_memory_context(

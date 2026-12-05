@@ -82,6 +82,17 @@ from llmctl.mcp_client import (
     test_and_discover_mcp,
     toggle_mcp_server,
 )
+from llmctl.nodes import (
+    InferenceNode,
+    NodeDuplicateError,
+    collect_hybrid_models,
+    delete_node,
+    load_nodes,
+    resolve_inference_target,
+    save_node,
+    test_and_refresh_node,
+    toggle_node,
+)
 from llmctl.notifications import (
     get_notification_bus,
     load_notification_settings,
@@ -626,11 +637,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 models = list_deep_research_models(
                     state.config, check_hf=False, check_router=reachable
                 )
-                default_alias = state.default_model or (models[0].alias if models else "")
+                hybrid_models, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
+                all_models = [m.to_dict() for m in models] + hybrid_models
+                default_alias = state.default_model or (
+                    str(all_models[0]["alias"]) if all_models else ""
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "models": [m.to_dict() for m in models],
+                        "models": all_models,
+                        "nodes": node_summaries,
                         "default_model": default_alias,
                         "search_provider": state.config.search_provider,
                         "research_depth": state.config.research_depth,
@@ -683,6 +699,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "catalog": list_popular_mcp_catalog(),
                     },
                 )
+                return
+
+            if path == "/api/nodes":
+                _, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
+                if not node_summaries:
+                    node_summaries = [n.to_public_dict() for n in load_nodes(state.config)]
+                self._send_json(HTTPStatus.OK, {"nodes": node_summaries})
                 return
 
             if path == "/api/memory":
@@ -929,6 +952,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 removed = delete_mcp_server(state.config, m_mcp.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_node = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_node:
+                removed = delete_node(state.config, m_node.group(1))
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
             m_conv = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", parsed.path)
             if m_conv:
                 removed = delete_web_conversation(state.config, m_conv.group(1))
@@ -1033,8 +1061,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not alias:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model alias"})
                     return
+                infer_cfg, infer_model, _ = resolve_inference_target(state.config, alias)
                 ok, detail = load_model_via_api(
-                    state.config, alias, timeout=300.0, requester=request_json
+                    infer_cfg, infer_model, timeout=300.0, requester=request_json
                 )
                 self._send_json(
                     HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
@@ -1058,8 +1087,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         {"ok": ok, "detail": detail, "hardware": _compact_hardware_vram()},
                     )
                     return
+                infer_cfg, infer_model, _ = resolve_inference_target(state.config, alias)
                 ok, detail = unload_model_via_api(
-                    state.config, alias, timeout=20.0, requester=request_json
+                    infer_cfg, infer_model, timeout=20.0, requester=request_json
                 )
                 self._send_json(
                     HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
@@ -1290,6 +1320,48 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"server": srv_t.to_public_dict()})
                 return
 
+            if path == "/api/nodes":
+                node_obj = InferenceNode(
+                    id=str(body.get("id") or "").strip() or f"node_{uuid.uuid4().hex[:8]}",
+                    name=str(body.get("name") or "").strip(),
+                    api_url=str(body.get("api_url") or body.get("url") or "").strip(),
+                    api_key=str(body.get("api_key") or "").strip(),
+                    enabled=bool(body.get("enabled", True)),
+                    ssh_target=str(body.get("ssh_target") or "").strip(),
+                    ssh_port=int(body.get("ssh_port") or 22),
+                )
+                try:
+                    saved_node = save_node(state.config, node_obj)
+                    if body.get("auto_test", True):
+                        saved_node = test_and_refresh_node(state.config, saved_node.id)
+                except NodeDuplicateError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                    return
+                except (ValueError, KeyError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.CREATED, {"node": saved_node.to_public_dict()})
+                return
+
+            m_ntest = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)/test$", path)
+            if m_ntest:
+                try:
+                    node_res = test_and_refresh_node(state.config, m_ntest.group(1))
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"node": node_res.to_public_dict()})
+                return
+
+            m_ntog = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)/toggle$", path)
+            if m_ntog:
+                node_t = toggle_node(state.config, m_ntog.group(1), bool(body.get("enabled", True)))
+                if node_t is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Node not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"node": node_t.to_public_dict()})
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def _send_report_download(
@@ -1342,6 +1414,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     break
 
             # Direct `/learn [text]` command to save user context from Web UI chat
+            infer_cfg, infer_model, _infer_node = resolve_inference_target(state.config, model)
             is_learn, learn_cat, learn_text = parse_learn_command(last_user_plain)
             if is_learn:
                 self._send_sse_headers()
@@ -1385,8 +1458,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         )
                     else:
                         added = learn_from_exchange(
-                            state.config,
-                            model=model,
+                            infer_cfg,
+                            model=infer_model,
                             user_message=prev_user,
                             assistant_message=prev_asst,
                             conv_id="" if ephemeral else conv_id,
@@ -1496,8 +1569,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._write_sse("status", {"step": step, "total": total, "message": label})
 
                 messages, _ctx_info = fit_messages_to_context(
-                    state.config,
-                    model=model,
+                    infer_cfg,
+                    model=infer_model,
                     messages=messages,
                     tools=mcp_tools or None,
                     on_progress=_on_ctx_progress,
@@ -1507,16 +1580,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if mcp_tools:
                     for _ in range(4):
                         probe = request_json(
-                            state.config.chat_completions_url,
+                            infer_cfg.chat_completions_url,
                             method="POST",
                             payload={
-                                "model": model,
+                                "model": infer_model,
                                 "messages": messages,
                                 "tools": mcp_tools,
                                 "tool_choice": "auto",
                                 "stream": False,
                             },
-                            token=state.config.api_key,
+                            token=infer_cfg.api_key,
                             timeout=300.0,
                         )
                         choices = probe.get("choices") if isinstance(probe, dict) else None
@@ -1595,9 +1668,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
                 full_reply_parts: list[str] = []
                 for chunk in stream_sse_json(
-                    state.config.chat_completions_url,
-                    payload={"model": model, "messages": messages, "stream": True},
-                    token=state.config.api_key,
+                    infer_cfg.chat_completions_url,
+                    payload={"model": infer_model, "messages": messages, "stream": True},
+                    token=infer_cfg.api_key,
                     timeout=300.0,
                 ):
                     choices = chunk.get("choices")
@@ -1626,8 +1699,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         if conv_id and get_web_conversation(state.config, conv_id) is None:
                             return
                         added = learn_from_exchange(
-                            state.config,
-                            model=model,
+                            infer_cfg,
+                            model=infer_model,
                             user_message=last_user_plain,
                             assistant_message=reply_text,
                             conv_id=conv_id,
@@ -1750,28 +1823,30 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if not model:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
                 return
-            try:
-                ensure_deep_research_eligible(
-                    model, state.config, ignore_capabilities=False, check_hf=False
-                )
-            except CapabilityGateError as exc:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": "capability_gate",
-                        "message": str(exc),
-                        "capabilities": exc.capabilities.to_dict(),
-                        "eligible_models": exc.eligible_models,
-                    },
-                )
-                return
+            infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, model)
+            if infer_node is None:
+                try:
+                    ensure_deep_research_eligible(
+                        infer_model, infer_cfg, ignore_capabilities=False, check_hf=False
+                    )
+                except CapabilityGateError as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "error": "capability_gate",
+                            "message": str(exc),
+                            "capabilities": exc.capabilities.to_dict(),
+                            "eligible_models": exc.eligible_models,
+                        },
+                    )
+                    return
 
             attachments = state.get_attachments(att_ids)
             try:
                 plan, local_sources, warnings = generate_research_plan(
-                    model,
+                    infer_model,
                     topic,
-                    state.config,
+                    infer_cfg,
                     attachments=attachments,
                     depth=depth,
                     rigor_level=rigor,
@@ -1807,21 +1882,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if not model:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
                 return
-            try:
-                ensure_deep_research_eligible(
-                    model, state.config, ignore_capabilities=False, check_hf=False
-                )
-            except CapabilityGateError as exc:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {
-                        "error": "capability_gate",
-                        "message": str(exc),
-                        "capabilities": exc.capabilities.to_dict(),
-                        "eligible_models": exc.eligible_models,
-                    },
-                )
-                return
+            infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, model)
+            if infer_node is None:
+                try:
+                    ensure_deep_research_eligible(
+                        infer_model, infer_cfg, ignore_capabilities=False, check_hf=False
+                    )
+                except CapabilityGateError as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "error": "capability_gate",
+                            "message": str(exc),
+                            "capabilities": exc.capabilities.to_dict(),
+                            "eligible_models": exc.eligible_models,
+                        },
+                    )
+                    return
 
             stored = state.get_plan(plan_id) if plan_id else None
             if isinstance(plan_raw, dict):
@@ -1839,9 +1916,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             def _worker() -> None:
                 try:
                     report = run_deep_research(
-                        model,
+                        infer_model,
                         approved_plan.topic,
-                        state.config,
+                        infer_cfg,
                         attachments=attachments,
                         approved_plan=approved_plan,
                         prepared_local_sources=prepared_local,
@@ -1849,7 +1926,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         rigor_level=rigor,
                         provider_name=provider_name,
                         local_only=local_only,
-                        ignore_capabilities=False,
+                        ignore_capabilities=infer_node is not None,
                         check_hf=False,
                         stream=True,
                         on_event=lambda ev: job.push("progress", ev.to_dict()),

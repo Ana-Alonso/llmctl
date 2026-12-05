@@ -2,6 +2,27 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.14.0] - 2026-12-05
+
+### Added
+- **Hybrid Local + Remote Inference Mode (`nodes.py`, `llmctl node`, Web UI _Nodos híbridos_)**:
+  - Run large models on a local laptop/workstation GPU while keeping all conversations, projects, user memory, schedules, and MCP connectors centralized on your Homelab server.
+  - Register inference nodes via Tailscale URL or secure reverse SSH tunnel (`llmctl node bridge usuario@servidor` + `llmctl node add portatil http://127.0.0.1:18081`) from both CLI and the new **Nodos híbridos** Web UI view.
+  - Online node models appear automatically in the model picker as `alias@node`; `/api/chat`, `/api/models/load`, `/api/models/unload`, Deep Research, and CLI `llmctl chat` route only LLM calls to the node while all state stays on the server.
+- **Verified Local-to-Server Model Push (`push.py`, `llmctl push`)**:
+  - Inspects local `.gguf` files (plus sibling `mmproj` and split shards), local `models.ini` aliases, or Ollama/LM Studio/Jan models (`--from`).
+  - Probes the remote server's real GPU/VRAM/RAM via SSH (`llmctl --json gpu`) **before transferring any bytes**.
+  - If the model fits, transfers via `rsync --partial --progress` (fallback `scp`), registers it with `llmctl add`, and auto-tunes it remotely with `llmctl tune --apply`.
+  - If the model exceeds the server's capacity, aborts before copying, warns that the model should run locally, and prints exact Hybrid Mode commands.
+- **MCP over SSH (`llmctl mcp add --ssh usuario@servidor`)**:
+  - Run Stdio MCP connectors hosted on a remote Homelab server over SSH without exposing extra ports.
+
+### Improved
+- **Direct Nextcloud MCP Connector & Multi-Field Homelab Catalog**:
+  - Upgraded the **Nextcloud** catalog card to connect directly via `uvx nextcloud-mcp-server` with 3 dedicated inputs (`NEXTCLOUD_HOST`, `NEXTCLOUD_USERNAME`, and `NEXTCLOUD_PASSWORD` App Password), eliminating the need to deploy a separate HTTP MCP container.
+  - Added optional Bearer Token input fields to **Home Assistant** and **Paperless-ngx** catalog cards.
+  - Detected HTML web pages returned by HTTP MCP URLs (`_parse_jsonrpc_http_body`) and added actionable troubleshooting guidance in `troubleshoot.py`.
+
 ## [0.13.0] - 2026-12-05
 
 ### Added

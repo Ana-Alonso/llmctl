@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import shlex
+import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,20 @@ from llmctl.mcp_client import (
     slugify_mcp_name,
     test_and_discover_mcp,
     toggle_mcp_server,
+)
+from llmctl.nodes import (
+    DEFAULT_BRIDGE_LOCAL_PORT,
+    DEFAULT_BRIDGE_REMOTE_PORT,
+    InferenceNode,
+    NodeDuplicateError,
+    build_node_bridge_command,
+    collect_hybrid_models,
+    delete_node,
+    find_node,
+    load_nodes,
+    save_node,
+    test_and_refresh_node,
+    toggle_node,
 )
 from llmctl.notifications import (
     load_notification_settings,
@@ -437,11 +453,40 @@ def run_mcp_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -
     if action == "add":
         transport = "http" if args.url else "stdio"
         raw_args = shlex.split(args.mcp_args) if args.mcp_args else []
+        cmd_bin = (args.mcp_command or "").strip()
+        ssh_target = str(getattr(args, "ssh_target", "") or "").strip()
+        ssh_port = int(getattr(args, "ssh_port", 22) or 22)
+        if ssh_target:
+            if transport == "http":
+                console.error(
+                    tr(
+                        "--ssh solo aplica a conectores MCP Stdio (--command). "
+                        "Para HTTP remoto usa --url directamente o 'llmctl tunnel'.",
+                        "--ssh only applies to Stdio MCP connectors (--command). "
+                        "For remote HTTP MCPs use --url directly or 'llmctl tunnel'.",
+                    )
+                )
+                return 1
+            if not cmd_bin:
+                console.error(
+                    tr(
+                        "Con --ssh debes indicar el comando remoto con --command (ej: uvx).",
+                        "With --ssh you must pass the remote command via --command (e.g. uvx).",
+                    )
+                )
+                return 1
+            remote_cmd = shlex.join([cmd_bin, *raw_args])
+            ssh_args: list[str] = []
+            if ssh_port != 22:
+                ssh_args.extend(["-p", str(ssh_port)])
+            ssh_args.extend([ssh_target, remote_cmd])
+            cmd_bin = "ssh"
+            raw_args = ssh_args
         srv = McpServerConfig(
             id=f"mcp_{uuid.uuid4().hex[:8]}",
             name=args.name.strip(),
             transport=transport,
-            command=(args.mcp_command or "").strip(),
+            command=cmd_bin,
             args=raw_args,
             url=(args.url or "").strip(),
             env=_parse_kv_pairs(args.env),
@@ -763,5 +808,200 @@ def run_notify_cmd(config: AppConfig, console: Console, args: argparse.Namespace
         else:
             console.error(detail)
         return 0 if ok else 1
+
+    return 1
+
+
+# ── Hybrid Inference Nodes ───────────────────────────────────────────────────
+
+
+def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl node [ls|add|test|on|off|rm|bridge]`."""
+    action = getattr(args, "node_cmd", None) or "ls"
+
+    if action in {"ls", "list"}:
+        nodes = load_nodes(config)
+        _, summaries = collect_hybrid_models(config, timeout=1.5)
+        if not summaries:
+            summaries = [n.to_public_dict() for n in nodes]
+        if console.json_mode:
+            console.emit_json({"nodes": summaries})
+            return 0
+        console.header(tr("Nodos híbridos de inferencia", "Hybrid inference nodes"))
+        if not summaries:
+            console.info(
+                tr(
+                    "No hay nodos híbridos registrados. Añade uno con:\n"
+                    "  llmctl node add portatil http://127.0.0.1:18081",
+                    "No hybrid inference nodes registered. Add one with:\n"
+                    "  llmctl node add laptop http://127.0.0.1:18081",
+                )
+            )
+            return 0
+        rows = [
+            [
+                str(n["id"]),
+                str(n["name"]),
+                f"@{n['slug']}",
+                str(n["api_url"]),
+                str(n["last_status"]) if n["enabled"] else "off",
+                str(n["model_count"]),
+            ]
+            for n in summaries
+        ]
+        console.print_table(
+            ["ID", tr("NOMBRE", "NAME"), "SUFIJO", "URL", tr("ESTADO", "STATUS"), "MODELOS"],
+            rows,
+        )
+        return 0
+
+    if action == "add":
+        node = InferenceNode(
+            id=f"node_{uuid.uuid4().hex[:8]}",
+            name=args.name.strip(),
+            api_url=args.url.strip(),
+            api_key=(args.node_api_key or "").strip(),
+            enabled=True,
+        )
+        try:
+            saved = save_node(config, node)
+        except (ValueError, NodeDuplicateError) as exc:
+            console.error(str(exc))
+            return 1
+        if not args.no_test:
+            saved = test_and_refresh_node(config, saved.id)
+        if console.json_mode:
+            console.emit_json({"ok": True, "node": saved.to_public_dict()})
+            return 0
+        if saved.last_status == "online":
+            console.ok(
+                tr(
+                    "Nodo «{n}» conectado ({k} modelos). En el chat elige alias@{slug}.",
+                    "Node '{n}' connected ({k} models). Select alias@{slug} in chat.",
+                    n=saved.name,
+                    k=len(saved.cached_models),
+                    slug=saved.slug,
+                )
+            )
+        elif saved.last_error:
+            console.warn(
+                tr(
+                    "Nodo «{n}» guardado, pero ahora mismo no responde ({err}). "
+                    "Aparecerá automáticamente cuando el equipo esté online.",
+                    "Node '{n}' saved, currently unreachable ({err}). "
+                    "Its models will appear automatically once online.",
+                    n=saved.name,
+                    err=saved.last_error,
+                )
+            )
+        else:
+            console.ok(tr("Nodo «{n}» guardado.", "Node '{n}' saved.", n=saved.name))
+        return 0
+
+    if action in {"test", "connect"}:
+        target = find_node(config, args.node_ref)
+        if target is None:
+            console.error(tr("Nodo no encontrado.", "Node not found."))
+            return 1
+        updated = test_and_refresh_node(config, target.id)
+        ok = updated.last_status == "online"
+        if console.json_mode:
+            console.emit_json({"ok": ok, "node": updated.to_public_dict()})
+            return 0 if ok else 1
+        if ok:
+            console.ok(
+                tr(
+                    "Nodo «{n}» online ({k} modelos): {models}",
+                    "Node '{n}' online ({k} models): {models}",
+                    n=updated.name,
+                    k=len(updated.cached_models),
+                    models=", ".join(updated.cached_models[:8]) or "-",
+                )
+            )
+            return 0
+        console.error(updated.last_error or tr("El nodo no respondió.", "Node did not respond."))
+        return 1
+
+    if action in {"on", "off"}:
+        toggled = toggle_node(config, args.node_ref, action == "on")
+        if toggled is None:
+            console.error(tr("Nodo no encontrado.", "Node not found."))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "node": toggled.to_public_dict()})
+        else:
+            console.ok(
+                tr("Nodo «{n}» activado.", "Node '{n}' enabled.", n=toggled.name)
+                if action == "on"
+                else tr("Nodo «{n}» desactivado.", "Node '{n}' disabled.", n=toggled.name)
+            )
+        return 0
+
+    if action == "rm":
+        removed = delete_node(config, args.node_ref)
+        if console.json_mode:
+            console.emit_json({"ok": removed, "deleted": removed})
+            return 0 if removed else 1
+        if removed:
+            console.ok(tr("Nodo eliminado.", "Node deleted."))
+            return 0
+        console.error(tr("Nodo no encontrado.", "Node not found."))
+        return 1
+
+    if action == "bridge":
+        ssh_bin = shutil.which("ssh")
+        if not ssh_bin:
+            console.error(
+                tr("No se encontró el binario 'ssh' en PATH.", "'ssh' binary not found in PATH.")
+            )
+            return 1
+        eff_target = (args.target or config.homelab_ssh_target or "").strip()
+        if not eff_target:
+            console.error(
+                tr(
+                    "Indica destino SSH (ej: llmctl node bridge usuario@servidor).",
+                    "Provide an SSH target (e.g. llmctl node bridge user@server).",
+                )
+            )
+            return 1
+        lport = int(args.local_port or DEFAULT_BRIDGE_LOCAL_PORT)
+        rport = int(args.remote_port or DEFAULT_BRIDGE_REMOTE_PORT)
+        sport = int(args.ssh_port or config.homelab_ssh_port or 22)
+        argv = build_node_bridge_command(
+            eff_target,
+            local_port=lport,
+            remote_port=rport,
+            ssh_port=sport,
+            ssh_bin=ssh_bin,
+        )
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "ok": True,
+                    "target": eff_target,
+                    "local_port": lport,
+                    "remote_port": rport,
+                    "ssh_port": sport,
+                    "command": argv,
+                }
+            )
+            return 0
+        console.info(
+            tr(
+                "Abriendo puente híbrido SSH hacia {t} (local 127.0.0.1:{lp} -> servidor :{rp}).\n"
+                "En el servidor registra este equipo una sola vez con:\n"
+                "  llmctl node add portatil http://127.0.0.1:{rp}\n"
+                "Pulsa Ctrl+C para desconectar.",
+                "Opening hybrid SSH bridge to {t} (local 127.0.0.1:{lp} -> server :{rp}).\n"
+                "Register this machine once on the server with:\n"
+                "  llmctl node add laptop http://127.0.0.1:{rp}\n"
+                "Press Ctrl+C to stop.",
+                t=eff_target,
+                lp=lport,
+                rp=rport,
+            )
+        )
+        proc = subprocess.run(argv, check=False)
+        return int(proc.returncode)
 
     return 1

@@ -19,7 +19,7 @@ Your local & **Homelab** AI studio and CLI for `llama.cpp` / GGUF models on **Li
 
 | Feature | Why it helps |
 | :--- | :--- |
-| **Local & Homelab Web Studio** | Dark-studio Chat UI on `http://localhost:8080` with LAN/Tailscale Homelab mode (`llmctl --set-homelab`), optional password login, and SSH tunneling (`llmctl tunnel`). |
+| **Local & Homelab Web Studio** | Dark-studio Chat UI on `http://localhost:8080` with LAN/Tailscale Homelab mode (`llmctl --set-homelab`), optional password login, SSH tunneling (`llmctl tunnel`), and **Hybrid Inference Nodes** (`llmctl node`). |
 | **Isolated Project Folders** | Organize conversations by topic in expandable folders with shared intra-project context, color, description, and custom instructions (or upload `.md`/`.txt`/`.pdf`/`.docx`). |
 | **User Memory & Temp Chats** | Automatically remembers your preferences locally (`user_memory.json`) — or switch to **Temporary Chats** that never save or learn anything. |
 | **1-Click MCPs + `/name`** | Connect **Nextcloud**, **Home Assistant**, **Paperless-ngx**, **Obsidian**, **Notion**, **Todoist**, **Fetch Web**, **Brave Search**, or **Filesystem** and invoke them in chat with `/nextcloud ...`. |
@@ -27,7 +27,7 @@ Your local & **Homelab** AI studio and CLI for `llama.cpp` / GGUF models on **Li
 | **Multimodal Deep Research** | Agentic web & scholarly research (OpenAlex, arXiv) + your PDF/DOCX/XLSX/PPTX/images with 1–5 academic rigor and native `.docx` / `.md` export. |
 | **Scheduled Tasks** | Recurring routines (daily, weekly, cron) with collapsible run history and **Telegram**, **Discord**, or Browser Push notifications. |
 | **Privacy & Data Sovereignty** | 100% local. Export/import portable `.zip` backups and physically purge databases & derived memory (`secure_delete + VACUUM`) from the UI or `llmctl data`. |
-| **Smart Model & VRAM Control** | `llmctl get` inspects Hugging Face GGUFs before downloading, prevents OOM, auto-tunes GPU/KV-cache settings, and zero-copy imports from Ollama, LM Studio, or Jan. |
+| **Smart Model & VRAM Control** | `llmctl get` inspects Hugging Face GGUFs before downloading, prevents OOM, auto-tunes GPU/KV-cache settings, pushes local GGUFs to servers with pre-transfer hardware checks (`llmctl push`), and zero-copy imports from Ollama, LM Studio, or Jan. |
 
 ---
 
@@ -82,6 +82,8 @@ llmctl chat                 # Terminal chat (supports -f file, --image & pipes)
 llmctl research "Topic"     # Multimodal Deep Research with .docx / .md export
 llmctl --set-homelab        # Expose Web UI on LAN/Tailscale (optional login & SSH)
 llmctl tunnel user@homelab  # Open a secure SSH tunnel to your Homelab server
+llmctl push model.gguf user@homelab  # Check remote GPU/RAM fit before pushing a GGUF
+llmctl node bridge user@homelab      # Hybrid mode: run heavy models locally, keep data on server
 llmctl data info            # Inspect, export, import, or physically purge local data
 llmctl learn "<fact>"       # Save a fact to user memory (or use /learn in chat)
 llmctl memory / project / mcp / schedule / notify  # Full Web UI parity in the CLI

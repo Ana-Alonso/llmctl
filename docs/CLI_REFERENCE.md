@@ -65,12 +65,14 @@
 | `llmctl status \| logs` | Estado del servicio y logs en tiempo real (`--no-follow`, `-n`). |
 | `llmctl config` | Abre `models.ini` (`--app` abre `config.toml`, `--show` muestra config efectiva, `--set-homelab` configura Homelab). |
 | `llmctl --set-homelab` | Asistente de modo servidor local (LAN/Tailscale, login PBKDF2 opcional, SSH). |
-| `llmctl tunnel [user@host]` | Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab. |
+| `llmctl tunnel [usuario@servidor]` | Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab. |
+| `llmctl push <modelo> [usuario@servidor]` | Comprueba el hardware remoto por SSH antes de copiar un `.gguf`, registrarlo y optimizarlo (`--check-only`, `--gpu-only`, `--from ollama\|lmstudio\|jan`). |
+| `llmctl node ls\|add\|test\|on\|off\|rm\|bridge` | Modo híbrido: enlaza un portátil/PC con GPU al servidor (puente SSH inverso o Tailscale) manteniendo conversaciones, proyectos, memoria y MCPs en el servidor. |
 | `llmctl data info\|export\|import\|purge` | Inventario de archivos locales, backup/restauración `.zip` y borrado físico en cascada. |
 | `llmctl learn "<dato>" [-c cat]` | Guarda un recuerdo en tu memoria personal (también disponible como `/learn` en Web UI y chat). |
 | `llmctl memory ls\|add\|rm\|clear\|on\|off` | Gestiona los recuerdos de tu memoria personal y el aprendizaje automático. |
 | `llmctl project ls\|create\|show\|edit\|rm` | Gestiona proyectos aislados (con `--file` para cargar instrucciones desde archivo). |
-| `llmctl mcp ls\|catalog\|add\|connect\|on\|off\|rm` | Gestiona conectores MCP (Stdio y HTTP) e invócalos con `/<mcp>` en el chat. |
+| `llmctl mcp ls\|catalog\|add\|connect\|on\|off\|rm` | Gestiona conectores MCP (Stdio, HTTP o remoto vía `--ssh usuario@servidor`) e invócalos con `/<mcp>` en el chat. |
 | `llmctl schedule ls\|add\|run\|runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas y su historial desde el terminal. |
 | `llmctl notify show\|set\|test` | Configura y prueba avisos por Telegram o Discord. |
 | `llmctl service install\|uninstall\|info` | Gestiona el servicio del SO (`systemd`, `launchd` o proceso; `--web-proxy`). |

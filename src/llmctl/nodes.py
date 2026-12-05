@@ -1,0 +1,399 @@
+"""Hybrid inference node registry, health probing, model routing, and SSH reverse bridge."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+import shutil
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.http_client import default_headers, validate_http_url
+from llmctl.i18n import tr
+
+_SAFE_NODE_RE = re.compile(r"[^A-Za-z0-9_-]+")
+DEFAULT_BRIDGE_LOCAL_PORT = 8081
+DEFAULT_BRIDGE_REMOTE_PORT = 18081
+
+
+class NodeDuplicateError(ValueError):
+    """Raised when attempting to register a hybrid inference node with a duplicate name."""
+
+
+def slugify_node_name(name: str) -> str:
+    """Return a clean lowercase identifier suitable for `alias@node` routing."""
+    cleaned = _SAFE_NODE_RE.sub("-", name.strip().lower()).strip("-")
+    return cleaned or "node"
+
+
+@dataclass
+class InferenceNode:
+    """Persisted configuration for a remote/local hybrid LLM inference node."""
+
+    id: str
+    name: str
+    api_url: str
+    api_key: str = ""
+    enabled: bool = True
+    ssh_target: str = ""
+    ssh_port: int = 22
+    last_status: str = "idle"
+    last_error: str = ""
+    cached_models: list[str] = field(default_factory=list)
+
+    @property
+    def slug(self) -> str:
+        return slugify_node_name(self.name)
+
+    def to_storage_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def to_public_dict(self) -> dict[str, object]:
+        """Return a UI/CLI-safe view that never exposes raw API keys."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "slug": self.slug,
+            "api_url": self.api_url,
+            "has_api_key": bool(self.api_key),
+            "enabled": self.enabled,
+            "ssh_target": self.ssh_target,
+            "ssh_port": self.ssh_port,
+            "last_status": self.last_status,
+            "last_error": self.last_error,
+            "models": list(self.cached_models),
+            "model_count": len(self.cached_models),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> InferenceNode:
+        raw_models = data.get("cached_models")
+        models = (
+            [str(m).strip() for m in raw_models if str(m).strip()]
+            if isinstance(raw_models, list)
+            else []
+        )
+        try:
+            ssh_port = int(data.get("ssh_port") or 22)
+        except (TypeError, ValueError):
+            ssh_port = 22
+        return cls(
+            id=str(data.get("id") or f"node_{uuid.uuid4().hex[:8]}"),
+            name=str(data.get("name") or "Nodo").strip(),
+            api_url=str(data.get("api_url") or "").strip().rstrip("/"),
+            api_key=str(data.get("api_key") or "").strip(),
+            enabled=bool(data.get("enabled", True)),
+            ssh_target=str(data.get("ssh_target") or "").strip(),
+            ssh_port=max(1, min(65535, ssh_port)),
+            last_status=str(data.get("last_status") or "idle"),
+            last_error=str(data.get("last_error") or ""),
+            cached_models=models,
+        )
+
+
+def nodes_config_path(config: AppConfig) -> Path:
+    return config.config_file.parent / "nodes.json"
+
+
+def load_nodes(config: AppConfig) -> list[InferenceNode]:
+    """Read all registered hybrid inference nodes from `<config_dir>/nodes.json`."""
+    path = nodes_config_path(config)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    items = raw.get("nodes", []) if isinstance(raw, dict) else []
+    return [InferenceNode.from_dict(it) for it in items if isinstance(it, dict)]
+
+
+def _save_all_nodes(config: AppConfig, nodes: Sequence[InferenceNode]) -> None:
+    path = nodes_config_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    payload = {"nodes": [n.to_storage_dict() for n in nodes]}
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _restrict_file_permissions(tmp)
+    os.replace(tmp, path)
+
+
+def find_node(config: AppConfig, node_ref: str) -> InferenceNode | None:
+    """Resolve a node by ID, exact name (case-insensitive), or slug."""
+    needle = node_ref.strip().lower()
+    if not needle:
+        return None
+    for node in load_nodes(config):
+        if node.id.lower() == needle or node.name.strip().lower() == needle or node.slug == needle:
+            return node
+    return None
+
+
+def save_node(config: AppConfig, node: InferenceNode) -> InferenceNode:
+    """Insert or update a hybrid inference node atomically."""
+    if not node.name.strip():
+        raise ValueError(tr("El nombre del nodo es obligatorio.", "Node name is required."))
+    clean_url = validate_http_url(node.api_url).rstrip("/")
+    node.api_url = clean_url
+    node.name = node.name.strip()
+
+    nodes = load_nodes(config)
+    new_slug = node.slug
+    for existing in nodes:
+        if existing.id != node.id and (
+            existing.name.strip().lower() == node.name.lower() or existing.slug == new_slug
+        ):
+            raise NodeDuplicateError(
+                tr(
+                    "Ya existe un nodo llamado «{name}».",
+                    "An inference node named '{name}' already exists.",
+                    name=existing.name,
+                )
+            )
+
+    updated = False
+    for idx, existing in enumerate(nodes):
+        if existing.id == node.id:
+            if not node.api_key and existing.api_key:
+                node.api_key = existing.api_key
+            nodes[idx] = node
+            updated = True
+            break
+    if not updated:
+        nodes.append(node)
+    _save_all_nodes(config, nodes)
+    return node
+
+
+def delete_node(config: AppConfig, node_ref: str) -> bool:
+    """Delete a registered hybrid node by ID, name, or slug."""
+    target = find_node(config, node_ref)
+    if target is None:
+        return False
+    nodes = [n for n in load_nodes(config) if n.id != target.id]
+    _save_all_nodes(config, nodes)
+    return True
+
+
+def toggle_node(config: AppConfig, node_ref: str, enabled: bool) -> InferenceNode | None:
+    """Enable or disable a registered hybrid node."""
+    target = find_node(config, node_ref)
+    if target is None:
+        return None
+    nodes = load_nodes(config)
+    for node in nodes:
+        if node.id == target.id:
+            node.enabled = bool(enabled)
+            _save_all_nodes(config, nodes)
+            return node
+    return None
+
+
+def _extract_model_ids(payload: Any) -> list[str]:
+    """Extract model IDs from OpenAI `/v1/models` or llama-server `/models` payloads."""
+    items = payload.get("data", []) if isinstance(payload, dict) else []
+    if not isinstance(items, list):
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or item.get("name") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append(mid)
+    return out
+
+
+def probe_node_models(
+    node: InferenceNode,
+    *,
+    timeout: float = 1.5,
+) -> tuple[bool, list[str], str]:
+    """Query `<node.api_url>/v1/models` with a short timeout; never raises."""
+    try:
+        base = validate_http_url(node.api_url).rstrip("/")
+    except ValueError as exc:
+        return False, [], str(exc)
+
+    url = f"{base}/v1/models"
+    req = urllib.request.Request(
+        url,
+        headers=default_headers(token=node.api_key or None),
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip() else {}
+            return True, _extract_model_ids(data), ""
+    except urllib.error.HTTPError as exc:
+        return False, [], f"HTTP {exc.code}: {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return False, [], str(exc)
+
+
+def test_and_refresh_node(
+    config: AppConfig,
+    node_ref: str,
+    *,
+    timeout: float = 3.0,
+) -> InferenceNode:
+    """Probe a registered node, persist its live status/models, and return it."""
+    target = find_node(config, node_ref)
+    if target is None:
+        raise KeyError(tr("Nodo '{ref}' no encontrado.", "Node '{ref}' not found.", ref=node_ref))
+
+    nodes = load_nodes(config)
+    for node in nodes:
+        if node.id == target.id:
+            ok, models, err = probe_node_models(node, timeout=timeout)
+            node.last_status = "online" if ok else "offline"
+            node.last_error = "" if ok else err
+            if ok:
+                node.cached_models = models
+            _save_all_nodes(config, nodes)
+            return node
+    raise KeyError(tr("Nodo '{ref}' no encontrado.", "Node '{ref}' not found.", ref=node_ref))
+
+
+def collect_hybrid_models(
+    config: AppConfig,
+    *,
+    timeout: float = 1.5,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Probe enabled hybrid nodes in parallel and return (model_entries, node_summaries)."""
+    nodes = load_nodes(config)
+    if not nodes:
+        return [], []
+
+    enabled_nodes = [n for n in nodes if n.enabled]
+    probe_results: dict[str, tuple[bool, list[str], str]] = {}
+
+    if enabled_nodes:
+        max_workers = min(4, len(enabled_nodes))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = {pool.submit(probe_node_models, n, timeout=timeout): n.id for n in enabled_nodes}
+            for fut, nid in futs.items():
+                try:
+                    probe_results[nid] = fut.result()
+                except Exception as exc:  # pragma: no cover - defensive
+                    probe_results[nid] = (False, [], str(exc))
+
+    model_entries: list[dict[str, object]] = []
+    node_summaries: list[dict[str, object]] = []
+
+    for node in nodes:
+        pub = node.to_public_dict()
+        if node.id in probe_results:
+            ok, live_models, err = probe_results[node.id]
+            pub["last_status"] = "online" if ok else "offline"
+            pub["last_error"] = "" if ok else err
+            pub["models"] = live_models if ok else list(node.cached_models)
+            pub["model_count"] = len(live_models) if ok else len(node.cached_models)
+            if ok:
+                model_entries.extend(
+                    {
+                        "alias": f"{mid}@{node.slug}",
+                        "display_name": f"{mid} @ {node.name}",
+                        "remote_model": mid,
+                        "node_id": node.id,
+                        "node_name": node.name,
+                        "node_slug": node.slug,
+                        "is_hybrid_node": True,
+                        "ready": True,
+                        "source": f"node:{node.name}",
+                        "quant": "hybrid",
+                        "size_gb": None,
+                        "ctx_size": None,
+                        "capabilities": ["text"],
+                        "router_status": "loaded",
+                    }
+                    for mid in live_models
+                )
+        node_summaries.append(pub)
+
+    return model_entries, node_summaries
+
+
+def parse_model_node_ref(
+    model_ref: str,
+    nodes: Sequence[InferenceNode],
+    *,
+    only_enabled: bool = True,
+) -> tuple[InferenceNode | None, str]:
+    """Split `alias@node` into `(InferenceNode, real_alias)` if the suffix matches a node."""
+    clean = model_ref.strip()
+    if "@" not in clean:
+        return None, clean
+    raw_alias, raw_node = clean.rsplit("@", 1)
+    needle = raw_node.strip().lower()
+    if not raw_alias.strip() or not needle:
+        return None, clean
+    for node in nodes:
+        if only_enabled and not node.enabled:
+            continue
+        if node.slug == needle or node.name.strip().lower() == needle or node.id.lower() == needle:
+            return node, raw_alias.strip()
+    return None, clean
+
+
+def resolve_inference_target(
+    base_config: AppConfig,
+    model_ref: str,
+) -> tuple[AppConfig, str, InferenceNode | None]:
+    """Return `(effective_config, real_model_alias, matched_node)` for hybrid routing.
+
+    All persistence (history, projects, memory, MCPs) stays on *base_config*, while LLM HTTP
+    endpoints (`api_root`, `api_key`) are routed to *matched_node* when `alias@node` is used.
+    """
+    nodes = load_nodes(base_config)
+    node, real_alias = parse_model_node_ref(model_ref, nodes, only_enabled=True)
+    if node is None:
+        return base_config, model_ref.strip(), None
+    return config_for_node(base_config, node), real_alias, node
+
+
+def config_for_node(base_config: AppConfig, node: InferenceNode) -> AppConfig:
+    """Create a shallow copy of *base_config* whose LLM HTTP calls target *node*."""
+    return dataclasses.replace(
+        base_config,
+        api_root=node.api_url.rstrip("/"),
+        api_key=node.api_key or None,
+        backend="remote",
+    )
+
+
+def build_node_bridge_command(
+    ssh_target: str,
+    *,
+    local_port: int = DEFAULT_BRIDGE_LOCAL_PORT,
+    remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT,
+    ssh_port: int = 22,
+    ssh_bin: str | None = None,
+) -> list[str]:
+    """Build the `ssh -N -R` reverse-tunnel command that exposes local llama-server to a homelab."""
+    binary = ssh_bin or shutil.which("ssh") or "ssh"
+    return [
+        binary,
+        "-N",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "-R",
+        f"127.0.0.1:{int(remote_port)}:127.0.0.1:{int(local_port)}",
+        "-p",
+        str(int(ssh_port)),
+        ssh_target.strip(),
+    ]
