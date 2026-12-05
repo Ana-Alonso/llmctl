@@ -368,6 +368,7 @@ def list_research_reports(
     config: AppConfig,
     *,
     limit: int = 25,
+    offset: int = 0,
     alias: str | None = None,
     search: str | None = None,
 ) -> list[ResearchHistoryEntry]:
@@ -375,7 +376,7 @@ def list_research_reports(
     db_path = history_db_path(config)
     if not db_path.is_file():
         return []
-    like = f"%{search}%" if search else None
+    like = f"%{search.strip()}%" if (search and search.strip()) else None
     try:
         with _connect(db_path) as conn:
             rows = conn.execute(
@@ -384,12 +385,36 @@ def list_research_reports(
                 "FROM research_history "
                 "WHERE (? IS NULL OR alias = ?) "
                 "AND (? IS NULL OR topic LIKE ? OR report_md LIKE ?) "
-                "ORDER BY id DESC LIMIT ?",
-                (alias, alias, like, like, like, max(1, int(limit))),
+                "ORDER BY id DESC LIMIT ? OFFSET ?",
+                (alias, alias, like, like, like, max(1, int(limit)), max(0, int(offset))),
             ).fetchall()
     except (sqlite3.Error, OSError):
         return []
     return [ResearchHistoryEntry(*r) for r in rows]
+
+
+def count_research_reports(
+    config: AppConfig,
+    *,
+    alias: str | None = None,
+    search: str | None = None,
+) -> int:
+    """Count matching saved Deep Research reports in SQLite."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return 0
+    like = f"%{search.strip()}%" if (search and search.strip()) else None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM research_history "
+                "WHERE (? IS NULL OR alias = ?) "
+                "AND (? IS NULL OR topic LIKE ? OR report_md LIKE ?)",
+                (alias, alias, like, like, like),
+            ).fetchone()
+            return int(row[0]) if row else 0
+    except (sqlite3.Error, OSError):
+        return 0
 
 
 def get_research_report(config: AppConfig, report_id: int) -> ResearchHistoryEntry | None:
@@ -507,6 +532,7 @@ def list_web_conversations(
     config: AppConfig,
     *,
     limit: int = 80,
+    offset: int = 0,
     search: str | None = None,
     retention_days: int = CONVERSATION_RETENTION_DAYS,
 ) -> list[WebConversation]:
@@ -522,8 +548,8 @@ def list_web_conversations(
                 "SELECT id, created_at, updated_at, title, model, messages_json "
                 "FROM web_conversations "
                 "WHERE (? IS NULL OR title LIKE ? OR messages_json LIKE ?) "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (like, like, like, max(1, int(limit))),
+                "ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                (like, like, like, max(1, int(limit)), max(0, int(offset))),
             ).fetchall()
     except (sqlite3.Error, OSError):
         return []
@@ -538,6 +564,30 @@ def list_web_conversations(
         )
         for r in rows
     ]
+
+
+def count_web_conversations(
+    config: AppConfig,
+    *,
+    search: str | None = None,
+    retention_days: int = CONVERSATION_RETENTION_DAYS,
+) -> int:
+    """Count persistent Web UI conversations after enforcing 90-day retention."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return 0
+    prune_old_web_conversations(config, retention_days=retention_days)
+    like = f"%{search.strip()}%" if (search and search.strip()) else None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM web_conversations "
+                "WHERE (? IS NULL OR title LIKE ? OR messages_json LIKE ?)",
+                (like, like, like),
+            ).fetchone()
+            return int(row[0]) if row else 0
+    except (sqlite3.Error, OSError):
+        return 0
 
 
 def get_web_conversation(config: AppConfig, conv_id: str) -> WebConversation | None:

@@ -140,6 +140,57 @@ class ScheduledRun:
         return asdict(self)
 
 
+def schedules_db_path(config: AppConfig) -> Path:
+    """Dedicated persistent SQLite path for scheduled tasks (independent of history.db)."""
+    return config.config_file.parent / "schedules.db"
+
+
+def _ensure_schedules_db(config: AppConfig) -> Path:
+    """Return `schedules.db`, migrating any legacy rows from `history.db` once if present."""
+    target = schedules_db_path(config)
+    if target.is_file():
+        return target
+    legacy = history_db_path(config)
+    if not legacy.is_file():
+        return target
+    try:
+        src_conn = sqlite3.connect(str(legacy))
+        try:
+            tbl = src_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='scheduled_tasks'"
+            ).fetchone()
+            if not tbl:
+                return target
+            tasks = src_conn.execute(
+                "SELECT id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
+                "rigor_level, depth, enabled, last_run_at, last_status, last_error "
+                "FROM scheduled_tasks"
+            ).fetchall()
+            runs = src_conn.execute(
+                "SELECT id, task_id, ran_at, status, output_md, elapsed_s FROM scheduled_runs"
+            ).fetchall()
+        finally:
+            src_conn.close()
+        if tasks or runs:
+            with _connect(target) as dst:
+                dst.executemany(
+                    "INSERT OR IGNORE INTO scheduled_tasks "
+                    "(id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
+                    "rigor_level, depth, enabled, last_run_at, last_status, last_error) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    tasks,
+                )
+                dst.executemany(
+                    "INSERT OR IGNORE INTO scheduled_runs "
+                    "(id, task_id, ran_at, status, output_md, elapsed_s) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    runs,
+                )
+    except (sqlite3.Error, OSError):
+        pass
+    return target
+
+
 @contextlib.contextmanager
 def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -308,7 +359,7 @@ def create_scheduled_task(
     clean_rigor = parse_rigor_level(rigor_level, default=3)
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    with _connect(history_db_path(config)) as conn:
+    with _connect(_ensure_schedules_db(config)) as conn:
         cur = conn.execute(
             "INSERT INTO scheduled_tasks "
             "(created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
@@ -337,7 +388,7 @@ def create_scheduled_task(
 
 
 def list_scheduled_tasks(config: AppConfig) -> list[ScheduledTask]:
-    db = history_db_path(config)
+    db = _ensure_schedules_db(config)
     if not db.is_file():
         return []
     with _connect(db) as conn:
@@ -350,7 +401,7 @@ def list_scheduled_tasks(config: AppConfig) -> list[ScheduledTask]:
 
 
 def get_scheduled_task(config: AppConfig, task_id: int) -> ScheduledTask | None:
-    db = history_db_path(config)
+    db = _ensure_schedules_db(config)
     if not db.is_file():
         return None
     with _connect(db) as conn:
@@ -364,7 +415,7 @@ def get_scheduled_task(config: AppConfig, task_id: int) -> ScheduledTask | None:
 
 
 def toggle_scheduled_task(config: AppConfig, task_id: int, enabled: bool) -> ScheduledTask | None:
-    with _connect(history_db_path(config)) as conn:
+    with _connect(_ensure_schedules_db(config)) as conn:
         cur = conn.execute(
             "UPDATE scheduled_tasks SET enabled = ? WHERE id = ?",
             (1 if enabled else 0, int(task_id)),
@@ -381,14 +432,14 @@ def toggle_scheduled_task(config: AppConfig, task_id: int, enabled: bool) -> Sch
 
 
 def delete_scheduled_task(config: AppConfig, task_id: int) -> bool:
-    with _connect(history_db_path(config)) as conn:
+    with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
         cur = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (int(task_id),))
         return cur.rowcount > 0
 
 
 def list_scheduled_runs(config: AppConfig, task_id: int, *, limit: int = 15) -> list[ScheduledRun]:
-    db = history_db_path(config)
+    db = _ensure_schedules_db(config)
     if not db.is_file():
         return []
     with _connect(db) as conn:
@@ -408,7 +459,7 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
 
     t0 = time.monotonic()
     ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
-    with _connect(history_db_path(config)) as conn:
+    with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET last_status = 'running', last_error = '' WHERE id = ?",
             (task.id,),
@@ -451,7 +502,7 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
         output_md = f"**Error ejecutando tarea:** {err_msg}"
 
     elapsed = round(max(0.01, time.monotonic() - t0), 2)
-    with _connect(history_db_path(config)) as conn:
+    with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
             "WHERE id = ?",
