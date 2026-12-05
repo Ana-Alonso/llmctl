@@ -38,6 +38,8 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("logs", "Mostrar logs de llama-server"),
     ("config", "Abrir o inspeccionar models.ini / config.toml (--set-homelab)"),
     ("tunnel", "Abrir túnel SSH seguro hacia el servidor homelab"),
+    ("node", "Modo híbrido: gestionar nodos de inferencia o abrir puente SSH"),
+    ("push", "Comprobar hardware remoto y enviar un modelo .gguf al servidor"),
     ("data", "Control total de tus datos: info, exportar ZIP, importar o purgar"),
     ("learn", "Guardar un recuerdo en tu memoria personal"),
     ("memory", "Gestionar memoria del usuario (ls, add, rm, clear, on, off)"),

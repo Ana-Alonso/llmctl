@@ -19,7 +19,7 @@ Tu estudio local y de **Homelab** para ejecutar modelos de IA (`llama.cpp` / GGU
 
 | Funcionalidad | Qué te aporta |
 | :--- | :--- |
-| **Web Studio local y Homelab** | Interfaz oscura estilo ChatGPT/Gemini en `http://localhost:8080` con modo servidor LAN/Tailscale (`llmctl --set-homelab`), login opcional por contraseña y túnel SSH (`llmctl tunnel`). |
+| **Web Studio local y Homelab** | Interfaz oscura estilo ChatGPT/Gemini en `http://localhost:8080` con modo servidor LAN/Tailscale (`llmctl --set-homelab`), login opcional por contraseña, túnel SSH (`llmctl tunnel`) y **Modo Híbrido** (`llmctl node`). |
 | **Proyectos como carpetas aisladas** | Agrupa conversaciones por tema con contexto compartido aislado, color, descripción e instrucciones (o sube un `.md`/`.txt`/`.pdf`/`.docx`). |
 | **Memoria y Chats temporales** | Aprende automáticamente tus preferencias en local (`user_memory.json`) — o usa **Chats temporales** sin guardar ni aprender nada. |
 | **Conectores MCP + `/nombre`** | Conecta en 1 clic **Nextcloud**, **Home Assistant**, **Paperless-ngx**, **Obsidian**, **Notion**, **Todoist**, **Fetch Web**, **Brave Search** o **Filesystem** e invócalos escribiendo `/nextcloud ...`. |
@@ -27,7 +27,7 @@ Tu estudio local y de **Homelab** para ejecutar modelos de IA (`llama.cpp` / GGU
 | **Deep Research multimodal** | Investiga en web y fuentes académicas (OpenAlex, arXiv) + tus PDF/DOCX/XLSX/PPTX/imágenes con rigor 1–5 y exportación nativa a `.docx` y `.md`. |
 | **Tareas programadas** | Rutinas automáticas (diarias, semanales o cron) con historial desplegable y avisos por **Telegram**, **Discord** o navegador. |
 | **Privacidad y control total** | 100% local. Exporta o importa tus datos en `.zip`, borra en cascada de BBDD y contextos (`secure_delete + VACUUM`) desde la Web UI o con `llmctl data`. |
-| **Gestión inteligente de modelos** | `llmctl get` inspecciona modelos en Hugging Face antes de descargar, evita OOM, ajusta VRAM/KV-cache automáticamente e importa modelos de Ollama/LM Studio/Jan sin duplicar espacio. |
+| **Gestión inteligente de modelos** | `llmctl get` inspecciona modelos en Hugging Face antes de descargar, evita OOM, ajusta VRAM/KV-cache automáticamente, envía GGUFs al servidor tras comprobar su hardware (`llmctl push`) e importa modelos de Ollama/LM Studio/Jan sin duplicar espacio. |
 
 ---
 
@@ -81,7 +81,9 @@ llmctl top                  # Monitor en vivo de GPU/VRAM, RAM y modelos
 llmctl chat                 # Chat en terminal (soporta -f archivo, --image y pipes)
 llmctl research "Tema"      # Deep Research multimodal con exportación .docx / .md
 llmctl --set-homelab        # Exponer la Web UI en tu LAN/Tailscale (con login opcional y SSH)
-llmctl tunnel user@homelab  # Abrir túnel SSH seguro a tu servidor Homelab
+llmctl tunnel usuario@servidor  # Abrir túnel SSH seguro a tu servidor Homelab
+llmctl push modelo.gguf usuario@servidor  # Comprobar hardware remoto y enviar GGUF
+llmctl node bridge usuario@servidor       # Modo híbrido: GPU local + datos en servidor
 llmctl data info            # Ver tus datos locales (export, import, purge)
 llmctl learn "<dato>"       # Guardar un recuerdo en tu memoria (o usa /learn en chat)
 llmctl memory / project / mcp / schedule / notify  # Todo lo de la Web UI también en CLI

@@ -640,6 +640,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .mcp-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .mcp-cat-desc { font-size: 12px; color: var(--muted); line-height: 1.45; flex: 1; }
   .mcp-cat-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  .mcp-cat-foot.multi { flex-direction: column; align-items: stretch; gap: 6px; }
   .mcp-cat-foot input { flex: 1; min-width: 0; font-size: 12px; padding: 5px 8px; }
 
   .sched-runs-drawer {
@@ -848,6 +849,13 @@ SPA_HTML = r"""<!DOCTYPE html>
           <span>Conectores MCP</span>
         </span>
         <span class="count-pill" id="mcpCount">0</span>
+      </button>
+      <button class="nav-btn" id="navNodes" data-view="nodes">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          <span>Nodos híbridos</span>
+        </span>
+        <span class="count-pill" id="nodesCount">0</span>
       </button>
       <button class="nav-btn" id="navMemory" data-view="memory">
         <span class="nav-btn-left">
@@ -1460,6 +1468,56 @@ SPA_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
     </section>
+
+    <!-- VIEW 7: NODOS HÍBRIDOS DE INFERENCIA -->
+    <section class="view-panel" id="nodesView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Nodos híbridos de inferencia</h1>
+            <p>Ejecuta modelos grandes en tu portátil o PC con GPU mientras tus conversaciones, proyectos, memoria y MCPs siguen viviendo centralizados en este servidor.</p>
+          </div>
+          <button type="button" class="btn" id="refreshNodesBtn">Comprobar nodos</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Cómo conectar tu equipo local (Modo Híbrido)</span></div>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
+            Arranca <code>llmctl on</code> en tu equipo con GPU y enlázalo por Tailscale o mediante puente SSH seguro sin abrir puertos:
+          </p>
+          <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
+            <div># 1. En tu equipo local (portátil/PC con GPU):</div>
+            <div>llmctl node bridge usuario@servidor</div>
+            <div style="margin-top:6px;"># 2. Regístralo aquí (o desde terminal):</div>
+            <div>llmctl node add portatil http://127.0.0.1:18081</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Registrar nodo de inferencia</span></div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Nombre del nodo</label>
+              <input class="clean-input" id="nodeNameInput" placeholder="ej: portatil, pc-gpu" />
+            </div>
+            <div class="field">
+              <label>URL de su API (llama-server)</label>
+              <input class="clean-input" id="nodeUrlInput" placeholder="http://127.0.0.1:18081 o http://192.168.1.50:8081" />
+            </div>
+            <div class="field">
+              <label>API Key Bearer (opcional)</label>
+              <input class="clean-input" id="nodeKeyInput" type="password" placeholder="tu-api-key-opcional" />
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn btn-primary" id="saveNodeBtn">Añadir y probar</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Nodos registrados</span></div>
+        <div id="nodesList"></div>
+      </div>
+    </section>
   </main>
 
   <div class="toast-stack" id="toastStack"></div>
@@ -1542,6 +1600,7 @@ const state = {
   mcpCatFilter: 'all',
   mcpTransport: 'stdio',
   expandedMcpTools: {},
+  nodes: [],
   projects: [],
   projCollapsed: false,
   activeProjectId: '',
@@ -1641,6 +1700,7 @@ function switchView(view) {
   $('projectView').classList.toggle('active', view === 'project');
   $('memoryView').classList.toggle('active', view === 'memory');
   $('privacyView').classList.toggle('active', view === 'privacy');
+  $('nodesView').classList.toggle('active', view === 'nodes');
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
@@ -1650,6 +1710,7 @@ function switchView(view) {
     loadNotifications();
   }
   if (view === 'mcps') loadMcps();
+  if (view === 'nodes') loadNodes();
   if (view === 'memory') loadMemory();
   if (view === 'privacy') loadPrivacy();
 }
@@ -1780,6 +1841,10 @@ function selectModel(alias) {
   renderModelsUI();
 }
 function capChipsHtml(m) {
+  if (m.is_hybrid_node) {
+    return `<span class="cap-mini code">@ ${escHtml(m.node_name || m.node_slug || 'nodo')}</span>` +
+      `<span class="cap-mini meta">Inferencia híbrida</span>`;
+  }
   const chips = [
     `<span class="cap-mini ${m.vision ? '' : 'off'}">${ICONS.eye}Vision</span>`,
     `<span class="cap-mini ${m.tools ? '' : 'off'}">${ICONS.wrench}Tools</span>`,
@@ -1795,8 +1860,11 @@ function capChipsHtml(m) {
 
 function modelSuitability(m) {
   const reachable = Boolean(state.cfg && state.cfg.server_reachable);
-  if (!m || !reachable || m.router_status === 'error') {
+  if (!m || (!m.is_hybrid_node && !reachable) || m.router_status === 'error') {
     return { cls: 'err', reason: !reachable ? 'Servidor no disponible' : 'Modelo no disponible' };
+  }
+  if (m.is_hybrid_node) {
+    return { cls: 'loaded', reason: `Ejecución híbrida en ${m.node_name || m.node_slug}` };
   }
   const reasons = [];
   if (state.drMode && !m.deep_research_eligible) {
@@ -1948,7 +2016,9 @@ function renderModelsUI() {
     row.title = suit.reason || m.alias;
 
     let statusBadge = '';
-    if (suit.cls === 'err') {
+    if (m.is_hybrid_node) {
+      statusBadge = `<span class="tag-soft ok">Híbrido · ${escHtml(m.node_name || m.node_slug)}</span>`;
+    } else if (suit.cls === 'err') {
       statusBadge = '<span class="tag-soft err">No disponible</span>';
     } else if (suit.cls === 'warn') {
       statusBadge = `<span class="tag-soft warn" title="${escHtml(suit.reason)}">Limitado</span>`;
@@ -1960,7 +2030,7 @@ function renderModelsUI() {
       statusBadge = `<span class="ctx-tag">${escHtml(ctx)}</span>`;
     }
 
-    const vramActionHtml = reachable
+    const vramActionHtml = (!m.is_hybrid_node && reachable)
       ? (isLoaded
         ? `<button type="button" class="vram-btn unload vram-act-btn" title="Descargar ${escHtml(m.alias)} de VRAM">Descargar</button>`
         : `<button type="button" class="vram-btn load vram-act-btn" title="Cargar ${escHtml(m.alias)} en VRAM">Cargar</button>`)
@@ -1997,7 +2067,13 @@ function updateCapabilityBanner() {
   const banner = $('capBanner');
   const models = (state.cfg && state.cfg.models) || [];
   const selected = getSelectedModelObj();
-  const eligibleCount = models.filter(m => m.deep_research_eligible).length;
+  const eligibleCount = models.filter(m => m.deep_research_eligible || m.is_hybrid_node).length;
+  if (selected && selected.is_hybrid_node) {
+    banner.className = 'dr-cap-bar ok';
+    banner.innerHTML = `<span><strong>Modo híbrido activo (@ ${escHtml(selected.node_name || selected.node_slug)}):</strong> inferencia en tu nodo remoto, informes guardados en este servidor.</span>`;
+    $('sendBtn').disabled = false;
+    return;
+  }
   if (!selected || !selected.deep_research_eligible) {
     banner.className = 'dr-cap-bar warn';
     const miss = selected ? (selected.missing || []).join(', ') : 'vision, tools, thinking';
@@ -2056,6 +2132,11 @@ function updateTopModeIndicator() {
   if (state.activeView === 'privacy') {
     el.className = 'mode-indicator dr-on';
     el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Privacidad y datos</span>`;
+    return;
+  }
+  if (state.activeView === 'nodes') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg><span>Nodos híbridos</span>`;
     return;
   }
   if (state.activeView === 'project') {
@@ -2869,6 +2950,8 @@ function renderMcpCatalog() {
     const rtBadge = item.runtime_available
       ? `<span class="tag-soft ok">${escHtml(rtLabel)}</span>`
       : `<span class="tag-soft warn" title="Instala ${escHtml(rtLabel)} en tu sistema">${escHtml(rtLabel)}</span>`;
+    const fields = Array.isArray(item.fields) && item.fields.length ? item.fields : null;
+    const isMultiField = Boolean(fields && fields.length > 1 && !existing);
     let footHtml = '';
     if (isConnected) {
       const slugLbl = existing.slug || item.slug || '';
@@ -2877,6 +2960,11 @@ function renderMcpCatalog() {
     } else if (existing) {
       footHtml = `<span class="tag-soft warn">Guardado (desconectado)</span>
         <button type="button" class="btn btn-sm btn-primary cat-reconnect-btn">Reconectar</button>`;
+    } else if (fields) {
+      const inputsHtml = fields.map((f, idx) =>
+        `<input class="clean-input cat-field-in" data-idx="${idx}" type="${f.secret ? 'password' : 'text'}" placeholder="${escHtml(f.placeholder || f.label)}" title="${escHtml(f.label)}" />`
+      ).join('');
+      footHtml = `${inputsHtml}<button type="button" class="btn btn-sm btn-primary cat-connect-btn">Conectar</button>`;
     } else {
       const inputHtml = item.requires_input
         ? `<input class="clean-input cat-in" type="${item.input_kind === 'env' ? 'password' : 'text'}" placeholder="${escHtml(item.input_placeholder || item.input_label)}" title="${escHtml(item.input_label)}" />`
@@ -2892,7 +2980,7 @@ function renderMcpCatalog() {
         </span>
       </div>
       <div class="mcp-cat-desc">${escHtml(item.description)}</div>
-      <div class="mcp-cat-foot">${footHtml}</div>`;
+      <div class="mcp-cat-foot ${isMultiField ? 'multi' : ''}">${footHtml}</div>`;
 
     const reconBtn = card.querySelector('.cat-reconnect-btn');
     if (reconBtn && existing) {
@@ -2911,21 +2999,43 @@ function renderMcpCatalog() {
 
     const btn = card.querySelector('.cat-connect-btn');
     const inp = card.querySelector('.cat-in');
+    const fieldInputs = Array.from(card.querySelectorAll('.cat-field-in'));
     if (btn) {
       btn.onclick = async () => {
-        const val = inp ? inp.value.trim() : '';
-        if (item.requires_input && !val) {
-          inp.focus();
-          showToast(`Introduce: ${item.input_label}`, 'err');
-          return;
-        }
         const args = [...(item.args || [])];
         const env = {};
+        const headers = {};
         let url = '';
-        if (item.requires_input) {
-          if (item.input_kind === 'arg') args.push(val);
-          else if (item.input_kind === 'env' && item.env_key) env[item.env_key] = val;
-          else if (item.input_kind === 'url') url = val;
+        if (fields && fieldInputs.length) {
+          for (let idx = 0; idx < fields.length; idx++) {
+            const f = fields[idx];
+            const el = fieldInputs[idx];
+            const v = el ? el.value.trim() : '';
+            if (f.required && !v) {
+              if (el) el.focus();
+              showToast(`Introduce: ${f.label}`, 'err');
+              return;
+            }
+            if (!v) continue;
+            if (f.kind === 'url') url = v;
+            else if (f.kind === 'env' && f.key) env[f.key] = v;
+            else if (f.kind === 'arg') args.push(v);
+            else if (f.kind === 'bearer') {
+              headers[f.key || 'Authorization'] = v.toLowerCase().startsWith('bearer ') ? v : `Bearer ${v}`;
+            }
+          }
+        } else {
+          const val = inp ? inp.value.trim() : '';
+          if (item.requires_input && !val) {
+            inp.focus();
+            showToast(`Introduce: ${item.input_label}`, 'err');
+            return;
+          }
+          if (item.requires_input) {
+            if (item.input_kind === 'arg') args.push(val);
+            else if (item.input_kind === 'env' && item.env_key) env[item.env_key] = val;
+            else if (item.input_kind === 'url') url = val;
+          }
         }
         btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Conectando...</span>`;
         const r = await fetch('/api/mcps', {
@@ -2937,13 +3047,15 @@ function renderMcpCatalog() {
             args: isHttp ? [] : args,
             url,
             env,
+            headers,
             auto_connect: true,
           }),
         });
         const d = await r.json();
-        btn.disabled = false; btn.textContent = item.requires_input ? 'Conectar' : 'Conectar ahora';
+        btn.disabled = false; btn.textContent = (item.requires_input || fields) ? 'Conectar' : 'Conectar ahora';
         if (!r.ok) return showToast(d.error || 'Error conectando MCP', 'err');
         if (inp) inp.value = '';
+        for (const el of fieldInputs) el.value = '';
         const ok = d.server && d.server.last_status === 'connected';
         showToast(ok ? `${item.name} conectado (${d.server.tool_count} herramientas)` : `${item.name} guardado (${d.server?.last_error || 'sin conexión'})`, ok ? 'ok' : 'err');
         loadMcps();
@@ -3624,17 +3736,131 @@ async function init() {
   loadSchedules();
   loadNotifications();
   loadMcps();
+  loadNodes();
   loadMemory();
   connectNotificationStream();
   startHeroTypewriter();
+}
+
+async function loadNodes() {
+  try {
+    const r = await fetch('/api/nodes');
+    if (!r.ok) return;
+    const d = await r.json();
+    state.nodes = d.nodes || [];
+    const online = state.nodes.filter(n => n.enabled && n.last_status === 'online').length;
+    if ($('nodesCount')) $('nodesCount').textContent = String(online || state.nodes.length);
+    renderNodes();
+  } catch (_) {}
+}
+
+function renderNodes() {
+  const box = $('nodesList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.nodes.length) {
+    box.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);font-size:13px;">Aún no hay nodos híbridos registrados. Añade tu portátil o PC con GPU arriba para correr modelos pesados en local guardando todo en este servidor.</div>';
+    return;
+  }
+  for (const n of state.nodes) {
+    const row = document.createElement('div');
+    row.className = 'item-row';
+    const isOnline = n.last_status === 'online';
+    const dotCls = isOnline ? 'loaded' : (n.last_status === 'offline' ? 'err' : '');
+    const statusBadge = isOnline
+      ? `<span class="tag-soft ok">Online · ${n.model_count || 0} modelos</span>`
+      : (n.last_status === 'offline' ? '<span class="tag-soft warn">Offline</span>' : '<span class="tag-soft">Sin probar</span>');
+    const modelsHtml = (n.models && n.models.length)
+      ? `<div class="tool-list">${n.models.map(m => `<span class="tool-badge">${escHtml(m)}@${escHtml(n.slug)}</span>`).join('')}</div>`
+      : '';
+    row.innerHTML = `
+      <div class="item-row-head">
+        <div class="item-row-title">
+          <span class="status-dot ${dotCls}"></span>
+          <strong>${escHtml(n.name)}</strong>
+          <span class="tool-badge">@${escHtml(n.slug)}</span>
+          ${statusBadge}
+        </div>
+        <div class="item-row-actions">
+          <label class="switch" title="Activar/desactivar nodo">
+            <input type="checkbox" ${n.enabled ? 'checked' : ''} class="node-toggle" />
+            <span class="slider"></span>
+          </label>
+          <button type="button" class="btn btn-sm node-test-btn">Probar</button>
+          <button type="button" class="btn btn-sm btn-danger node-del-btn" title="Eliminar">${ICONS.trash}</button>
+        </div>
+      </div>
+      <div class="item-row-sub">${escHtml(n.api_url)}</div>
+      ${n.last_error ? `<div class="err-box">${escHtml(n.last_error)}</div>` : ''}
+      ${modelsHtml}`;
+
+    row.querySelector('.node-toggle').onchange = async (e) => {
+      await fetch(`/api/nodes/${n.id}/toggle`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: e.target.checked }),
+      });
+      await loadNodes();
+      await refreshConfigOnly();
+    };
+    const testBtn = row.querySelector('.node-test-btn');
+    testBtn.onclick = async () => {
+      testBtn.disabled = true; testBtn.innerHTML = `${ICONS.loader}<span>Probando...</span>`;
+      const r = await fetch(`/api/nodes/${n.id}/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      testBtn.disabled = false; testBtn.textContent = 'Probar';
+      if (r.ok && d.node) {
+        const ok = d.node.last_status === 'online';
+        showToast(ok ? `Nodo ${d.node.name} online (${d.node.model_count} modelos)` : `Nodo ${d.node.name} sin respuesta`, ok ? 'ok' : 'err');
+        await loadNodes();
+        await refreshConfigOnly();
+      }
+    };
+    row.querySelector('.node-del-btn').onclick = async () => {
+      if (!confirm(`¿Eliminar el nodo híbrido «${n.name}»?`)) return;
+      await fetch(`/api/nodes/${n.id}`, { method: 'DELETE' });
+      showToast('Nodo eliminado');
+      await loadNodes();
+      await refreshConfigOnly();
+    };
+    box.appendChild(row);
+  }
 }
 
 // Event bindings
 $('navChat').onclick = () => resetToEmptyState({ keepProject: false });
 $('navScheduled').onclick = () => switchView('scheduled');
 $('navMcps').onclick = () => switchView('mcps');
+$('navNodes').onclick = () => switchView('nodes');
 $('navMemory').onclick = () => switchView('memory');
 $('navPrivacy').onclick = () => switchView('privacy');
+
+$('refreshNodesBtn').onclick = async () => {
+  await loadNodes();
+  await refreshConfigOnly();
+  showToast('Nodos comprobados');
+};
+$('saveNodeBtn').onclick = async () => {
+  const name = $('nodeNameInput').value.trim();
+  const api_url = $('nodeUrlInput').value.trim();
+  const api_key = $('nodeKeyInput').value.trim();
+  if (!name || !api_url) return showToast('Indica nombre y URL del nodo', 'err');
+  const btn = $('saveNodeBtn');
+  btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Probando...</span>`;
+  const r = await fetch('/api/nodes', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, api_url, api_key, auto_test: true }),
+  });
+  const d = await r.json();
+  btn.disabled = false; btn.textContent = 'Añadir y probar';
+  if (!r.ok) return showToast(d.error || 'Error guardando nodo', 'err');
+  $('nodeNameInput').value = '';
+  $('nodeUrlInput').value = '';
+  $('nodeKeyInput').value = '';
+  const ok = d.node && d.node.last_status === 'online';
+  showToast(ok ? `Nodo ${d.node.name} conectado (${d.node.model_count} modelos)` : `Nodo ${d.node.name} guardado (offline ahora)`, ok ? 'ok' : 'err');
+  await loadNodes();
+  await refreshConfigOnly();
+};
 
 $('exportDataBtn').onclick = async () => {
   const res = await fetch('/api/privacy/export');

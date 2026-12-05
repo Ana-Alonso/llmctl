@@ -390,6 +390,20 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     ),
                 ),
                 (
+                    "node [acción]",
+                    tr(
+                        "Modo híbrido: nodos remotos/portátil o puente SSH (ls, add, bridge, rm)",
+                        "Hybrid mode: remote/laptop nodes or SSH bridge (ls, add, bridge, rm)",
+                    ),
+                ),
+                (
+                    "push <modelo> [ssh]",
+                    tr(
+                        "Enviar un .gguf local al servidor tras comprobar si cabe en su hardware",
+                        "Push a local .gguf to a remote server after verifying hardware fit",
+                    ),
+                ),
+                (
                     "data [acción]",
                     tr(
                         "Control total de tus datos: ver rutas, exportar ZIP, importar o purgar",
@@ -1446,6 +1460,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mcp_add.add_argument(
         "--header", action="append", default=[], help="Cabecera HTTP K=V (repetible)"
     )
+    p_mcp_add.add_argument(
+        "--ssh",
+        dest="ssh_target",
+        default="",
+        help="Ejecutar el MCP Stdio en tu homelab vía SSH (ej: usuario@servidor)",
+    )
+    p_mcp_add.add_argument(
+        "--ssh-port",
+        dest="ssh_port",
+        type=int,
+        default=22,
+        help="Puerto SSH para --ssh (default: 22)",
+    )
     p_mcp_add.add_argument("--no-connect", action="store_true", help="Guardar sin probar conexión")
     p_mcp_con = mcp_sub.add_parser(
         "connect",
@@ -1518,6 +1545,113 @@ def _build_parser() -> argparse.ArgumentParser:
     p_not_set.add_argument("--discord-webhook", help="URL del Webhook de Discord")
     p_not_tst = not_sub.add_parser("test", parents=[shared], help="Enviar aviso de prueba")
     p_not_tst.add_argument("channel", choices=["telegram", "discord"])
+
+    # node (hybrid local + remote inference)
+    p_node = sub.add_parser(
+        "node",
+        parents=[shared],
+        help="Modo híbrido: gestionar nodos de inferencia (ls, add, test, on, off, rm, bridge)",
+    )
+    node_sub = p_node.add_subparsers(dest="node_cmd", metavar="<acción>")
+    node_sub.add_parser(
+        "ls", aliases=["list"], parents=[shared], help="Listar nodos híbridos registrados"
+    )
+    p_node_add = node_sub.add_parser(
+        "add", parents=[shared], help="Registrar un nodo de inferencia (ej: portátil con GPU)"
+    )
+    p_node_add.add_argument("name", help="Nombre corto del nodo (ej: portatil, gpu-casa)")
+    p_node_add.add_argument("url", help="URL API del nodo (ej: http://127.0.0.1:18081)")
+    p_node_add.add_argument(
+        "--key", dest="node_api_key", default="", help="API key Bearer opcional del nodo"
+    )
+    p_node_add.add_argument("--no-test", action="store_true", help="Guardar sin probar conexión")
+    p_node_tst = node_sub.add_parser(
+        "test", aliases=["connect"], parents=[shared], help="Probar conexión y listar modelos"
+    )
+    p_node_tst.add_argument("node_ref", help="Nombre, slug o ID del nodo")
+    p_node_on = node_sub.add_parser("on", parents=[shared], help="Activar un nodo híbrido")
+    p_node_on.add_argument("node_ref", help="Nombre, slug o ID del nodo")
+    p_node_off = node_sub.add_parser("off", parents=[shared], help="Desactivar un nodo híbrido")
+    p_node_off.add_argument("node_ref", help="Nombre, slug o ID del nodo")
+    p_node_rm = node_sub.add_parser("rm", parents=[shared], help="Eliminar un nodo híbrido")
+    p_node_rm.add_argument("node_ref", help="Nombre, slug o ID del nodo")
+    p_node_br = node_sub.add_parser(
+        "bridge",
+        parents=[shared],
+        help="Abrir puente SSH inverso para que el servidor use la GPU de este equipo",
+    )
+    p_node_br.add_argument(
+        "target", nargs="?", help="Destino SSH del servidor (ej: usuario@servidor)"
+    )
+    p_node_br.add_argument(
+        "--local-port",
+        type=int,
+        default=8081,
+        help="Puerto local de llama-server en este equipo (default: 8081)",
+    )
+    p_node_br.add_argument(
+        "--remote-port",
+        type=int,
+        default=18081,
+        help="Puerto loopback a abrir en el servidor remoto (default: 18081)",
+    )
+    p_node_br.add_argument("--ssh-port", type=int, help="Puerto SSH del servidor (default: 22)")
+
+    # push (verified local -> remote GGUF transfer)
+    p_push = sub.add_parser(
+        "push",
+        parents=[shared],
+        help="Comprobar hardware remoto y enviar un modelo .gguf local al servidor por SSH",
+    )
+    p_push.add_argument("target", help="Archivo .gguf, alias local en models.ini o nombre de app")
+    p_push.add_argument(
+        "ssh_target",
+        nargs="?",
+        help="Destino SSH del servidor (ej: usuario@servidor; usa homelab_ssh_target por defecto)",
+    )
+    p_push.add_argument("-n", "--name", help="Alias con el que registrarlo en el servidor")
+    p_push.add_argument("--mmproj", help="Archivo mmproj opcional para modelos de visión")
+    p_push.add_argument(
+        "--from",
+        dest="source_app",
+        choices=["ollama", "lmstudio", "jan"],
+        help="Resolver el modelo local desde Ollama, LM Studio o Jan",
+    )
+    p_push.add_argument(
+        "--remote-dir",
+        default="~/.local/share/llmctl/models",
+        help="Carpeta destino en el servidor remoto (default: ~/.local/share/llmctl/models)",
+    )
+    p_push.add_argument("--ssh-port", type=int, help="Puerto SSH del servidor (default: 22)")
+    p_push.add_argument("--ctx", type=int, help="Contexto a evaluar en la comprobación remota")
+    p_push.add_argument(
+        "--kv", choices=["f16", "q8_0", "q4_0"], help="Cuantización KV cache a evaluar"
+    )
+    p_push.add_argument(
+        "--gpu-only",
+        action="store_true",
+        help="Exigir que quepa al 100%% en la VRAM del servidor (sin offload a RAM/CPU)",
+    )
+    p_push.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Solo comprobar compatibilidad remota sin transferir archivos",
+    )
+    p_push.add_argument(
+        "--copy-only",
+        action="store_true",
+        help="Copiar los archivos sin ejecutar llmctl add/tune en el servidor",
+    )
+    p_push.add_argument(
+        "--force",
+        action="store_true",
+        help="Forzar la transferencia aunque el modelo no quepa en el servidor remoto",
+    )
+    p_push.add_argument(
+        "--no-restart",
+        action="store_true",
+        help="No reiniciar llama-server en el servidor tras registrar el modelo",
+    )
 
     # service management
     p_svc = sub.add_parser(
@@ -3691,9 +3825,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if not alias:
                 return 1
+            from llmctl.nodes import resolve_inference_target
+
+            chat_cfg, chat_alias, matched_node = resolve_inference_target(config, alias)
+            if matched_node is not None and not console.json_mode:
+                console.info(
+                    tr(
+                        "Modo híbrido: inferencia en «{n}» ({url}) · historial/memoria locales.",
+                        "Hybrid mode: inference on '{n}' ({url}) · local history/memory.",
+                        n=matched_node.name,
+                        url=matched_node.api_url,
+                    )
+                )
             return run_chat(
-                alias,
-                config,
+                chat_alias,
+                chat_cfg,
                 console,
                 prompt=" ".join(args.prompt).strip(),
                 system_prompt=args.system,
@@ -3999,6 +4145,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             from llmctl.cli_workspace import run_notify_cmd
 
             return run_notify_cmd(config, console, args)
+
+        if cmd == "node":
+            from llmctl.cli_workspace import run_node_cmd
+
+            return run_node_cmd(config, console, args)
+
+        if cmd == "push":
+            from llmctl.push import run_push_model
+
+            return run_push_model(
+                config,
+                console,
+                target=args.target,
+                ssh_target=args.ssh_target,
+                name=args.name,
+                mmproj=args.mmproj,
+                source_app=args.source_app,
+                remote_dir=args.remote_dir,
+                ssh_port=args.ssh_port,
+                ctx_size=args.ctx,
+                kv_type=args.kv,
+                gpu_only=bool(args.gpu_only),
+                check_only=bool(args.check_only),
+                copy_only=bool(args.copy_only),
+                force=bool(args.force),
+                no_restart=bool(args.no_restart),
+            )
 
         if cmd == "service":
             if args.action == "install" and (args.web_proxy or args.no_web_proxy):

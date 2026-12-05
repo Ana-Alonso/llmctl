@@ -111,6 +111,27 @@ def diagnose_error(message: str, *, context: str = "") -> str:
             "'llmctl on' to start it.",
         )
 
+    # HTML web page / invalid JSON-RPC returned by HTTP MCP URL
+    if (
+        "página web html" in low
+        or "html web page" in low
+        or "json-rpc inválida" in low
+        or "invalid json-rpc" in low
+    ):
+        return tr(
+            "Cómo solucionarlo: esa URL corresponde a una aplicación web normal (HTML), no a un "
+            "endpoint MCP JSON-RPC.\n"
+            "  • Para Nextcloud: usa la tarjeta «Nextcloud» del catálogo (conecta directo vía "
+            "'uvx nextcloud-mcp-server' con tu URL, usuario y App Password).\n"
+            "  • Para otros servicios HTTP: introduce la ruta exacta del servidor MCP "
+            "(ej: http://192.168.1.50:8000/mcp) y añade el Bearer Token si lo requiere.",
+            "How to fix: that URL serves a regular HTML web app, not a JSON-RPC MCP endpoint.\n"
+            "  • For Nextcloud: use the 'Nextcloud' catalog card (connects directly via "
+            "'uvx nextcloud-mcp-server' with your URL, username, and App Password).\n"
+            "  • For other HTTP services: enter the dedicated MCP endpoint URL "
+            "(e.g. http://192.168.1.50:8000/mcp) and add a Bearer token if required.",
+        )
+
     # Auth errors (401 / 403)
     if "http 401" in low or "http 403" in low or "unauthorized" in low or "forbidden" in low:
         if context == "mcp":
