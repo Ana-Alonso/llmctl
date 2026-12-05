@@ -2,6 +2,15 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.8.4] - 2026-12-05
+
+### Improved
+- **Rich Telegram HTML Formatting & Clean Notification Headers**:
+  - Removed raw `[OK]` / `[ERROR]` terminal prefixes from Telegram scheduled notifications; messages now open with a clean bold title (`<b>Title</b>`, or `⚠️ <b>Title</b>` on errors).
+  - Added a linear, ReDoS-free Markdown-to-Telegram-HTML converter (`markdown_to_telegram_html`) supporting **bold**, *italic*, ~~strikethrough~~, `inline code`, fenced code blocks, headings, clean `•` bullet lists, native `<blockquote>` quotes, clickable links, and safe HTML escaping (`<`, `>`, `&`).
+  - Long Telegram messages (>3900 chars) are split cleanly on paragraph boundaries instead of truncating mid-tag, with automatic clean plain-text fallback on HTTP 400.
+  - Browser Push previews and Discord embed footers also strip raw Markdown noise for cleaner readability.
+
 ## [0.8.3] - 2026-12-05
 
 ### Added
