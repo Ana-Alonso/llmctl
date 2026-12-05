@@ -40,6 +40,13 @@ from llmctl.config import (
     verify_web_password,
 )
 from llmctl.context_budget import fit_messages_to_context
+from llmctl.context_paths import (
+    browse_filesystem_entries,
+    build_folder_attachment_from_uploads,
+    default_allowed_roots,
+    extract_at_path_tokens,
+    load_any_path_spec,
+)
 from llmctl.exporter import build_docx_bytes
 from llmctl.hardware import detect_hardware
 from llmctl.history import (
@@ -72,6 +79,7 @@ from llmctl.mcp_client import (
     McpDuplicateError,
     McpError,
     McpServerConfig,
+    add_mcp_paths,
     build_openai_tools_from_mcps,
     call_mcp_tool,
     delete_mcp_server,
@@ -708,6 +716,26 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"nodes": node_summaries})
                 return
 
+            if path == "/api/fs/browse":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q_str = (qs.get("q") or [""])[0]
+                try:
+                    lim = max(1, min(60, int((qs.get("limit") or ["25"])[0])))
+                except ValueError:
+                    lim = 25
+                mcp_roots = [
+                    Path(a)
+                    for srv in load_mcp_servers(state.config)
+                    if srv.transport == "stdio"
+                    for a in srv.args
+                    if a.startswith(("/", "~"))
+                ]
+                entries = browse_filesystem_entries(
+                    q_str, limit=lim, allowed_roots=default_allowed_roots(mcp_roots)
+                )
+                self._send_json(HTTPStatus.OK, {"entries": entries, "query": q_str})
+                return
+
             if path == "/api/memory":
                 mem = load_user_memory(state.config)
                 self._send_json(HTTPStatus.OK, mem.to_dict())
@@ -1045,6 +1073,58 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"attachments": items})
                 return
 
+            if path == "/api/attachments/path":
+                raw_p = str(body.get("path") or "").strip()
+                if not raw_p:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing path"})
+                    return
+                mcp_roots = [
+                    Path(a)
+                    for srv in load_mcp_servers(state.config)
+                    if srv.transport == "stdio"
+                    for a in srv.args
+                    if a.startswith(("/", "~"))
+                ]
+                try:
+                    extracted = load_any_path_spec(
+                        raw_p,
+                        nodes=load_nodes(state.config),
+                        allowed_roots=default_allowed_roots(mcp_roots),
+                    )
+                except (ValueError, OSError, AttachmentError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                items = []
+                for att in extracted:
+                    summary = att.to_summary_dict()
+                    summary["id"] = state.store_attachment(att)
+                    if att.kind == "image" and att.data_url:
+                        summary["thumbnail_url"] = att.data_url
+                    items.append(summary)
+                self._send_json(HTTPStatus.OK, {"attachments": items})
+                return
+
+            if path == "/api/attachments/folder":
+                folder_name = str(body.get("folder_name") or "carpeta-local").strip()
+                files_list = body.get("files")
+                if not isinstance(files_list, list) or not files_list:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing files list"})
+                    return
+                try:
+                    extracted = build_folder_attachment_from_uploads(folder_name, files_list)
+                except (ValueError, AttachmentError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                items = []
+                for att in extracted:
+                    summary = att.to_summary_dict()
+                    summary["id"] = state.store_attachment(att)
+                    if att.kind == "image" and att.data_url:
+                        summary["thumbnail_url"] = att.data_url
+                    items.append(summary)
+                self._send_json(HTTPStatus.OK, {"attachments": items})
+                return
+
             if path == "/api/export":
                 md = str(body.get("markdown") or "")
                 fmt = str(body.get("format") or "md").strip().lower()
@@ -1320,6 +1400,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"server": srv_t.to_public_dict()})
                 return
 
+            m_mpaths = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)/paths$", path)
+            if m_mpaths:
+                raw_paths = body.get("paths") or body.get("path") or ""
+                try:
+                    srv_p = add_mcp_paths(state.config, m_mpaths.group(1), raw_paths)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if srv_p is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "MCP server not found"})
+                    return
+                if body.get("auto_connect", True):
+                    srv_p = test_and_discover_mcp(state.config, srv_p.id)
+                self._send_json(HTTPStatus.OK, {"server": srv_p.to_public_dict()})
+                return
+
             if path == "/api/nodes":
                 node_obj = InferenceNode(
                     id=str(body.get("id") or "").strip() or f"node_{uuid.uuid4().hex[:8]}",
@@ -1502,6 +1598,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     messages.insert(0, {"role": "system", "content": combined_sys})
 
             attachments = state.get_attachments(att_ids)
+            if messages and messages[-1]["role"] == "user":
+                raw_last = str(messages[-1].get("content") or "")
+                at_paths, cleaned_last = extract_at_path_tokens(raw_last)
+                if at_paths:
+                    active_nodes = load_nodes(state.config)
+                    inline_atts: list[Attachment] = []
+                    for pspec in at_paths:
+                        with contextlib.suppress(AttachmentError, OSError, ValueError):
+                            inline_atts.extend(load_any_path_spec(pspec, nodes=active_nodes))
+                    if inline_atts:
+                        attachments = [*attachments, *inline_atts]
+                        messages[-1]["content"] = cleaned_last or raw_last
             if attachments and messages and messages[-1]["role"] == "user":
                 last_text = str(messages[-1].get("content") or "")
                 text_parts = [last_text] if last_text.strip() else []

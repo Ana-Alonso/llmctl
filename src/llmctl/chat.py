@@ -17,6 +17,11 @@ from llmctl.attachments import AttachmentError, load_attachment_from_path
 from llmctl.cli_workspace import resolve_project_ref
 from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.context_budget import fit_messages_to_context
+from llmctl.context_paths import (
+    extract_at_path_tokens,
+    load_cli_path_spec,
+    load_path_as_attachments,
+)
 from llmctl.exporter import export_report
 from llmctl.history import build_project_context_prompt, record_chat_turn
 from llmctl.http_client import HttpError, request_json, stream_sse_json
@@ -28,6 +33,7 @@ from llmctl.mcp_client import (
     load_mcp_servers,
     parse_slash_mcp_command,
 )
+from llmctl.nodes import InferenceNode, load_nodes
 from llmctl.presets import list_presets
 from llmctl.research import run_research_cli
 from llmctl.troubleshoot import diagnose_error
@@ -86,28 +92,47 @@ def build_user_message(
     files: Sequence[Path] = (),
     images: Sequence[Path] = (),
     piped: str = "",
+    nodes: Sequence[InferenceNode] = (),
 ) -> dict[str, Any]:
-    """Assemble an OpenAI-compatible user message (plain string or multimodal content parts)."""
+    """Assemble an OpenAI-compatible user message (supporting @path, folders, and mixed paths)."""
     text_parts: list[str] = []
     image_data_urls: list[str] = []
-    if text.strip():
-        text_parts.append(text.strip())
+    at_paths, cleaned_text = extract_at_path_tokens(text)
+    body_text = cleaned_text if at_paths else text.strip()
+    if body_text:
+        text_parts.append(body_text)
+
     for fpath in files:
-        if not fpath.is_file():
+        exp = fpath.expanduser()
+        if not exp.exists():
             raise FileNotFoundError(
-                tr("Archivo no encontrado: {path}", "File not found: {path}", path=fpath)
+                tr("Archivo o carpeta no encontrada: {path}", "Path not found: {path}", path=fpath)
             )
         try:
-            loaded = load_attachment_from_path(fpath, render_scanned_pdf_images=True)
+            loaded = (
+                load_path_as_attachments(str(exp), render_scanned_pdf_images=True)
+                if exp.is_dir()
+                else load_attachment_from_path(exp, render_scanned_pdf_images=True)
+            )
         except AttachmentError:
-            body = fpath.read_text(encoding="utf-8", errors="replace").rstrip()
-            text_parts.append(f"[{fpath.name}]\n```\n{body}\n```")
+            if exp.is_dir():
+                raise
+            body = exp.read_text(encoding="utf-8", errors="replace").rstrip()
+            text_parts.append(f"[{exp.name}]\n```\n{body}\n```")
         else:
             for att in loaded:
                 if att.kind == "image" and att.data_url:
                     image_data_urls.append(att.data_url)
                 elif att.text:
                     text_parts.append(f"[{att.name}]\n```\n{att.text.rstrip()}\n```")
+
+    for spec in at_paths:
+        loaded = load_cli_path_spec(spec, nodes=nodes)
+        for att in loaded:
+            if att.kind == "image" and att.data_url:
+                image_data_urls.append(att.data_url)
+            elif att.text:
+                text_parts.append(f"[{att.name}]\n```\n{att.text.rstrip()}\n```")
     if piped.strip():
         text_parts.append(f"```\n{piped.rstrip()}\n```")
 
@@ -572,8 +597,9 @@ def run_chat(
                 files=files,
                 images=images,
                 piped=piped or "",
+                nodes=load_nodes(config),
             )
-        except (FileNotFoundError, OSError) as exc:
+        except (FileNotFoundError, OSError, AttachmentError) as exc:
             console.error(str(exc))
             return 1
         messages.append(user_msg)
@@ -626,12 +652,10 @@ def run_chat(
     )
     console.info(
         tr(
-            "Comandos: /help, /learn <hecho>, /<mcp> <consulta>, /attach <ruta>, "
-            "/research [--rigor 1..5] [tema], /save <archivo.md|.docx>, /model, /stats, "
-            "/think, /clear, /exit",
-            "Commands: /help, /learn <fact>, /<mcp> <query>, /attach <path>, "
-            "/research [--rigor 1..5] [topic], /save <file.md|.docx>, /model, /stats, "
-            "/think, /clear, /exit",
+            "Comandos: @ruta (adjuntar archivo/carpeta o usuario@equipo:/ruta), "
+            "/learn <hecho>, /<mcp> <consulta>, /attach <ruta>, /research, /help, /exit",
+            "Commands: @path (attach file/folder or user@host:/path), "
+            "/learn <fact>, /<mcp> <query>, /attach <path>, /research, /help, /exit",
         )
     )
 
@@ -854,16 +878,17 @@ def run_chat(
             console.info(tr("Prompt de sistema actualizado.", "System prompt updated."))
             continue
 
-        if pending_files:
-            try:
-                user_msg = build_user_message(user_input, files=tuple(pending_files))
-            except (FileNotFoundError, OSError) as exc:
-                console.error(str(exc))
-                continue
-            pending_files.clear()
-            messages.append(user_msg)
-        else:
-            messages.append({"role": "user", "content": user_input})
+        try:
+            user_msg = build_user_message(
+                user_input,
+                files=tuple(pending_files),
+                nodes=load_nodes(config),
+            )
+        except (FileNotFoundError, OSError, AttachmentError) as exc:
+            console.error(str(exc))
+            continue
+        pending_files.clear()
+        messages.append(user_msg)
         result = _send_turn(
             active_alias,
             messages,
