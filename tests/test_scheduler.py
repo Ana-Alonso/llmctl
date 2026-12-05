@@ -164,3 +164,50 @@ def test_scheduler_crud_execution_and_daemon_tick(
     assert scheduler.delete_scheduled_task(cfg, t_chat.id) is True
     assert scheduler.delete_scheduled_task(cfg, t_chat.id) is False
     assert scheduler.list_scheduled_runs(cfg, t_chat.id) == []
+
+
+def test_scheduler_persistent_db_survives_history_clear_and_migrates_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import sqlite3
+
+    from llmctl import history
+
+    cfg = _make_config(tmp_path)
+    # Seed legacy scheduled rows inside history.db before schedules.db exists
+    legacy_db = history.history_db_path(cfg)
+    legacy_db.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(legacy_db)) as conn:
+        conn.executescript(scheduler._SCHED_SCHEMA)
+        conn.execute(
+            """
+            INSERT INTO scheduled_tasks (
+                id, title, prompt, schedule_expr, schedule_label, mode, model,
+                rigor_level, depth, enabled, created_at
+            ) VALUES (
+                10, 'Tarea heredada', 'Hola legacy', '0 9 * * *', 'Diario · 09:00',
+                'chat', 'gemma-4', 3, 'standard', 1, '2026-12-01 09:00:00'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO scheduled_runs (id, task_id, ran_at, status, output_md, elapsed_s)
+            VALUES (20, 10, '2026-12-01 09:00:05', 'ok', 'Salida heredada', 0.4)
+            """
+        )
+        conn.commit()
+
+    assert not scheduler.schedules_db_path(cfg).exists()
+    tasks = scheduler.list_scheduled_tasks(cfg)
+    assert scheduler.schedules_db_path(cfg).exists()
+    assert len(tasks) == 1
+    assert tasks[0].title == "Tarea heredada"
+    runs = scheduler.list_scheduled_runs(cfg, tasks[0].id)
+    assert len(runs) == 1 and runs[0].output_md == "Salida heredada"
+
+    # Clearing history.db must NOT touch scheduled tasks or runs in schedules.db
+    history.clear_history(cfg)
+    assert len(scheduler.list_scheduled_tasks(cfg)) == 1
+    assert len(scheduler.list_scheduled_runs(cfg, tasks[0].id)) == 1

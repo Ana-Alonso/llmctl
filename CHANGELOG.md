@@ -2,6 +2,25 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.8.1] - 2026-12-05
+
+### Added
+- **Live VRAM Load & Unload Controls in Web UI**:
+  - New `POST /api/models/load` (via router `/models/load` with automatic 1-token `/v1/chat/completions` warm-load fallback) and `POST /api/models/unload` (single model or `all: true` via `try_api_unload`) endpoints, plus live GPU VRAM telemetry in `GET /api/config`.
+  - The Web UI model picker now displays a live GPU VRAM usage bar, a 1-click **Liberar VRAM** button, and per-model **Cargar / Descargar** buttons.
+- **Temporary Chats (`Chats temporales`)**:
+  - Toggle temporary chat mode from the topbar (`Temporal`) or `+` tools menu: dashed visual indicator, skips SQLite persistence (`ephemeral: true`), and resets cleanly on refresh or new chat.
+- **4-State Model Status Indicator (Yellow Warning State)**:
+  - Model status dots now turn **yellow (`warn`)** whenever the selected model is online but lacks capabilities or context for the active option (e.g. Deep Research without Vision+Tools+Thinking or `<16k ctx`, attached images without `Vision`, or connected MCP servers without `Tools`).
+- **Scalable Sidebar Pagination & Collapsible Accordions**:
+  - **Conversaciones** and **Informes Deep Research** now collapse independently, paginate (`limit`/`offset`/`total`/`has_more`) with `"Ver más (N más)"` / `"Menos"`, and perform debounced server-side SQLite search across all saved items.
+- **Dedicated Persistent Schedules Database (`schedules.db`)**:
+  - Scheduled tasks and execution runs are now stored in `<config_dir>/schedules.db` (`0600` permissions), immune to `llmctl history --clear`, with automatic one-time migration from legacy rows in `history.db`.
+
+### Fixed
+- **Stale `llama.cpp` WebUI on normal `F5` refresh**: added `Clear-Site-Data: "cache"` + `no-store` headers on `GET /`, a self-unregistering Service Worker kill-switch on `/sw.js`, `/service-worker.js`, and `/registerSW.js`, and client-side Service Worker & Cache Storage cleanup on startup so `F5` always loads `llmctl`.
+- Browser tab `<title>` simplified to strictly `llmctl`.
+
 ## [0.8.0] - 2026-12-04
 
 ### Added

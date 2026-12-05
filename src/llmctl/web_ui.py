@@ -32,8 +32,11 @@ from llmctl.attachments import (
 )
 from llmctl.config import LOOPBACK_HOSTS, AppConfig, normalize_api_root, parse_rigor_level
 from llmctl.exporter import build_docx_bytes
+from llmctl.hardware import detect_hardware
 from llmctl.history import (
     CONVERSATION_RETENTION_DAYS,
+    count_research_reports,
+    count_web_conversations,
     delete_research_report,
     delete_web_conversation,
     get_research_report,
@@ -87,9 +90,10 @@ from llmctl.scheduler import (
     execute_scheduled_task,
     list_scheduled_runs,
     list_scheduled_tasks,
+    schedules_db_path,
     toggle_scheduled_task,
 )
-from llmctl.service.base import build_server_argv
+from llmctl.service.base import build_server_argv, try_api_unload
 from llmctl.service.systemd import SystemdBackend
 from llmctl.tester import list_deep_research_models
 from llmctl.ui import Console
@@ -99,6 +103,38 @@ from llmctl.web_spa import FAVICON_SVG, SPA_HTML
 MAX_HTTP_BODY_BYTES = 26 * 1024 * 1024
 MAX_STORED_ATTACHMENTS = 50
 MAX_STORED_JOBS = 30
+
+_SW_KILLSWITCH_JS = (
+    "self.addEventListener('install', () => self.skipWaiting());\n"
+    "self.addEventListener('activate', (e) => {\n"
+    "  e.waitUntil((\n"
+    "    caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))\n"
+    "      .then(() => self.registration.unregister())\n"
+    "      .then(() => self.clients.matchAll({ type: 'window' }))\n"
+    "      .then((cs) => cs.forEach((c) => c.navigate(c.url)))\n"
+    "  ));\n"
+    "});\n"
+)
+
+
+def _compact_hardware_vram() -> dict[str, object]:
+    """Return lightweight GPU VRAM telemetry for the Web UI model manager."""
+    try:
+        hw = detect_hardware()
+        gpu_name = hw.gpus[0].name if hw.gpus else ""
+        used = hw.vram_used_gb
+        total = hw.vram_total_gb
+        pct = round((used / total) * 100, 1) if (used is not None and total > 0) else None
+        return {
+            "gpu_name": gpu_name,
+            "vram_total_gb": round(total, 2),
+            "vram_used_gb": round(used, 2) if used is not None else None,
+            "vram_pct": pct,
+            "unified_memory": hw.unified_memory,
+        }
+    except Exception:
+        return {"gpu_name": "", "vram_total_gb": 0.0, "vram_used_gb": None, "vram_pct": None}
+
 
 _LLAMA_PROXY_EXACT = frozenset(
     {
@@ -417,6 +453,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path in {"/sw.js", "/service-worker.js", "/registerSW.js"}:
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    _SW_KILLSWITCH_JS.encode("utf-8"),
+                    "application/javascript; charset=utf-8",
+                    extra_headers={
+                        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                        "Service-Worker-Allowed": "/",
+                    },
+                )
+                return
+
             if path in {"/", "/index.html"}:
                 html_bytes = SPA_HTML.encode("utf-8")
                 self._send_bytes(
@@ -424,7 +472,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     html_bytes,
                     "text/html; charset=utf-8",
                     extra_headers={
-                        "Cache-Control": "no-store, no-cache, must-revalidate",
+                        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                        "Pragma": "no-cache",
+                        "Expires": "0",
+                        "Clear-Site-Data": '"cache"',
                         "Content-Security-Policy": (
                             "default-src 'self'; "
                             "script-src 'unsafe-inline'; "
@@ -457,6 +508,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "upstream_url": state.upstream_url,
                         "proxy_enabled": state.proxy_enabled,
                         "server_reachable": reachable,
+                        "hardware": _compact_hardware_vram(),
                         "has_search_api_key": bool(state.config.search_api_key),
                         "supported_extensions": SUPPORTED_EXTENSIONS_DISPLAY,
                     },
@@ -470,6 +522,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     {
                         "tasks": [t.to_dict() for t in tasks],
                         "suggestions": SUGGESTED_TASK_TEMPLATES,
+                        "storage_path": str(schedules_db_path(state.config)),
                     },
                 )
                 return
@@ -490,11 +543,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/conversations":
                 q_term = (qs.get("q", [""])[0] or "").strip() or None
-                convs = list_web_conversations(state.config, limit=80, search=q_term)
+                try:
+                    limit = max(1, min(200, int(qs.get("limit", ["30"])[0])))
+                    offset = max(0, int(qs.get("offset", ["0"])[0]))
+                except ValueError:
+                    limit, offset = 30, 0
+                convs = list_web_conversations(
+                    state.config, limit=limit, offset=offset, search=q_term
+                )
+                total = count_web_conversations(state.config, search=q_term)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "conversations": [c.to_dict(include_messages=False) for c in convs],
+                        "total": total,
+                        "has_more": (offset + len(convs)) < total,
                         "retention_days": CONVERSATION_RETENTION_DAYS,
                     },
                 )
@@ -536,10 +599,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/research/history":
-                entries = list_research_reports(state.config, limit=30)
+                q_term = (qs.get("q", [""])[0] or "").strip() or None
+                try:
+                    limit = max(1, min(200, int(qs.get("limit", ["30"])[0])))
+                    offset = max(0, int(qs.get("offset", ["0"])[0]))
+                except ValueError:
+                    limit, offset = 30, 0
+                entries = list_research_reports(
+                    state.config, limit=limit, offset=offset, search=q_term
+                )
+                total = count_research_reports(state.config, search=q_term)
                 self._send_json(
                     HTTPStatus.OK,
-                    {"reports": [e.to_dict(include_report=False) for e in entries]},
+                    {
+                        "reports": [e.to_dict(include_report=False) for e in entries],
+                        "total": total,
+                        "has_more": (offset + len(entries)) < total,
+                    },
                 )
                 return
 
@@ -685,6 +761,108 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Empty markdown"})
                     return
                 self._send_report_download(md, title=title, subtitle=subtitle, fmt=fmt)
+                return
+
+            if path == "/api/models/load":
+                alias = str(body.get("model") or "").strip()
+                if not alias:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model alias"})
+                    return
+                load_url = f"{state.config.api_root}/models/load"
+                try:
+                    request_json(
+                        load_url,
+                        method="POST",
+                        payload={"model": alias},
+                        token=state.config.api_key,
+                        timeout=300.0,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "model": alias,
+                            "detail": tr(
+                                "Modelo {m} cargado en VRAM.",
+                                "Model {m} loaded into VRAM.",
+                                m=alias,
+                            ),
+                            "hardware": _compact_hardware_vram(),
+                        },
+                    )
+                    return
+                except HttpError as exc:
+                    if exc.status in {404, 405, 501}:
+                        try:
+                            request_json(
+                                state.config.chat_completions_url,
+                                method="POST",
+                                payload={
+                                    "model": alias,
+                                    "messages": [{"role": "user", "content": "hi"}],
+                                    "max_tokens": 1,
+                                    "stream": False,
+                                },
+                                token=state.config.api_key,
+                                timeout=300.0,
+                            )
+                            self._send_json(
+                                HTTPStatus.OK,
+                                {
+                                    "ok": True,
+                                    "model": alias,
+                                    "detail": tr(
+                                        "Modelo {m} cargado en VRAM.",
+                                        "Model {m} loaded into VRAM.",
+                                        m=alias,
+                                    ),
+                                    "hardware": _compact_hardware_vram(),
+                                },
+                            )
+                            return
+                        except HttpError as exc2:
+                            self._send_json(
+                                HTTPStatus.BAD_GATEWAY,
+                                {"ok": False, "error": str(exc2)},
+                            )
+                            return
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+                    return
+
+            if path == "/api/models/unload":
+                unload_all = bool(body.get("all", False))
+                alias = str(body.get("model") or "").strip()
+                if unload_all or not alias:
+                    ok, detail = try_api_unload(state.config, timeout=20.0)
+                    self._send_json(
+                        HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
+                        {"ok": ok, "detail": detail, "hardware": _compact_hardware_vram()},
+                    )
+                    return
+                unload_url = f"{state.config.api_root}/models/unload"
+                try:
+                    request_json(
+                        unload_url,
+                        method="POST",
+                        payload={"model": alias},
+                        token=state.config.api_key,
+                        timeout=20.0,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "model": alias,
+                            "detail": tr(
+                                "Modelo {m} descargado de VRAM.",
+                                "Model {m} unloaded from VRAM.",
+                                m=alias,
+                            ),
+                            "hardware": _compact_hardware_vram(),
+                        },
+                    )
+                except HttpError as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
                 return
 
             if path == "/api/chat":

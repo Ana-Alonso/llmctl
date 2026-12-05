@@ -624,3 +624,136 @@ def test_web_ui_favicon_schedules_mcps_and_chat_mcp_tools(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_web_ui_sw_killswitch_title_vram_and_pagination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from llmctl import history
+    from llmctl.http_client import HttpError
+
+    monkeypatch.setattr(web_ui, "check_json_endpoint", lambda *_a, **_k: (True, {"status": "ok"}))
+    srv, base, cfg = _setup_web_server(tmp_path)
+    try:
+        # 1. Exact tab title & anti-stale-cache headers + SW cleanup + temp chat + warn dot
+        with urllib.request.urlopen(f"{base}/", timeout=5.0) as resp:
+            html_body = resp.read().decode("utf-8")
+            assert resp.status == 200
+            assert "<title>llmctl</title>" in html_body
+            assert resp.headers.get("Clear-Site-Data") == '"cache"'
+            assert "no-store" in (resp.headers.get("Cache-Control") or "")
+            assert "navigator.serviceWorker" in html_body
+            assert "tempChatBtn" in html_body
+            assert "modelSuitability" in html_body
+            assert ".status-dot.warn" in html_body
+
+        # 2. Service Worker kill-switch endpoints
+        for sw_path in ("/sw.js", "/service-worker.js", "/registerSW.js"):
+            with urllib.request.urlopen(f"{base}{sw_path}", timeout=5.0) as resp:
+                js = resp.read().decode("utf-8")
+                assert resp.status == 200
+                assert "javascript" in (resp.headers.get("Content-Type") or "")
+                assert resp.headers.get("Service-Worker-Allowed") == "/"
+                assert "unregister()" in js
+
+        # 3. /api/config hardware telemetry & /api/schedules storage_path
+        st_c, cfg_data = _http_json(f"{base}/api/config")
+        assert st_c == 200
+        assert "hardware" in cfg_data
+        assert "vram_total_gb" in cfg_data["hardware"]
+
+        st_s, sched_data = _http_json(f"{base}/api/schedules")
+        assert st_s == 200
+        assert sched_data["storage_path"].endswith("schedules.db")
+
+        # 4. VRAM load & unload endpoints (direct, 404 fallback, single unload, unload all)
+        st_bad, _ = _http_json(f"{base}/api/models/load", method="POST", body={})
+        assert st_bad == 400
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def _fake_load_ok(url: str, **kwargs: Any) -> dict[str, Any]:
+            calls.append((url, kwargs.get("payload") or {}))
+            return {"status": "loaded"}
+
+        monkeypatch.setattr(web_ui, "request_json", _fake_load_ok)
+        st_ld, ld_body = _http_json(
+            f"{base}/api/models/load", method="POST", body={"model": "research-ready"}
+        )
+        assert st_ld == 200 and ld_body["ok"] is True
+        assert calls[-1][0].endswith("/models/load")
+
+        # Fallback to /v1/chat/completions on HTTP 404 from /models/load
+        def _fake_load_fallback(url: str, **kwargs: Any) -> dict[str, Any]:
+            calls.append((url, kwargs.get("payload") or {}))
+            if url.endswith("/models/load"):
+                raise HttpError("not found", url=url, status=404)
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        monkeypatch.setattr(web_ui, "request_json", _fake_load_fallback)
+        st_fb, fb_body = _http_json(
+            f"{base}/api/models/load", method="POST", body={"model": "plain"}
+        )
+        assert st_fb == 200 and fb_body["ok"] is True
+        assert calls[-1][0].endswith("/v1/chat/completions")
+
+        # Single model unload
+        monkeypatch.setattr(web_ui, "request_json", _fake_load_ok)
+        st_ul, ul_body = _http_json(
+            f"{base}/api/models/unload", method="POST", body={"model": "research-ready"}
+        )
+        assert st_ul == 200 and ul_body["ok"] is True
+        assert calls[-1][0].endswith("/models/unload")
+
+        # Unload all models
+        monkeypatch.setattr(web_ui, "try_api_unload", lambda *_a, **_k: (True, "VRAM freed"))
+        st_ua, ua_body = _http_json(f"{base}/api/models/unload", method="POST", body={"all": True})
+        assert st_ua == 200 and ua_body["ok"] is True
+        assert "VRAM freed" in ua_body["detail"]
+
+        # 5. Pagination & server-side search for conversations and research reports
+        for idx in range(5):
+            history.save_web_conversation(
+                cfg,
+                title=f"Tema clima {idx}" if idx % 2 == 0 else f"Proyecto código {idx}",
+                model="research-ready",
+                messages=[{"role": "user", "content": f"hola {idx}"}],
+            )
+            history.record_research_report(
+                cfg,
+                topic=f"Informe energía {idx}" if idx < 3 else f"Informe historia {idx}",
+                alias="research-ready",
+                rigor_level=4,
+                depth="standard",
+                provider="duckduckgo",
+                attachments_json="[]",
+                plan_json="{}",
+                sources_json="[]",
+                elapsed_s=1.0,
+                report_md=f"# Informe {idx}",
+            )
+
+        st_cv1, cv1 = _http_json(f"{base}/api/conversations?limit=2&offset=0")
+        assert st_cv1 == 200
+        assert len(cv1["conversations"]) == 2
+        assert cv1["total"] == 5
+        assert cv1["has_more"] is True
+
+        st_cvq, cvq = _http_json(f"{base}/api/conversations?limit=10&q=clima")
+        assert st_cvq == 200
+        assert cvq["total"] == 3
+        assert cvq["has_more"] is False
+
+        st_rh1, rh1 = _http_json(f"{base}/api/research/history?limit=2&offset=0")
+        assert st_rh1 == 200
+        assert len(rh1["reports"]) == 2
+        assert rh1["total"] == 5
+        assert rh1["has_more"] is True
+
+        st_rhq, rhq = _http_json(f"{base}/api/research/history?limit=10&q=energ")
+        assert st_rhq == 200
+        assert rhq["total"] == 3
+        assert rhq["has_more"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()
