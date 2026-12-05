@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import html
 import json
 import os
 import queue
@@ -156,31 +157,220 @@ def save_notification_settings(config: AppConfig, updates: dict[str, Any]) -> No
     return current
 
 
-def send_telegram_notification(
-    bot_token: str,
+def _format_inline_telegram_html(raw_line: str) -> str:
+    """Convert inline Markdown to Telegram-safe HTML using a linear O(n) scanner (ReDoS-free)."""
+    out: list[str] = []
+    n = len(raw_line)
+    i = 0
+    while i < n:
+        ch = raw_line[i]
+
+        # Inline code: `code`
+        if ch == "`":
+            end = raw_line.find("`", i + 1)
+            if end != -1 and end > i + 1:
+                out.append(f"<code>{html.escape(raw_line[i + 1 : end], quote=False)}</code>")
+                i = end + 1
+                continue
+
+        # Markdown link: [label](https://...)
+        if ch == "[":
+            close_b = raw_line.find("]", i + 1)
+            if close_b != -1 and close_b + 1 < n and raw_line[close_b + 1] == "(":
+                close_p = raw_line.find(")", close_b + 2)
+                if close_p != -1:
+                    label = raw_line[i + 1 : close_b]
+                    href = raw_line[close_b + 2 : close_p].strip()
+                    if href.lower().startswith(("http://", "https://")) and " " not in href:
+                        safe_href = html.escape(href, quote=True)
+                        safe_label = _format_inline_telegram_html(label)
+                        out.append(f'<a href="{safe_href}">{safe_label}</a>')
+                        i = close_p + 1
+                        continue
+
+        # Bold: **text** or __text__
+        if raw_line[i : i + 2] in {"**", "__"}:
+            delim = raw_line[i : i + 2]
+            end = raw_line.find(delim, i + 2)
+            if end != -1 and end > i + 2:
+                inner = _format_inline_telegram_html(raw_line[i + 2 : end])
+                out.append(f"<b>{inner}</b>")
+                i = end + 2
+                continue
+
+        # Strikethrough: ~~text~~
+        if raw_line[i : i + 2] == "~~":
+            end = raw_line.find("~~", i + 2)
+            if end != -1 and end > i + 2:
+                inner = _format_inline_telegram_html(raw_line[i + 2 : end])
+                out.append(f"<s>{inner}</s>")
+                i = end + 2
+                continue
+
+        # Italic: *text* (only when not surrounded by whitespace on opening)
+        if ch == "*" and i + 1 < n and not raw_line[i + 1].isspace():
+            end = raw_line.find("*", i + 1)
+            if end != -1 and end > i + 1 and not raw_line[end - 1].isspace():
+                inner = _format_inline_telegram_html(raw_line[i + 1 : end])
+                out.append(f"<i>{inner}</i>")
+                i = end + 1
+                continue
+
+        out.append(html.escape(ch, quote=False))
+        i += 1
+    return "".join(out)
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Render Markdown into clean, readable Telegram HTML (bold, italic, bullets, code, quotes)."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks: list[str] = []
+    i = 0
+    total = len(lines)
+    while i < total:
+        raw = lines[i]
+        stripped = raw.strip()
+
+        # Fenced code block: ```...```
+        if stripped.startswith("```"):
+            code_lines: list[str] = []
+            i += 1
+            while i < total and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            if i < total:
+                i += 1
+            code_body = html.escape("\n".join(code_lines), quote=False)
+            blocks.append(f"<pre><code>{code_body}</code></pre>")
+            continue
+
+        # Horizontal rule
+        if stripped in {"---", "***", "___"}:
+            blocks.append("──────────")
+            i += 1
+            continue
+
+        # Blockquote lines (> ...)
+        if stripped.startswith(">"):
+            quote_lines: list[str] = []
+            while i < total and lines[i].strip().startswith(">"):
+                q_txt = lines[i].strip().lstrip(">").strip()
+                quote_lines.append(_format_inline_telegram_html(q_txt))
+                i += 1
+            blocks.append("<blockquote>" + "\n".join(quote_lines) + "</blockquote>")
+            continue
+
+        # Headings (# .. ######)
+        if stripped.startswith("#"):
+            hashes = 0
+            while hashes < len(stripped) and stripped[hashes] == "#":
+                hashes += 1
+            if 1 <= hashes <= 6 and hashes < len(stripped) and stripped[hashes] == " ":
+                heading = stripped[hashes + 1 :].strip()
+                blocks.append(f"<b>{_format_inline_telegram_html(heading)}</b>")
+                i += 1
+                continue
+
+        # Unordered bullet list (- item / * item)
+        if len(stripped) >= 2 and stripped[0] in {"-", "*"} and stripped[1] == " ":
+            item_txt = stripped[2:].strip()
+            blocks.append(f"• {_format_inline_telegram_html(item_txt)}")
+            i += 1
+            continue
+
+        if not stripped:
+            blocks.append("")
+            i += 1
+            continue
+
+        blocks.append(_format_inline_telegram_html(raw.rstrip()))
+        i += 1
+
+    # Collapse excessive blank lines while preserving natural paragraph spacing
+    cleaned: list[str] = []
+    blanks = 0
+    for ln in blocks:
+        if not ln:
+            blanks += 1
+            if blanks <= 1 and cleaned:
+                cleaned.append("")
+        else:
+            blanks = 0
+            cleaned.append(ln)
+    return "\n".join(cleaned).strip()
+
+
+def _markdown_to_clean_plain(text: str) -> str:
+    """Strip noisy Markdown markers for plain-text fallback and browser push previews."""
+    lines: list[str] = []
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        st = raw.strip()
+        if st.startswith("```"):
+            continue
+        if st.startswith("#"):
+            st = st.lstrip("#").strip()
+        if len(st) >= 2 and st[0] in {"-", "*"} and st[1] == " ":
+            st = "• " + st[2:].strip()
+        st = st.replace("**", "").replace("__", "").replace("~~", "").replace("`", "")
+        lines.append(st)
+    return "\n".join(lines).strip()
+
+
+def _split_telegram_chunks(text: str, *, max_len: int = 3900) -> list[str]:
+    """Split a long Telegram message on paragraph/line boundaries so HTML tags stay intact."""
+    if len(text) <= max_len:
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    cur_len = 0
+    for para in text.split("\n\n"):
+        piece = para.strip()
+        if not piece:
+            continue
+        add_len = len(piece) + (2 if current else 0)
+        if cur_len + add_len <= max_len:
+            current.append(piece)
+            cur_len += add_len
+            continue
+        if current:
+            chunks.append("\n\n".join(current))
+            current = []
+            cur_len = 0
+        if len(piece) <= max_len:
+            current.append(piece)
+            cur_len = len(piece)
+        else:
+            for line in piece.split("\n"):
+                if cur_len + len(line) + 1 > max_len and current:
+                    chunks.append("\n".join(current))
+                    current = []
+                    cur_len = 0
+                if len(line) > max_len:
+                    chunks.append(line[: max_len - 3] + "...")
+                else:
+                    current.append(line)
+                    cur_len += len(line) + 1
+    if current:
+        chunks.append("\n\n".join(current))
+    return chunks or [text[: max_len - 3] + "..."]
+
+
+def _post_telegram_message(
+    url: str,
     chat_id: str,
+    text: str,
     *,
-    title: str,
-    body: str,
-    status: str = "ok",
-    timeout: float = 12.0,
-) -> tuple[bool, str]:
-    """Send a scheduled-task summary via Telegram Bot API (`sendMessage`)."""
-    token = bot_token.strip()
-    chat = chat_id.strip()
-    if not token or not chat:
-        return False, tr(
-            "Falta Bot Token o Chat ID de Telegram.",
-            "Missing Telegram Bot Token or Chat ID.",
-        )
-    prefix = "[OK]" if status == "ok" else "[ERROR]"
-    text = f"{prefix} {title}\n\n{body.strip()}"
-    if len(text) > 3900:
-        text = text[:3897] + "..."
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({"chat_id": chat, "text": text, "disable_web_page_preview": True}).encode(
-        "utf-8"
-    )
+    parse_mode: str | None,
+    timeout: float,
+) -> tuple[bool, int | None, str]:
+    body_obj: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": True,
+    }
+    if parse_mode:
+        body_obj["parse_mode"] = parse_mode
+    payload = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,
@@ -192,15 +382,75 @@ def send_telegram_notification(
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw) if raw.strip().startswith("{") else {"ok": True}
             if isinstance(data, dict) and data.get("ok") is False:
-                return False, str(data.get("description") or "Telegram API error")
-            return True, tr("Enviado por Telegram", "Sent via Telegram")
+                return (
+                    False,
+                    getattr(resp, "status", 400),
+                    str(data.get("description") or "Telegram API error"),
+                )
+            return (
+                True,
+                getattr(resp, "status", 200),
+                tr("Enviado por Telegram", "Sent via Telegram"),
+            )
     except urllib.error.HTTPError as exc:
         err_body = ""
         with contextlib.suppress(Exception):
             err_body = exc.read().decode("utf-8", errors="replace")
-        return False, f"Telegram HTTP {exc.code}: {err_body or exc.reason}"
+        return False, exc.code, f"Telegram HTTP {exc.code}: {err_body or exc.reason}"
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        return False, f"Telegram error: {exc}"
+        return False, None, f"Telegram error: {exc}"
+
+
+def send_telegram_notification(
+    bot_token: str,
+    chat_id: str,
+    *,
+    title: str,
+    body: str,
+    status: str = "ok",
+    timeout: float = 12.0,
+) -> tuple[bool, str]:
+    """Send a clean, well-formatted HTML message via Telegram Bot API (`sendMessage`)."""
+    token = bot_token.strip()
+    chat = chat_id.strip()
+    if not token or not chat:
+        return False, tr(
+            "Falta Bot Token o Chat ID de Telegram.",
+            "Missing Telegram Bot Token or Chat ID.",
+        )
+
+    clean_title = title.strip() or "llmctl"
+    safe_title = html.escape(clean_title, quote=False)
+    body_html = markdown_to_telegram_html(body.strip())
+    if status == "ok":
+        header_html = f"<b>{safe_title}</b>"
+        header_plain = clean_title
+    else:
+        err_note = tr("No se pudo completar la tarea", "Task could not be completed")
+        header_html = f"⚠️ <b>{safe_title}</b>\n<i>{html.escape(err_note, quote=False)}</i>"
+        header_plain = f"⚠️ {clean_title} — {err_note}"
+
+    full_html = f"{header_html}\n\n{body_html}" if body_html else header_html
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    chunks = _split_telegram_chunks(full_html)
+    for chunk in chunks:
+        ok, code, detail = _post_telegram_message(
+            url, chat, chunk, parse_mode="HTML", timeout=timeout
+        )
+        if not ok:
+            # If Telegram rejects HTML formatting (HTTP 400), retry once as clean plain text
+            if code == 400:
+                clean_body = _markdown_to_clean_plain(body.strip())
+                plain_full = f"{header_plain}\n\n{clean_body}" if clean_body else header_plain
+                for p_chunk in _split_telegram_chunks(plain_full):
+                    ok2, _c2, detail2 = _post_telegram_message(
+                        url, chat, p_chunk, parse_mode=None, timeout=timeout
+                    )
+                    if not ok2:
+                        return False, detail2
+                return True, tr("Enviado por Telegram", "Sent via Telegram")
+            return False, detail
+    return True, tr("Enviado por Telegram", "Sent via Telegram")
 
 
 def send_discord_notification(
@@ -232,7 +482,13 @@ def send_discord_notification(
                     "description": desc or "(sin contenido)",
                     "color": 0x34D399 if status == "ok" else 0xF87171,
                     "timestamp": datetime.now(UTC).isoformat(),
-                    "footer": {"text": f"llmctl · Programado ({status})"},
+                    "footer": {
+                        "text": (
+                            "llmctl · Programado"
+                            if status == "ok"
+                            else "llmctl · Error en tarea programada"
+                        )
+                    },
                 }
             ],
         },
@@ -307,7 +563,7 @@ def dispatch_task_notifications(
     """Notify all enabled channels (Browser SSE/Push, Telegram, Discord) after a task runs."""
     settings = load_notification_settings(config)
     active_bus = bus or _GLOBAL_BUS
-    preview = output_md.strip().replace("\n", " ")[:240]
+    preview = " ".join(_markdown_to_clean_plain(output_md).split())[:240]
     results: dict[str, dict[str, object]] = {}
 
     if settings.browser_push_enabled:

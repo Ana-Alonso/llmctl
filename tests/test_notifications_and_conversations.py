@@ -242,3 +242,106 @@ def test_web_ui_conversations_and_notifications_endpoints(
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_telegram_html_formatting_chunking_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    sample_md = (
+        "## Guía rápida\n\n"
+        "Necesito saber **en qué ciudad estás** y *condiciones*.\n\n"
+        "🌡️ **< 10 °C**\n"
+        "- Abrigo grueso & bufanda\n"
+        "- Botas ~~viejas~~ nuevas\n\n"
+        "> Lleva paraguas si llovizna\n\n"
+        "Usa `llmctl top` o visita [tiempo](https://example.com/clima).\n\n"
+        "```bash\necho '<ok>'\n```\n\n"
+        "---"
+    )
+    rendered = notifications.markdown_to_telegram_html(sample_md)
+    assert "<b>Guía rápida</b>" in rendered
+    assert "<b>en qué ciudad estás</b>" in rendered
+    assert "<i>condiciones</i>" in rendered
+    assert "🌡️ <b>&lt; 10 °C</b>" in rendered
+    assert "• Abrigo grueso &amp; bufanda" in rendered
+    assert "<s>viejas</s>" in rendered
+    assert "<blockquote>Lleva paraguas si llovizna</blockquote>" in rendered
+    assert "<code>llmctl top</code>" in rendered
+    assert '<a href="https://example.com/clima">tiempo</a>' in rendered
+    assert "<pre><code>echo '&lt;ok&gt;'</code></pre>" in rendered
+    assert "**" not in rendered
+
+    sent: list[dict[str, Any]] = []
+
+    class _OkResp:
+        status = 200
+
+        def __enter__(self) -> _OkResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+    def _capture(req: Any, *args: Any, **kwargs: Any) -> Any:
+        sent.append(json.loads(req.data.decode("utf-8")))
+        return _OkResp()
+
+    monkeypatch.setattr(notifications.urllib.request, "urlopen", _capture)
+
+    # 1. Clean HTML send without [OK]
+    ok, _ = notifications.send_telegram_notification(
+        "123:ABC", "999", title="Prueba", body=sample_md, status="ok"
+    )
+    assert ok is True
+    assert len(sent) == 1
+    assert sent[0]["parse_mode"] == "HTML"
+    assert sent[0]["text"].startswith("<b>Prueba</b>\n\n")
+    assert "[OK]" not in sent[0]["text"]
+
+    # 2. Error message uses clean warning header (no [ERROR])
+    sent.clear()
+    ok_e, _ = notifications.send_telegram_notification(
+        "123:ABC", "999", title="Prueba", body="Timeout", status="error"
+    )
+    assert ok_e is True
+    assert "[ERROR]" not in sent[0]["text"]
+    assert "⚠️ <b>Prueba</b>" in sent[0]["text"]
+
+    # 3. Long message splits cleanly into multiple Telegram messages
+    sent.clear()
+    long_body = "\n\n".join(f"Párrafo **{idx}**: " + ("texto " * 60) for idx in range(15))
+    ok_l, _ = notifications.send_telegram_notification(
+        "123:ABC", "999", title="Informe largo", body=long_body, status="ok"
+    )
+    assert ok_l is True
+    assert len(sent) >= 2
+    assert all(len(m["text"]) <= 3950 for m in sent)
+
+    # 4. HTTP 400 HTML error triggers clean plain-text fallback (no ** or [OK])
+    sent.clear()
+    attempt = {"n": 0}
+
+    def _fail_html_once(req: Any, *args: Any, **kwargs: Any) -> Any:
+        payload = json.loads(req.data.decode("utf-8"))
+        sent.append(payload)
+        attempt["n"] += 1
+        if attempt["n"] == 1 and payload.get("parse_mode") == "HTML":
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(b"can't parse entities")
+            )
+        return _OkResp()
+
+    monkeypatch.setattr(notifications.urllib.request, "urlopen", _fail_html_once)
+    ok_fb, _ = notifications.send_telegram_notification(
+        "123:ABC", "999", title="Prueba", body="Hola **mundo**\n- Uno", status="ok"
+    )
+    assert ok_fb is True
+    assert len(sent) == 2
+    assert sent[0].get("parse_mode") == "HTML"
+    assert "parse_mode" not in sent[1]
+    assert "**" not in sent[1]["text"]
+    assert "[OK]" not in sent[1]["text"]
+    assert "• Uno" in sent[1]["text"]
