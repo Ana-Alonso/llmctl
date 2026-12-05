@@ -33,7 +33,7 @@
 | Comando | Descripción |
 | :--- | :--- |
 | `llmctl web` | Abre la Web UI local (`--port`, `--host`, `--proxy`, `--start-server`, `--no-open`). |
-| `llmctl chat [alias] [prompt]` | Chat en terminal con SSE, `--image`, `-f archivo`, `--no-think`, auto-chunking de contexto largo y soporte de pipes. |
+| `llmctl chat [alias] [prompt]` | Chat en terminal con SSE, `--image`, `-f archivo`, `--project <nombre>`, `--ephemeral`, `/learn`, `/<mcp>`, auto-chunking y pipes. |
 | `llmctl research [alias] "<tema>"` | Deep Research multimodal (PDF/DOCX/XLSX/PPTX/EPUB/imágenes, rigor `--rigor 1..5`, `--out informe.docx`, `--local-only`). |
 | `llmctl cmd "<tarea>"` | Asistente de comandos shell en lenguaje natural con confirmación previa. |
 | `llmctl history` | Consulta historial local SQLite de chats y benchmarks (`--bench`, `--search`, `--clear`). |
@@ -67,6 +67,12 @@
 | `llmctl --set-homelab` | Asistente de modo servidor local (LAN/Tailscale, login PBKDF2 opcional, SSH). |
 | `llmctl tunnel [user@host]` | Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab. |
 | `llmctl data info\|export\|import\|purge` | Inventario de archivos locales, backup/restauración `.zip` y borrado físico en cascada. |
+| `llmctl learn "<dato>" [-c cat]` | Guarda un recuerdo en tu memoria personal (también disponible como `/learn` en Web UI y chat). |
+| `llmctl memory ls\|add\|rm\|clear\|on\|off` | Gestiona los recuerdos de tu memoria personal y el aprendizaje automático. |
+| `llmctl project ls\|create\|show\|edit\|rm` | Gestiona proyectos aislados (con `--file` para cargar instrucciones desde archivo). |
+| `llmctl mcp ls\|catalog\|add\|connect\|on\|off\|rm` | Gestiona conectores MCP (Stdio y HTTP) e invócalos con `/<mcp>` en el chat. |
+| `llmctl schedule ls\|add\|run\|runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas y su historial desde el terminal. |
+| `llmctl notify show\|set\|test` | Configura y prueba avisos por Telegram o Discord. |
 | `llmctl service install\|uninstall\|info` | Gestiona el servicio del SO (`systemd`, `launchd` o proceso; `--web-proxy`). |
 | `llmctl profile list\|set\|use\|rm` | Gestiona perfiles locales y remotos (con API key). |
 | `llmctl server install\|update\|status` | Instala o actualiza binarios oficiales de `llama.cpp`. |

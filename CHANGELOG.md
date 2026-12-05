@@ -2,6 +2,21 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.13.0] - 2026-12-05
+
+### Added
+- **`/learn` Command in Web UI & CLI for User Context Memory**:
+  - Type `/learn <fact>` or `/learn [preferencia|perfil|tecnologia|proyecto|contexto] <fact>` in either Web UI chat (with `/` autocomplete) or terminal `llmctl chat` to immediately save a personal memory fact into `user_memory.json` without extra model latency.
+  - Type bare `/learn` after a chat turn to extract durable facts from the current conversation on demand.
+  - Added top-level CLI shortcut `llmctl learn "<fact>" [-c category]`.
+- **Full Web UI ↔ CLI Feature Alignment (`cli_workspace.py`)**:
+  - `llmctl memory ls|add|rm|clear|on|off` — manage learned user context from the terminal.
+  - `llmctl project ls|create|show|edit|rm` — manage isolated projects from the terminal, including `--file` instructions loading (`.md`, `.txt`, `.pdf`, `.docx`, etc.).
+  - `llmctl mcp ls|catalog|add|connect|on|off|rm` — manage Stdio/HTTP MCP connectors from the terminal, plus `/<mcp>` invocation inside `llmctl chat`.
+  - `llmctl schedule ls|add|run|runs|clear-runs|on|off|rm` — manage and trigger scheduled tasks from the terminal.
+  - `llmctl notify show|set|test` — configure and test Telegram/Discord notifications from the terminal.
+  - `llmctl chat --project <name|id>` and `llmctl chat --ephemeral` (temporary chat that skips history and user memory).
+
 ## [0.12.0] - 2026-12-05
 
 ### Added

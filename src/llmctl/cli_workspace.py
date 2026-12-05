@@ -1,0 +1,767 @@
+"""CLI handlers aligning Web UI features with terminal workflows (memory/project/mcp/schedule)."""
+
+from __future__ import annotations
+
+import argparse
+import shlex
+import uuid
+from pathlib import Path
+from typing import Any
+
+from llmctl.attachments import AttachmentError, load_attachment_from_path
+from llmctl.config import AppConfig
+from llmctl.history import (
+    create_project,
+    delete_project,
+    get_project,
+    list_projects,
+    list_web_conversations,
+    update_project,
+)
+from llmctl.i18n import tr
+from llmctl.mcp_client import (
+    McpDuplicateError,
+    McpServerConfig,
+    delete_mcp_server,
+    list_popular_mcp_catalog,
+    load_mcp_servers,
+    save_mcp_server,
+    slugify_mcp_name,
+    test_and_discover_mcp,
+    toggle_mcp_server,
+)
+from llmctl.notifications import (
+    load_notification_settings,
+    save_notification_settings,
+    send_discord_notification,
+    send_telegram_notification,
+)
+from llmctl.scheduler import (
+    build_schedule_expr,
+    clear_scheduled_runs,
+    create_scheduled_task,
+    delete_scheduled_task,
+    execute_scheduled_task,
+    get_scheduled_task,
+    list_scheduled_runs,
+    list_scheduled_tasks,
+    toggle_scheduled_task,
+)
+from llmctl.ui import Console
+from llmctl.user_context import (
+    add_user_fact,
+    clear_user_memory,
+    delete_user_fact,
+    load_user_memory,
+    set_user_memory_enabled,
+)
+
+
+def resolve_project_ref(config: AppConfig, ref: str) -> Any:
+    """Resolve a project by exact id or case-insensitive name."""
+    target = ref.strip()
+    if not target:
+        return None
+    by_id = get_project(config, target)
+    if by_id is not None:
+        return by_id
+    low = target.lower()
+    for p in list_projects(config):
+        if p.name.strip().lower() == low:
+            return p
+    return None
+
+
+def _resolve_mcp_ref(config: AppConfig, ref: str) -> McpServerConfig | None:
+    target = ref.strip()
+    if not target:
+        return None
+    low = target.lower()
+    for srv in load_mcp_servers(config):
+        if srv.id == target or srv.name.strip().lower() == low or slugify_mcp_name(srv.name) == low:
+            return srv
+    return None
+
+
+def _read_instructions_file(file_path: str) -> str:
+    path = Path(file_path).expanduser()
+    if not path.is_file():
+        raise ValueError(tr("Archivo no encontrado: {p}", "File not found: {p}", p=path))
+    lower = path.name.lower()
+    plain_exts = (".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".csv", ".ini", ".toml")
+    if lower.endswith(plain_exts):
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    try:
+        atts = load_attachment_from_path(path)
+    except AttachmentError as exc:
+        raise ValueError(str(exc)) from exc
+    return "\n\n".join(a.text.strip() for a in atts if a.text.strip())
+
+
+def _parse_kv_pairs(items: list[str] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in items or []:
+        if "=" in raw:
+            k, v = raw.split("=", 1)
+            k = k.strip()
+            if k:
+                out[k] = v.strip()
+    return out
+
+
+# ── Memory & /learn ──────────────────────────────────────────────────────────
+
+
+def run_learn_cmd(
+    config: AppConfig,
+    console: Console,
+    *,
+    text: str,
+    category: str = "contexto",
+) -> int:
+    """Shortcut `llmctl learn "<fact>"` to save a fact into user_memory.json."""
+    fact = add_user_fact(config, text, category=category)
+    if fact is None:
+        if console.json_mode:
+            console.emit_json({"ok": False, "duplicate_or_empty": True})
+        else:
+            console.warn(
+                tr(
+                    "Recuerdo vacío o ya existente en tu memoria personal.",
+                    "Fact is empty or already exists in your user memory.",
+                )
+            )
+        return 0
+    if console.json_mode:
+        console.emit_json({"ok": True, "fact": fact.to_dict()})
+    else:
+        console.ok(
+            tr(
+                "Guardado en tu memoria personal ([{cat}]): {txt}",
+                "Saved to your user memory ([{cat}]): {txt}",
+                cat=fact.category,
+                txt=fact.text,
+            )
+        )
+    return 0
+
+
+def run_memory_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl memory [ls|add|rm|clear|on|off]`."""
+    action = getattr(args, "memory_cmd", None) or "ls"
+
+    if action in {"ls", "list"}:
+        store = load_user_memory(config)
+        if console.json_mode:
+            console.emit_json(store.to_dict())
+            return 0
+        state_lbl = tr("activo", "enabled") if store.enabled else tr("pausado", "paused")
+        console.header(tr("Memoria del usuario ({st})", "User memory ({st})", st=state_lbl))
+        if not store.facts:
+            console.info(
+                tr(
+                    'No hay recuerdos guardados. Añade uno con: llmctl learn "<dato>"',
+                    'No memory facts stored yet. Add one with: llmctl learn "<fact>"',
+                )
+            )
+            return 0
+        rows = [[f.id, f.category, f.text] for f in store.facts]
+        console.print_table(["ID", tr("CATEGORÍA", "CATEGORY"), tr("RECUERDO", "FACT")], rows)
+        return 0
+
+    if action == "add":
+        joined = " ".join(args.text).strip()
+        return run_learn_cmd(config, console, text=joined, category=args.category)
+
+    if action == "rm":
+        removed = delete_user_fact(config, args.fact_id)
+        if console.json_mode:
+            console.emit_json({"ok": removed, "deleted": removed, "id": args.fact_id})
+            return 0 if removed else 1
+        if removed:
+            console.ok(tr("Recuerdo eliminado.", "Memory fact deleted."))
+            return 0
+        console.error(tr("No se encontró ese ID de recuerdo.", "Memory fact ID not found."))
+        return 1
+
+    if action == "clear":
+        if (
+            not console.assume_yes
+            and not console.json_mode
+            and not console.confirm(
+                tr("¿Vaciar toda la memoria del usuario?", "Clear all user memory facts?"),
+                default=False,
+            )
+        ):
+            return 0
+        cleared = clear_user_memory(config)
+        if console.json_mode:
+            console.emit_json({"ok": True, "cleared": cleared})
+        else:
+            console.ok(
+                tr(
+                    "Memoria vaciada ({n} recuerdos eliminados).",
+                    "User memory cleared ({n} facts removed).",
+                    n=cleared,
+                )
+            )
+        return 0
+
+    if action in {"on", "off"}:
+        enabled = action == "on"
+        store = set_user_memory_enabled(config, enabled)
+        if console.json_mode:
+            console.emit_json({"ok": True, "enabled": store.enabled})
+        else:
+            console.ok(
+                tr(
+                    "Aprendizaje automático activado.",
+                    "Automatic memory learning enabled.",
+                )
+                if enabled
+                else tr(
+                    "Aprendizaje automático pausado.",
+                    "Automatic memory learning paused.",
+                )
+            )
+        return 0
+
+    return 1
+
+
+# ── Projects ─────────────────────────────────────────────────────────────────
+
+
+def run_project_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl project [ls|create|show|edit|rm]`."""
+    action = getattr(args, "project_cmd", None) or "ls"
+
+    if action in {"ls", "list"}:
+        projects = list_projects(config)
+        if console.json_mode:
+            console.emit_json({"projects": [p.to_dict() for p in projects]})
+            return 0
+        console.header(tr("Proyectos aislados", "Isolated projects"))
+        if not projects:
+            console.info(
+                tr(
+                    'No hay proyectos aún. Crea uno con: llmctl project create "Nombre"',
+                    'No projects yet. Create one with: llmctl project create "Name"',
+                )
+            )
+            return 0
+        rows = [
+            [p.id, p.name, str(p.conversation_count), (p.description or "-")[:50]] for p in projects
+        ]
+        console.print_table(
+            ["ID", tr("NOMBRE", "NAME"), "CHATS", tr("DESCRIPCIÓN", "DESCRIPTION")], rows
+        )
+        return 0
+
+    if action == "create":
+        instructions = str(args.instructions or "").strip()
+        if args.instructions_file:
+            try:
+                file_txt = _read_instructions_file(args.instructions_file)
+            except ValueError as exc:
+                console.error(str(exc))
+                return 1
+            instructions = f"{instructions}\n\n{file_txt}".strip() if instructions else file_txt
+        try:
+            proj = create_project(
+                config,
+                name=args.name,
+                description=args.description or "",
+                instructions=instructions,
+                color=args.color or "#6ea8fe",
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "project": proj.to_dict()})
+        else:
+            console.ok(
+                tr(
+                    'Proyecto «{name}» creado (id: {pid}). Usa: llmctl chat --project "{name}"',
+                    "Project '{name}' created (id: {pid}). Use: llmctl chat --project \"{name}\"",
+                    name=proj.name,
+                    pid=proj.id,
+                )
+            )
+        return 0
+
+    if action == "show":
+        proj = resolve_project_ref(config, args.project_ref)
+        if proj is None:
+            console.error(tr("Proyecto no encontrado.", "Project not found."))
+            return 1
+        convs = list_web_conversations(config, limit=50, project_id=proj.id)
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "project": proj.to_dict(),
+                    "conversations": [c.to_dict(include_messages=False) for c in convs],
+                }
+            )
+            return 0
+        console.header(f"{proj.name} ({proj.id})")
+        console.info(f"Color: {proj.color} · Chats: {len(convs)}")
+        if proj.description:
+            console.info(f"Descripción: {proj.description}")
+        if proj.instructions:
+            console.info(f"Instrucciones:\n{proj.instructions}")
+        if convs:
+            rows = [[c.id, c.title[:48], c.model, str(len(c.messages))] for c in convs]
+            console.print_table(["ID", tr("TÍTULO", "TITLE"), "MODEL", "MSGS"], rows)
+        return 0
+
+    if action == "edit":
+        proj = resolve_project_ref(config, args.project_ref)
+        if proj is None:
+            console.error(tr("Proyecto no encontrado.", "Project not found."))
+            return 1
+        inst_val = args.instructions
+        if args.instructions_file:
+            try:
+                file_txt = _read_instructions_file(args.instructions_file)
+            except ValueError as exc:
+                console.error(str(exc))
+                return 1
+            inst_val = f"{inst_val}\n\n{file_txt}".strip() if inst_val else file_txt
+        updated = update_project(
+            config,
+            proj.id,
+            name=args.name,
+            description=args.description,
+            instructions=inst_val,
+            color=args.color,
+        )
+        if updated is None:
+            console.error(tr("No se pudo actualizar el proyecto.", "Could not update project."))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "project": updated.to_dict()})
+        else:
+            console.ok(tr("Proyecto «{n}» actualizado.", "Project '{n}' updated.", n=updated.name))
+        return 0
+
+    if action == "rm":
+        proj = resolve_project_ref(config, args.project_ref)
+        if proj is None:
+            console.error(tr("Proyecto no encontrado.", "Project not found."))
+            return 1
+        if (
+            not console.assume_yes
+            and not console.json_mode
+            and not console.confirm(
+                tr(
+                    "¿Eliminar el proyecto «{n}» y todas sus conversaciones?",
+                    "Delete project '{n}' and all its conversations?",
+                    n=proj.name,
+                ),
+                default=False,
+            )
+        ):
+            return 0
+        deleted = delete_project(config, proj.id)
+        if console.json_mode:
+            console.emit_json({"ok": deleted, "deleted": deleted, "id": proj.id})
+        else:
+            console.ok(tr("Proyecto eliminado de BBDD y contextos.", "Project deleted from DB."))
+        return 0 if deleted else 1
+
+    return 1
+
+
+# ── MCP Connectors ───────────────────────────────────────────────────────────
+
+
+def run_mcp_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl mcp [ls|catalog|add|connect|on|off|rm]`."""
+    action = getattr(args, "mcp_cmd", None) or "ls"
+
+    if action in {"ls", "list"}:
+        servers = load_mcp_servers(config)
+        if console.json_mode:
+            console.emit_json({"servers": [s.to_public_dict() for s in servers]})
+            return 0
+        console.header(tr("Conectores MCP configurados", "Configured MCP connectors"))
+        if not servers:
+            console.info(
+                tr(
+                    "No hay conectores MCP. Mira el catálogo con: llmctl mcp catalog",
+                    "No MCP connectors configured. Browse catalog with: llmctl mcp catalog",
+                )
+            )
+            return 0
+        rows = [
+            [
+                s.id,
+                s.name,
+                f"/{slugify_mcp_name(s.name)}",
+                s.transport.upper(),
+                s.last_status,
+                str(len(s.cached_tools)),
+            ]
+            for s in servers
+        ]
+        console.print_table(
+            ["ID", tr("NOMBRE", "NAME"), "SLASH", "TIPO", tr("ESTADO", "STATUS"), "TOOLS"], rows
+        )
+        return 0
+
+    if action == "catalog":
+        cat = list_popular_mcp_catalog()
+        if console.json_mode:
+            console.emit_json({"catalog": cat})
+            return 0
+        console.header(
+            tr("Catálogo de MCPs personales y Homelab", "Personal & Homelab MCP catalog")
+        )
+        rows = [
+            [
+                str(c["name"]),
+                str(c["category"]),
+                str(c["transport"]).upper(),
+                "OK" if c["runtime_available"] else "FALTA",
+                str(c["description"])[:60],
+            ]
+            for c in cat
+        ]
+        console.print_table(
+            [tr("NOMBRE", "NAME"), tr("CATEGORÍA", "CATEGORY"), "TIPO", "RUNTIME", "INFO"], rows
+        )
+        return 0
+
+    if action == "add":
+        transport = "http" if args.url else "stdio"
+        raw_args = shlex.split(args.mcp_args) if args.mcp_args else []
+        srv = McpServerConfig(
+            id=f"mcp_{uuid.uuid4().hex[:8]}",
+            name=args.name.strip(),
+            transport=transport,
+            command=(args.mcp_command or "").strip(),
+            args=raw_args,
+            url=(args.url or "").strip(),
+            env=_parse_kv_pairs(args.env),
+            headers=_parse_kv_pairs(args.header),
+            enabled=True,
+        )
+        try:
+            saved = save_mcp_server(config, srv)
+        except (ValueError, McpDuplicateError) as exc:
+            console.error(str(exc))
+            return 1
+        if not args.no_connect:
+            saved = test_and_discover_mcp(config, saved.id)
+        if console.json_mode:
+            console.emit_json({"ok": True, "server": saved.to_public_dict()})
+            return 0
+        if saved.last_status == "connected":
+            console.ok(
+                tr(
+                    "MCP «{n}» conectado ({k} herramientas). Invócalo con /{slug}",
+                    "MCP '{n}' connected ({k} tools). Invoke with /{slug}",
+                    n=saved.name,
+                    k=len(saved.cached_tools),
+                    slug=slugify_mcp_name(saved.name),
+                )
+            )
+        elif saved.last_error:
+            console.warn(
+                f"MCP «{saved.name}» guardado, pero falló la conexión:\n{saved.last_error}"
+            )
+        else:
+            console.ok(tr("MCP «{n}» guardado.", "MCP '{n}' saved.", n=saved.name))
+        return 0
+
+    if action in {"connect", "test"}:
+        srv = _resolve_mcp_ref(config, args.mcp_ref)
+        if srv is None:
+            console.error(tr("Conector MCP no encontrado.", "MCP connector not found."))
+            return 1
+        updated = test_and_discover_mcp(config, srv.id)
+        if console.json_mode:
+            console.emit_json(
+                {"ok": updated.last_status == "connected", "server": updated.to_public_dict()}
+            )
+            return 0 if updated.last_status == "connected" else 1
+        if updated.last_status == "connected":
+            console.ok(
+                tr(
+                    "MCP «{n}» conectado ({k} herramientas).",
+                    "MCP '{n}' connected ({k} tools).",
+                    n=updated.name,
+                    k=len(updated.cached_tools),
+                )
+            )
+            return 0
+        console.error(updated.last_error or tr("No se pudo conectar.", "Connection failed."))
+        return 1
+
+    if action in {"on", "off"}:
+        srv = _resolve_mcp_ref(config, args.mcp_ref)
+        if srv is None:
+            console.error(tr("Conector MCP no encontrado.", "MCP connector not found."))
+            return 1
+        toggled = toggle_mcp_server(config, srv.id, action == "on")
+        if console.json_mode:
+            console.emit_json(
+                {"ok": toggled is not None, "server": toggled.to_public_dict() if toggled else None}
+            )
+        else:
+            console.ok(
+                tr("MCP «{n}» activado.", "MCP '{n}' enabled.", n=srv.name)
+                if action == "on"
+                else tr("MCP «{n}» desactivado.", "MCP '{n}' disabled.", n=srv.name)
+            )
+        return 0
+
+    if action == "rm":
+        srv = _resolve_mcp_ref(config, args.mcp_ref)
+        if srv is None:
+            console.error(tr("Conector MCP no encontrado.", "MCP connector not found."))
+            return 1
+        removed = delete_mcp_server(config, srv.id)
+        if console.json_mode:
+            console.emit_json({"ok": removed, "deleted": removed, "id": srv.id})
+        else:
+            console.ok(tr("MCP «{n}» eliminado.", "MCP '{n}' deleted.", n=srv.name))
+        return 0 if removed else 1
+
+    return 1
+
+
+# ── Scheduled Tasks ──────────────────────────────────────────────────────────
+
+
+def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl schedule [ls|add|run|runs|clear-runs|on|off|rm]`."""
+    action = getattr(args, "schedule_cmd", None) or "ls"
+
+    if action in {"ls", "list"}:
+        tasks = list_scheduled_tasks(config)
+        if console.json_mode:
+            console.emit_json({"tasks": [t.to_dict() for t in tasks]})
+            return 0
+        console.header(tr("Tareas programadas", "Scheduled tasks"))
+        if not tasks:
+            console.info(
+                tr(
+                    "No hay tareas programadas. Crea una con: llmctl schedule add --title ...",
+                    "No scheduled tasks yet. Create one with: llmctl schedule add --title ...",
+                )
+            )
+            return 0
+        rows = [
+            [
+                str(t.id),
+                t.title[:36],
+                t.schedule_label,
+                "ON" if t.enabled else "OFF",
+                t.last_status or "idle",
+                t.model or "-",
+            ]
+            for t in tasks
+        ]
+        console.print_table(
+            ["ID", tr("TÍTULO", "TITLE"), tr("HORARIO", "SCHEDULE"), "ON", "LAST", "MODEL"], rows
+        )
+        return 0
+
+    if action == "add":
+        try:
+            expr, label = build_schedule_expr(
+                args.preset,
+                time_hhmm=args.time,
+                weekday=args.weekday,
+                custom_cron=args.cron or "",
+            )
+            task = create_scheduled_task(
+                config,
+                title=args.title,
+                prompt=args.prompt,
+                schedule_expr=expr,
+                schedule_label=label,
+                mode="chat",
+                model=args.model or "",
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "task": task.to_dict()})
+        else:
+            console.ok(
+                tr(
+                    "Tarea #{id} «{t}» guardada ({lbl}).",
+                    "Task #{id} '{t}' saved ({lbl}).",
+                    id=task.id,
+                    t=task.title,
+                    lbl=task.schedule_label,
+                )
+            )
+        return 0
+
+    if action == "run":
+        try:
+            run = execute_scheduled_task(config, args.task_id, notify=not args.no_notify)
+        except KeyError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": run.status == "ok", "run": run.to_dict()})
+            return 0 if run.status == "ok" else 1
+        console.header(f"Ejecución tarea #{args.task_id} ({run.status}, {run.elapsed_s}s)")
+        console.line(run.output_md)
+        return 0 if run.status == "ok" else 1
+
+    if action == "runs":
+        task = get_scheduled_task(config, args.task_id)
+        if task is None:
+            console.error(tr("Tarea no encontrada.", "Task not found."))
+            return 1
+        runs = list_scheduled_runs(config, args.task_id, limit=args.limit)
+        if console.json_mode:
+            console.emit_json({"task": task.to_dict(), "runs": [r.to_dict() for r in runs]})
+            return 0
+        console.header(f"Historial: {task.title}")
+        if not runs:
+            console.info(tr("Aún no hay ejecuciones registradas.", "No runs recorded yet."))
+            return 0
+        rows = [
+            [
+                str(r.id),
+                r.ran_at,
+                r.status,
+                f"{r.elapsed_s}s",
+                " ".join(r.output_md.split())[:60],
+            ]
+            for r in runs
+        ]
+        console.print_table(["ID", "FECHA", "ESTADO", "TIEMPO", "SALIDA"], rows)
+        return 0
+
+    if action == "clear-runs":
+        deleted = clear_scheduled_runs(config, args.task_id)
+        if console.json_mode:
+            console.emit_json({"ok": True, "deleted_count": deleted})
+        else:
+            console.ok(
+                tr(
+                    "Historial borrado ({n} ejecuciones).",
+                    "Run history cleared ({n} runs).",
+                    n=deleted,
+                )
+            )
+        return 0
+
+    if action in {"on", "off"}:
+        toggled = toggle_scheduled_task(config, args.task_id, action == "on")
+        if toggled is None:
+            console.error(tr("Tarea no encontrada.", "Task not found."))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "task": toggled.to_dict()})
+        else:
+            console.ok(
+                tr("Tarea #{id} activada.", "Task #{id} enabled.", id=toggled.id)
+                if action == "on"
+                else tr("Tarea #{id} pausada.", "Task #{id} paused.", id=toggled.id)
+            )
+        return 0
+
+    if action == "rm":
+        removed = delete_scheduled_task(config, args.task_id)
+        if console.json_mode:
+            console.emit_json({"ok": removed, "deleted": removed, "id": args.task_id})
+        elif removed:
+            console.ok(tr("Tarea eliminada junto con su historial.", "Task and runs deleted."))
+        else:
+            console.error(tr("Tarea no encontrada.", "Task not found."))
+        return 0 if removed else 1
+
+    return 1
+
+
+# ── Notifications ────────────────────────────────────────────────────────────
+
+
+def run_notify_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl notify [show|set|test]`."""
+    action = getattr(args, "notify_cmd", None) or "show"
+
+    if action == "show":
+        ns = load_notification_settings(config)
+        pub = ns.to_public_dict()
+        if console.json_mode:
+            console.emit_json({"notifications": pub})
+            return 0
+        console.header(tr("Configuración de avisos", "Notification settings"))
+        tg_token_lbl = "OK" if pub["telegram_has_token"] else "NO"
+        tg_detail = f"chat_id={pub['telegram_chat_id'] or '-'} · token={tg_token_lbl}"
+        rows = [
+            ["Browser Push", "ON" if pub["browser_push_enabled"] else "OFF", "-"],
+            [
+                "Telegram",
+                "ON" if pub["telegram_enabled"] else "OFF",
+                tg_detail,
+            ],
+            [
+                "Discord",
+                "ON" if pub["discord_enabled"] else "OFF",
+                f"webhook={'OK' if pub['discord_has_webhook'] else 'NO'}",
+            ],
+        ]
+        console.print_table([tr("CANAL", "CHANNEL"), tr("ESTADO", "STATUS"), "DETALLE"], rows)
+        return 0
+
+    if action == "set":
+        payload: dict[str, Any] = {}
+        if args.telegram_on is not None:
+            payload["telegram_enabled"] = args.telegram_on
+        if args.telegram_token is not None:
+            payload["telegram_bot_token"] = args.telegram_token
+        if args.telegram_chat_id is not None:
+            payload["telegram_chat_id"] = args.telegram_chat_id
+        if args.discord_on is not None:
+            payload["discord_enabled"] = args.discord_on
+        if args.discord_webhook is not None:
+            payload["discord_webhook_url"] = args.discord_webhook
+        try:
+            updated = save_notification_settings(config, payload)
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "notifications": updated.to_public_dict()})
+        else:
+            console.ok(tr("Configuración de avisos guardada.", "Notification settings saved."))
+        return 0
+
+    if action == "test":
+        ns = load_notification_settings(config)
+        channel = args.channel
+        if channel == "telegram":
+            ok, detail = send_telegram_notification(
+                ns.telegram_bot_token,
+                ns.telegram_chat_id,
+                title="llmctl · Prueba CLI",
+                body="Bot de Telegram conectado correctamente desde el terminal.",
+            )
+        else:
+            ok, detail = send_discord_notification(
+                ns.discord_webhook_url,
+                title="llmctl · Prueba CLI",
+                body="Webhook de Discord conectado correctamente desde el terminal.",
+            )
+        if console.json_mode:
+            console.emit_json({"ok": ok, "channel": channel, "detail": detail})
+        elif ok:
+            console.ok(detail)
+        else:
+            console.error(detail)
+        return 0 if ok else 1
+
+    return 1

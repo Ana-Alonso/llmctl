@@ -83,6 +83,8 @@ llmctl research "Topic"     # Multimodal Deep Research with .docx / .md export
 llmctl --set-homelab        # Expose Web UI on LAN/Tailscale (optional login & SSH)
 llmctl tunnel user@homelab  # Open a secure SSH tunnel to your Homelab server
 llmctl data info            # Inspect, export, import, or physically purge local data
+llmctl learn "<fact>"       # Save a fact to user memory (or use /learn in chat)
+llmctl memory / project / mcp / schedule / notify  # Full Web UI parity in the CLI
 llmctl doctor               # Diagnose environment, hardware & service
 ```
 

@@ -83,6 +83,8 @@ llmctl research "Tema"      # Deep Research multimodal con exportación .docx / 
 llmctl --set-homelab        # Exponer la Web UI en tu LAN/Tailscale (con login opcional y SSH)
 llmctl tunnel user@homelab  # Abrir túnel SSH seguro a tu servidor Homelab
 llmctl data info            # Ver tus datos locales (export, import, purge)
+llmctl learn "<dato>"       # Guardar un recuerdo en tu memoria (o usa /learn en chat)
+llmctl memory / project / mcp / schedule / notify  # Todo lo de la Web UI también en CLI
 llmctl doctor               # Diagnosticar entorno, hardware y servicio
 ```
 
