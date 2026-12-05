@@ -106,7 +106,7 @@ Cuando un conector falla, `llmctl` te muestra directamente el comando para soluc
 Si `llmctl` corre en tu portátil pero un MCP vive en tu servidor Homelab, puedes lanzarlo por SSH sin abrir puertos:
 
 ```bash
-llmctl mcp add Nextcloud --ssh usuario@servidor --command uvx --args "nextcloud-mcp-server"
+llmctl mcp add Nextcloud --ssh usuario@servidor --command uvx --args "--quiet nextcloud-mcp-server run --transport stdio --no-oauth"
 ```
 
 ---

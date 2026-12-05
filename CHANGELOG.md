@@ -20,6 +20,10 @@ All notable changes to `llmctl` are documented in this file.
 - **Discoverable Chat Placeholder**:
   - Updated the chat composer placeholder and CLI chat banner to explicitly teach both **`@`** (attach local/server files & folders) and **`/`** (MCP connectors & `/learn`).
 
+### Fixed
+- **Nextcloud MCP Direct Launch & Generic Placeholder**:
+  - Updated the Nextcloud catalog preset to pass `--quiet nextcloud-mcp-server run --transport stdio --no-oauth` (previously missing `run --transport stdio`), bumped first-connect MCP discovery timeout to 45s for initial `uvx`/`npx` package downloads, and replaced the URL placeholder with a strictly generic example (`https://tu-nextcloud.ejemplo/nextcloud`).
+
 ## [0.14.0] - 2026-12-05
 
 ### Added

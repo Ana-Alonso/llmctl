@@ -40,6 +40,15 @@ def test_homelab_mcp_catalog_includes_nextcloud_and_paperless() -> None:
     assert by_name["Nextcloud"]["category"] == "Homelab"
     assert by_name["Nextcloud"]["transport"] == "stdio"
     assert by_name["Nextcloud"]["command"] == "uvx"
+    assert by_name["Nextcloud"]["args"] == [
+        "--quiet",
+        "nextcloud-mcp-server",
+        "run",
+        "--transport",
+        "stdio",
+        "--no-oauth",
+    ]
+    assert "ts.net" not in str(by_name["Nextcloud"]["input_placeholder"])
     nc_fields = by_name["Nextcloud"]["fields"]
     assert isinstance(nc_fields, list)
     assert [f["key"] for f in nc_fields] == [

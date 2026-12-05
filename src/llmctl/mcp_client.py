@@ -185,18 +185,18 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         ),
         "transport": "stdio",
         "command": "uvx",
-        "args": ["nextcloud-mcp-server"],
+        "args": ["--quiet", "nextcloud-mcp-server", "run", "--transport", "stdio", "--no-oauth"],
         "url": "",
         "requires_input": True,
         "input_kind": "env",
         "input_label": "URL de tu Nextcloud",
-        "input_placeholder": "https://servidor.tailnet.ts.net/nextcloud",
+        "input_placeholder": "https://tu-nextcloud.ejemplo/nextcloud",
         "env_key": "NEXTCLOUD_HOST",
         "fields": [
             {
                 "key": "NEXTCLOUD_HOST",
                 "label": "URL de tu Nextcloud",
-                "placeholder": "https://servidor.tailnet.ts.net/nextcloud",
+                "placeholder": "https://tu-nextcloud.ejemplo/nextcloud",
                 "kind": "env",
                 "required": True,
                 "secret": False,
@@ -750,7 +750,7 @@ def _run_mcp_actions(
 
 
 def test_and_discover_mcp(
-    config: AppConfig, server_id: str, *, timeout: float = 15.0
+    config: AppConfig, server_id: str, *, timeout: float = 45.0
 ) -> McpServerConfig:
     """Connect to *server_id*, list its tools, persist status/tools, and return updated config."""
     servers = load_mcp_servers(config)
