@@ -2,6 +2,24 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.11.0] - 2026-12-05
+
+### Added
+- **Homelab MCP Connectors (`Nextcloud`, `Home Assistant`, `Paperless-ngx`)**:
+  - Added 1-click HTTP MCP catalog presets under the new `Homelab` category, including **Nextcloud** (calendar, tasks, contacts, notes, and files) and **Paperless-ngx** (scanned documents & invoices) alongside **Home Assistant**.
+- **Full User Data Sovereignty & Privacy (`Privacidad y datos` UI + `llmctl data` CLI)**:
+  - New `privacy.py` module, `/api/privacy/{inventory,export,import,purge}` endpoints, Web UI **Privacidad y datos** view, and `llmctl data info|export|import|purge` CLI commands.
+  - Inspect exact local file paths, sizes, and record counts (`100% local · 0 telemetry`), export all personal data as a portable `.zip` archive (with MCP secrets redacted by default), import/restore backups, and physically purge individual categories or all data.
+- **Cascading Physical Deletion (`PRAGMA secure_delete = ON` + `VACUUM`)**:
+  - Deleting a conversation or project now physically deletes its SQLite rows and cascade-deletes any user memory facts (`user_memory.json`) derived from those conversations (`delete_user_facts_by_conv_ids`), preventing zombie memory injection.
+  - Enabled `PRAGMA secure_delete = ON` across both `history.db` and `schedules.db` plus `VACUUM` on purges so deleted data leaves zero residual bytes on disk.
+
+### Improved
+- **Collapsible MCP Tool List (`Leer más`)**:
+  - Configured MCP cards show up to 6 tool badges by default with a compact `Leer más (+N)` / `Ver menos` toggle when servers expose many tools.
+- **Simplified General Slash `/mcp` Invocation**:
+  - The `/` composer menu now lists only general MCP connectors (`/<slug>`, e.g. `/nextcloud`, `/home-assistant`), granting the LLM access to all tools of that connector so the model decides which specific tool(s) to call.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

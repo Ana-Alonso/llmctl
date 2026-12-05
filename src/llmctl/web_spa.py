@@ -502,6 +502,18 @@ SPA_HTML = r"""<!DOCTYPE html>
     font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: 7px;
     background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-soft);
   }
+  .tool-more-btn {
+    font-size: 11px; font-weight: 500; padding: 3px 9px; border-radius: 7px; cursor: pointer;
+    background: var(--accent-bg); border: 1px solid rgba(110,168,254,0.3); color: var(--accent);
+    transition: background .14s ease, color .14s ease;
+  }
+  .tool-more-btn:hover { background: rgba(59,130,246,0.24); color: #fff; }
+  .priv-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 0; border-bottom: 1px solid var(--border);
+  }
+  .priv-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .priv-path { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); word-break: break-all; margin-top: 2px; }
 
   /* Switch */
   .switch { position: relative; display: inline-block; width: 34px; height: 19px; flex-shrink: 0; }
@@ -834,6 +846,12 @@ SPA_HTML = r"""<!DOCTYPE html>
           <span>Memoria</span>
         </span>
         <span class="count-pill" id="memoryCount">0</span>
+      </button>
+      <button class="nav-btn" id="navPrivacy" data-view="privacy">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Privacidad y datos</span>
+        </span>
       </button>
     </nav>
 
@@ -1213,11 +1231,11 @@ SPA_HTML = r"""<!DOCTYPE html>
           </div>
           <div class="seg-mini" id="mcpCatFilterSeg">
             <button type="button" data-cat="all" class="active">Todos</button>
+            <button type="button" data-cat="Homelab">Homelab</button>
             <button type="button" data-cat="Web">Web</button>
             <button type="button" data-cat="Notas">Notas</button>
             <button type="button" data-cat="Productividad">Productividad</button>
             <button type="button" data-cat="Archivos">Archivos</button>
-            <button type="button" data-cat="Hogar">Hogar</button>
           </div>
         </div>
 
@@ -1399,6 +1417,40 @@ SPA_HTML = r"""<!DOCTYPE html>
         <div id="memFactList"></div>
       </div>
     </section>
+
+    <!-- VIEW 6: PRIVACIDAD Y CONTROL TOTAL DE DATOS -->
+    <section class="view-panel" id="privacyView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Privacidad y tus datos</h1>
+            <p>Todos tus datos son tuyos y viven únicamente en tu equipo o homelab (<strong>0 telemetría</strong>). Cuando borras algo, desaparece físicamente de las bases de datos y contextos (<code>secure_delete + VACUUM</code>).</p>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="tag-soft ok">100% local · Sin telemetría</span>
+              <span class="tag-soft" id="privTotalSize">Calculando...</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="exportDataBtn">Exportar mis datos (.zip)</button>
+            <button type="button" class="btn" id="importDataBtn">Importar copia (.zip)</button>
+            <input type="file" id="importDataInput" accept=".zip" style="display:none" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Tus archivos en disco</span></div>
+          <div id="privacyFilesList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Borrado definitivo por categoría</span>
+            <button type="button" class="btn btn-sm btn-danger" id="purgeAllDataBtn">Borrar TODOS mis datos</button>
+          </div>
+          <div id="privacyPurgeList"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div class="toast-stack" id="toastStack"></div>
@@ -1480,6 +1532,7 @@ const state = {
   mcpCatalog: [],
   mcpCatFilter: 'all',
   mcpTransport: 'stdio',
+  expandedMcpTools: {},
   projects: [],
   projCollapsed: false,
   activeProjectId: '',
@@ -1578,6 +1631,7 @@ function switchView(view) {
   $('mcpsView').classList.toggle('active', view === 'mcps');
   $('projectView').classList.toggle('active', view === 'project');
   $('memoryView').classList.toggle('active', view === 'memory');
+  $('privacyView').classList.toggle('active', view === 'privacy');
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
@@ -1588,6 +1642,7 @@ function switchView(view) {
   }
   if (view === 'mcps') loadMcps();
   if (view === 'memory') loadMemory();
+  if (view === 'privacy') loadPrivacy();
 }
 
 function exitEmptyState() {
@@ -1987,6 +2042,11 @@ function updateTopModeIndicator() {
   if (state.activeView === 'memory') {
     el.className = 'mode-indicator dr-on';
     el.innerHTML = `${ICONS.spark}<span>Memoria del usuario</span>`;
+    return;
+  }
+  if (state.activeView === 'privacy') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Privacidad y datos</span>`;
     return;
   }
   if (state.activeView === 'project') {
@@ -2397,6 +2457,7 @@ function renderConversationList() {
       await fetch(`/api/conversations/${c.id}`, { method: 'DELETE' });
       if (state.currentConvId === c.id) resetToEmptyState();
       loadConversations();
+      loadMemory();
       showToast('Conversación eliminada');
     };
     item.append(body, delBtn);
@@ -2890,7 +2951,15 @@ function renderMcps() {
       : (s.last_status === 'error' ? `<span class="tag-soft err">Error</span>` : '<span class="tag-soft">Sin probar</span>');
     const slashTag = s.slug ? `<span class="tool-badge" title="Invocar en el chat con /${escHtml(s.slug)}">/${escHtml(s.slug)}</span>` : '';
     const endpoint = s.transport === 'http' ? s.url : `${s.command} ${(s.args || []).join(' ')}`;
-    const toolsHtml = (s.tools || []).map(t => `<span class="tool-badge" title="${escHtml(t.description)}">${escHtml(t.name)}</span>`).join('');
+    const allTools = s.tools || [];
+    const TOOL_LIMIT = 6;
+    const expanded = Boolean(state.expandedMcpTools[s.id]);
+    const visibleTools = expanded ? allTools : allTools.slice(0, TOOL_LIMIT);
+    const hiddenCount = Math.max(0, allTools.length - visibleTools.length);
+    let toolsHtml = visibleTools.map(t => `<span class="tool-badge" title="${escHtml(t.description)}">${escHtml(t.name)}</span>`).join('');
+    if (allTools.length > TOOL_LIMIT) {
+      toolsHtml += `<button type="button" class="tool-more-btn mcp-tools-toggle">${expanded ? 'Ver menos' : `Leer más (+${hiddenCount})`}</button>`;
+    }
     const testBtnHtml = isConnected ? '' : '<button class="btn btn-sm mcp-test">Conectar</button>';
     card.innerHTML = `
       <div class="item-top">
@@ -2935,6 +3004,13 @@ function renderMcps() {
           );
           loadMcps();
         }
+      };
+    }
+    const moreBtn = card.querySelector('.mcp-tools-toggle');
+    if (moreBtn) {
+      moreBtn.onclick = () => {
+        state.expandedMcpTools[s.id] = !state.expandedMcpTools[s.id];
+        renderMcps();
       };
     }
     card.querySelector('.mcp-del').onclick = async () => {
@@ -3134,6 +3210,7 @@ function renderProjectsSidebar() {
       delete state.projectConvsCache[p.id];
       if (state.activeProjectId === p.id) resetToEmptyState({ keepProject: false });
       await loadProjects();
+      loadMemory();
       showToast('Proyecto eliminado');
     };
 
@@ -3259,23 +3336,17 @@ async function openProjectWorkspace(projectId) {
   }
 }
 
-/* Slash `/` MCP Command Autocomplete */
+/* Slash `/` MCP Command Autocomplete (general tool call; LLM chooses specific sub-tools) */
 function buildSlashCandidates(query) {
   const q = String(query || '').toLowerCase();
   const out = [];
   const activeMcps = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected' && s.slug);
   for (const s of activeMcps) {
-    const baseCmd = `/${s.slug}`;
+    const cnt = s.tool_count || (s.tools || []).length;
     out.push({
-      cmd: baseCmd,
-      desc: `${s.name} · ${s.tool_count || (s.tools || []).length} herramientas`,
+      cmd: `/${s.slug}`,
+      desc: `${s.name} · ${cnt} ${cnt === 1 ? 'herramienta' : 'herramientas'} (el modelo decide)`,
     });
-    for (const t of (s.tools || [])) {
-      out.push({
-        cmd: `/${s.slug}:${t.name}`,
-        desc: t.description || `Herramienta de ${s.name}`,
-      });
-    }
   }
   if (!q || q === '/') return out.slice(0, 14);
   return out.filter(item =>
@@ -3305,7 +3376,7 @@ function renderSlashMenu() {
   menu.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'slash-head';
-  head.innerHTML = '<span>Comandos MCP (/nombre o /nombre:herramienta)</span><span>Tab / Enter</span>';
+  head.innerHTML = '<span>Conectores MCP (/nombre) · el modelo elige la herramienta</span><span>Tab / Enter</span>';
   menu.appendChild(head);
   if (!state.slashItems.length) {
     const empty = document.createElement('div');
@@ -3379,6 +3450,89 @@ function renderMemoryView() {
   }
 }
 
+/* Privacy & Data Sovereignty View */
+function fmtBytes(n) {
+  const v = Number(n || 0);
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KiB`;
+  return `${(v / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+async function loadPrivacy() {
+  try {
+    const res = await fetch('/api/privacy/inventory');
+    if (!res.ok) return;
+    const inv = await res.json();
+    renderPrivacyView(inv);
+  } catch (_) {}
+}
+
+function renderPrivacyView(inv) {
+  if ($('privTotalSize')) {
+    $('privTotalSize').textContent = `Espacio total en disco: ${fmtBytes(inv.total_bytes)}`;
+  }
+  const filesBox = $('privacyFilesList');
+  if (filesBox) {
+    filesBox.innerHTML = '';
+    for (const f of (inv.files || [])) {
+      const row = document.createElement('div');
+      row.className = 'priv-row';
+      row.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:13px;font-weight:500;">${escHtml(f.label)}</div>
+          <div class="priv-path">${escHtml(f.path)}</div>
+        </div>
+        <span class="tag-soft ${f.exists ? 'ok' : ''}">${f.exists ? fmtBytes(f.size_bytes) : 'Vacío'}</span>`;
+      filesBox.appendChild(row);
+    }
+  }
+
+  const c = inv.counts || {};
+  const scopes = [
+    { id: 'conversations', label: 'Conversaciones de chat', detail: `${c.conversations_total || 0} conversaciones (+ recuerdos vinculados)` },
+    { id: 'projects', label: 'Proyectos y sus conversaciones', detail: `${c.projects || 0} proyectos · ${c.conversations_projects || 0} chats` },
+    { id: 'research', label: 'Informes de Deep Research', detail: `${c.research_reports || 0} informes guardados` },
+    { id: 'memory', label: 'Memoria aprendida del usuario', detail: `${c.memory_facts || 0} recuerdos en user_memory.json` },
+    { id: 'schedules', label: 'Tareas programadas e historial', detail: `${c.scheduled_tasks || 0} tareas · ${c.scheduled_runs || 0} ejecuciones` },
+    { id: 'mcps', label: 'Conectores MCP guardados', detail: `${c.mcp_servers || 0} servidores en mcp_servers.json` },
+  ];
+  const purgeBox = $('privacyPurgeList');
+  if (purgeBox) {
+    purgeBox.innerHTML = '';
+    for (const sc of scopes) {
+      const row = document.createElement('div');
+      row.className = 'priv-row';
+      row.innerHTML = `
+        <div>
+          <div style="font-size:13px;font-weight:500;">${escHtml(sc.label)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">${escHtml(sc.detail)}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger priv-purge-btn">${ICONS.trash}<span>Borrar de BBDD</span></button>`;
+      row.querySelector('.priv-purge-btn').onclick = async () => {
+        if (!window.confirm(`¿Borrar definitivamente «${sc.label}» de las bases de datos y contextos? Esta acción no se puede deshacer.`)) return;
+        const r = await fetch('/api/privacy/purge', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scopes: [sc.id] }),
+        });
+        if (!r.ok) return showToast('Error borrando datos', 'err');
+        showToast(`«${sc.label}» borrado físicamente`);
+        refreshAllDataViews();
+      };
+      purgeBox.appendChild(row);
+    }
+  }
+}
+
+function refreshAllDataViews() {
+  loadProjects();
+  loadConversations();
+  loadHistory();
+  loadSchedules();
+  loadMcps();
+  loadMemory();
+  loadPrivacy();
+}
+
 async function checkAuthStatus() {
   try {
     const r = await fetch('/api/auth/status');
@@ -3444,6 +3598,51 @@ $('navChat').onclick = () => resetToEmptyState({ keepProject: false });
 $('navScheduled').onclick = () => switchView('scheduled');
 $('navMcps').onclick = () => switchView('mcps');
 $('navMemory').onclick = () => switchView('memory');
+$('navPrivacy').onclick = () => switchView('privacy');
+
+$('exportDataBtn').onclick = async () => {
+  const res = await fetch('/api/privacy/export');
+  if (!res.ok) return showToast('Error exportando tus datos', 'err');
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'llmctl-mis-datos.zip';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast('Copia de seguridad descargada (llmctl-mis-datos.zip)');
+};
+$('importDataBtn').onclick = () => $('importDataInput').click();
+$('importDataInput').onchange = async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const b64 = await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = reject;
+    fr.readAsDataURL(file);
+  });
+  const r = await fetch('/api/privacy/import', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content_b64: b64 }),
+  });
+  const d = await r.json();
+  if (!r.ok) return showToast(d.error || 'Error importando copia', 'err');
+  const imp = d.imported || {};
+  showToast(`Importado: ${imp.projects || 0} proyectos, ${imp.conversations || 0} chats, ${imp.memory_facts || 0} recuerdos, ${imp.schedules || 0} tareas`);
+  refreshAllDataViews();
+};
+$('purgeAllDataBtn').onclick = async () => {
+  if (!window.confirm('¿Borrar ABSOLUTAMENTE TODOS tus datos locales (conversaciones, proyectos, memoria, informes, tareas programadas y MCPs) de forma física e irreversible?')) return;
+  const r = await fetch('/api/privacy/purge', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scopes: ['all'] }),
+  });
+  if (!r.ok) return showToast('Error al purgar datos', 'err');
+  resetToEmptyState({ keepProject: false });
+  refreshAllDataViews();
+  showToast('Todos tus datos locales han sido borrados físicamente');
+};
 $('openSchedFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('scheduled'); };
 $('openMcpFromMenu').onclick = () => { $('toolsMenu').classList.remove('open'); switchView('mcps'); };
 

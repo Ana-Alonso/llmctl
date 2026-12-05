@@ -199,6 +199,7 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     existed = db_path.exists()
     conn = sqlite3.connect(str(db_path))
     try:
+        conn.execute("PRAGMA secure_delete = ON")
         conn.executescript(_SCHEMA)
         # Idempotent migration for existing history.db files missing project_id
         cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(web_conversations)").fetchall()}
@@ -816,23 +817,33 @@ def get_project(config: AppConfig, project_id: str) -> Project | None:
 def delete_project(
     config: AppConfig, project_id: str, *, delete_conversations: bool = True
 ) -> bool:
-    """Delete a project and (by default) its isolated conversations."""
+    """Delete a project, its isolated conversations, and any memory facts derived from them."""
     db_path = history_db_path(config)
     pid = project_id.strip()
     if not pid or not db_path.is_file():
         return False
+    conv_ids: list[str] = []
     try:
         with _connect(db_path) as conn:
             if delete_conversations:
+                rows = conn.execute(
+                    "SELECT id FROM web_conversations WHERE project_id = ?", (pid,)
+                ).fetchall()
+                conv_ids = [str(r[0]) for r in rows]
                 conn.execute("DELETE FROM web_conversations WHERE project_id = ?", (pid,))
             else:
                 conn.execute(
                     "UPDATE web_conversations SET project_id = '' WHERE project_id = ?", (pid,)
                 )
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (pid,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
     except (sqlite3.Error, OSError):
         return False
+    if deleted and conv_ids:
+        from llmctl.user_context import delete_user_facts_by_conv_ids
+
+        delete_user_facts_by_conv_ids(config, conv_ids)
+    return deleted
 
 
 def build_project_context_prompt(
@@ -887,16 +898,108 @@ def build_project_context_prompt(
 
 
 def delete_web_conversation(config: AppConfig, conv_id: str) -> bool:
-    """Delete one persistent Web UI conversation by id."""
+    """Delete one persistent Web UI conversation and any user memory facts learned from it."""
     db_path = history_db_path(config)
-    if not db_path.is_file():
+    cid = conv_id.strip()
+    if not cid or not db_path.is_file():
         return False
     try:
         with _connect(db_path) as conn:
-            cur = conn.execute("DELETE FROM web_conversations WHERE id = ?", (conv_id.strip(),))
-            return cur.rowcount > 0
+            cur = conn.execute("DELETE FROM web_conversations WHERE id = ?", (cid,))
+            deleted = cur.rowcount > 0
     except (sqlite3.Error, OSError):
         return False
+    if deleted:
+        from llmctl.user_context import delete_user_facts_by_conv_ids
+
+        delete_user_facts_by_conv_ids(config, [cid])
+    return deleted
+
+
+def vacuum_history_db(config: AppConfig) -> None:
+    """Physically compact `history.db` so deleted records leave zero residual bytes on disk."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        pass
+
+
+def clear_web_conversations(config: AppConfig, *, only_general: bool = False) -> int:
+    """Physically delete Web UI conversations and cascade-delete derived user memory facts."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return 0
+    conv_ids: list[str] = []
+    try:
+        with _connect(db_path) as conn:
+            if only_general:
+                rows = conn.execute(
+                    "SELECT id FROM web_conversations WHERE project_id = ''"
+                ).fetchall()
+                conv_ids = [str(r[0]) for r in rows]
+                cur = conn.execute("DELETE FROM web_conversations WHERE project_id = ''")
+            else:
+                rows = conn.execute("SELECT id FROM web_conversations").fetchall()
+                conv_ids = [str(r[0]) for r in rows]
+                cur = conn.execute("DELETE FROM web_conversations")
+            deleted = max(0, int(cur.rowcount))
+    except (sqlite3.Error, OSError):
+        return 0
+    if conv_ids:
+        from llmctl.user_context import delete_user_facts_by_conv_ids
+
+        delete_user_facts_by_conv_ids(config, conv_ids)
+    vacuum_history_db(config)
+    return deleted
+
+
+def clear_projects(config: AppConfig) -> tuple[int, int]:
+    """Physically delete all projects, their conversations, and derived memory facts."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return 0, 0
+    conv_ids: list[str] = []
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                "SELECT id FROM web_conversations WHERE project_id != ''"
+            ).fetchall()
+            conv_ids = [str(r[0]) for r in rows]
+            c_cur = conn.execute("DELETE FROM web_conversations WHERE project_id != ''")
+            p_cur = conn.execute("DELETE FROM projects")
+            p_del = max(0, int(p_cur.rowcount))
+            c_del = max(0, int(c_cur.rowcount))
+    except (sqlite3.Error, OSError):
+        return 0, 0
+    if conv_ids:
+        from llmctl.user_context import delete_user_facts_by_conv_ids
+
+        delete_user_facts_by_conv_ids(config, conv_ids)
+    vacuum_history_db(config)
+    return p_del, c_del
+
+
+def clear_research_reports(config: AppConfig) -> int:
+    """Physically delete all saved Deep Research reports from `history.db`."""
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return 0
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute("DELETE FROM research_history")
+            deleted = max(0, int(cur.rowcount))
+    except (sqlite3.Error, OSError):
+        return 0
+    vacuum_history_db(config)
+    return deleted
 
 
 def clear_history(config: AppConfig) -> bool:

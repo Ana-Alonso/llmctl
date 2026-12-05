@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import uuid
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -170,6 +171,21 @@ def delete_user_fact(config: AppConfig, fact_id: str) -> bool:
             return False
         save_user_memory(config, store)
         return True
+
+
+def delete_user_facts_by_conv_ids(config: AppConfig, conv_ids: Iterable[str]) -> int:
+    """Cascade-delete any user memory facts learned from the given conversation IDs."""
+    targets = {cid.strip() for cid in conv_ids if cid and cid.strip()}
+    if not targets:
+        return 0
+    with _MEMORY_LOCK:
+        store = load_user_memory(config)
+        before = len(store.facts)
+        store.facts = [f for f in store.facts if f.source_conv_id not in targets]
+        removed = before - len(store.facts)
+        if removed > 0:
+            save_user_memory(config, store)
+        return removed
 
 
 def clear_user_memory(config: AppConfig) -> int:

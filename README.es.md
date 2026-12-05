@@ -45,8 +45,8 @@ irm https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.ps1 | iex
 ```
 
 ### Paquetes nativos (desde [GitHub Releases](https://github.com/Ana-Alonso/llmctl/releases))
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.10.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.10.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.11.0-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.11.0_all.deb`
 - **macOS / Linux (Homebrew):** fórmula `llmctl.rb` adjunta en cada release.
 - **Windows (Scoop):** manifiesto `llmctl.json` adjunto en cada release.
 
@@ -95,6 +95,7 @@ llmctl top                         # panel en vivo de VRAM/RAM/CPU y modelos car
   - `llmctl doctor` — Comprueba entorno, binario, perfil, `models.ini`, hardware y servicio (`--json`)
   - `llmctl config` — Abre `models.ini` (`--app` abre `config.toml`, `--init` crea `config.toml`, `--show` muestra configuración efectiva, `--set-homelab` configura el modo Homelab LAN/Tailscale con login opcional y SSH)
   - `llmctl tunnel [user@host]` — Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab para usar la Web UI de forma segura en `127.0.0.1`
+  - `llmctl data info|export|import|purge` — Control total de tus datos locales (100% local, 0 telemetría): rutas/tamaños, exportación/importación `.zip` portable y borrado físico en cascada (`secure_delete + VACUUM`)
 - **Modelos y presets:**
   - `llmctl get [org/repo[:quant]|archivo.gguf]` — Flujo todo en uno: `inspect` remoto sin descarga + comprobación real de VRAM/RAM (sugiere cuantizaciones menores si no cabe) + `add` ya optimizado con `tune` (`n-gpu-layers`, `cpu-moe`, cuantización KV, auto-`mmproj`) + `pull`/`load` (`-i` búsqueda HF en vivo, `-n alias`, `--ctx`, `--kv-type`, `--no-pull`, `--force`, `--json`)
   - `llmctl add [repo|archivo.gguf]` — Añade un modelo de Hugging Face o un `.gguf` local (`-i` búsqueda en vivo con selector de flechas, auto-`mmproj` y optimización CPU-only, `-n <alias>`, `--file`, `--mmproj`, `--auto-mmproj`, `--mmproj-url`, `--cpu-optimize`, `--cpu-moe`, `--n-cpu-moe <N>`, `--no-restart`)
