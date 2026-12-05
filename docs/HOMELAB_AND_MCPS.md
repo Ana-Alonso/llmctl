@@ -28,7 +28,7 @@ llmctl --set-homelab \
   --bind-host 0.0.0.0 \
   --address http://192.168.1.50:8080 \
   --login --password "tu-clave-segura" \
-  --ssh --ssh-target ana@192.168.1.50
+  --ssh --ssh-target usuario@192.168.1.50
 
 # Para volver a modo 100% local (solo 127.0.0.1):
 llmctl --set-homelab --disable-homelab
@@ -41,7 +41,7 @@ llmctl --set-homelab --disable-homelab
 Si no quieres abrir puertos en el servidor, abre un túnel cifrado desde tu portátil:
 
 ```bash
-llmctl tunnel ana@192.168.1.50
+llmctl tunnel usuario@192.168.1.50
 # Abre http://127.0.0.1:8080 en tu navegador local
 ```
 

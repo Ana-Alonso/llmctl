@@ -1406,7 +1406,7 @@ SPA_HTML = r"""<!DOCTYPE html>
           <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 160px auto;align-items:end;">
             <div class="field">
               <label>Qué quieres que recuerde sobre ti</label>
-              <input class="clean-input" id="memFactInput" placeholder="ej: Vivo en Madrid, uso Fedora Linux y prefiero respuestas concisas" />
+              <input class="clean-input" id="memFactInput" placeholder="ej: Prefiero respuestas concisas, sistema métrico y ejemplos prácticos" />
             </div>
             <div class="field">
               <label>Categoría</label>

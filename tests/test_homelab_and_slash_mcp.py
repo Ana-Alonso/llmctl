@@ -63,7 +63,7 @@ def test_set_config_homelab_and_web_proxy_argv(tmp_path: Path) -> None:
         password="secret-1234",
         allow_remote_stdio_mcp=False,
         ssh_enabled=True,
-        ssh_target="ana@192.168.1.50",
+        ssh_target="usuario@192.168.1.50",
         ssh_port=2222,
     )
     reloaded = load_config(config_path=cfg.config_file, home=tmp_path)
@@ -73,7 +73,7 @@ def test_set_config_homelab_and_web_proxy_argv(tmp_path: Path) -> None:
     assert reloaded.homelab_require_login is True
     assert verify_web_password("secret-1234", reloaded.homelab_password_hash) is True
     assert reloaded.homelab_ssh_enabled is True
-    assert reloaded.homelab_ssh_target == "ana@192.168.1.50"
+    assert reloaded.homelab_ssh_target == "usuario@192.168.1.50"
     assert reloaded.homelab_ssh_port == 2222
     assert reloaded.web_proxy is True
 
@@ -113,7 +113,7 @@ def test_cli_set_homelab_and_tunnel(
             "my-strong-pw",
             "--ssh",
             "--ssh-target",
-            "ana@100.64.0.10",
+            "usuario@100.64.0.10",
             "--ssh-port",
             "2200",
             "--no-restart",
@@ -124,7 +124,7 @@ def test_cli_set_homelab_and_tunnel(
     assert payload["ok"] is True
     assert payload["homelab"]["enabled"] is True
     assert payload["homelab"]["require_login"] is True
-    assert payload["homelab"]["ssh_target"] == "ana@100.64.0.10"
+    assert payload["homelab"]["ssh_target"] == "usuario@100.64.0.10"
 
     # Root flag `llmctl --set-homelab --disable-homelab --no-restart` works too
     rc_off = cli.main(["--json", "--set-homelab", "--disable-homelab", "--no-restart"])
@@ -141,7 +141,7 @@ def test_cli_set_homelab_and_tunnel(
             "--no-login",
             "--ssh",
             "--ssh-target",
-            "ana@homelab.local",
+            "usuario@homelab.local",
             "--ssh-port",
             "2222",
             "--no-restart",
@@ -169,7 +169,7 @@ def test_cli_set_homelab_and_tunnel(
         "127.0.0.1:18080:127.0.0.1:8080",
         "-p",
         "2222",
-        "ana@homelab.local",
+        "usuario@homelab.local",
     ]
 
 
