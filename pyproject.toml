@@ -7,7 +7,7 @@ module-name = "llmctl"
 
 [project]
 name = "llmctl-cli"
-version = "0.30.0"
+version = "0.31.0"
 description = "Cross-platform CLI to manage llama-server router presets, Hugging Face GGUF models, hardware probes, skills, and local/remote services."
 readme = "README.md"
 license = "MIT"

@@ -47,6 +47,14 @@ from llmctl.user_context import (
     learn_from_exchange,
     parse_learn_command,
 )
+from llmctl.workspace_agent import (
+    WORKSPACE_TOOL_NAMES,
+    HostNodeContext,
+    WorkspaceAgentSession,
+    build_workspace_agent_system_prompt,
+    build_workspace_agent_tools,
+    detect_host_node_context,
+)
 
 _IMAGE_MIME_FALLBACKS = {
     ".png": "image/png",
@@ -324,40 +332,107 @@ def _send_turn(
     max_tokens: int | None = None,
     stream: bool = True,
     show_thinking: bool = True,
+    workspace_agent: WorkspaceAgentSession | None = None,
+    workspace_ctx: HostNodeContext | None = None,
 ) -> tuple[str, str, TurnStats] | None:
-    """Send one chat turn and print streaming (or complete) output."""
+    """Send one chat turn (supporting @node routing, workspace agent tools, and MCP tools)."""
+    host_ctx, infer_cfg, infer_alias = detect_host_node_context(
+        config,
+        alias,
+        workspace_root=workspace_agent.workspace_root if workspace_agent is not None else None,
+    )
+    eff_ctx = workspace_ctx or host_ctx
     turn_messages, mcp_tools, mcp_dispatch, all_mcp_by_name = _run_cli_mcp_slash_if_matched(
         config, messages=messages
     )
+    if workspace_agent is not None:
+        ws_prompt = build_workspace_agent_system_prompt(eff_ctx)
+        turn_messages = [dict(m) for m in turn_messages]
+        if turn_messages and turn_messages[0].get("role") == "system":
+            if "Modo Workspace CLI" not in str(turn_messages[0].get("content") or ""):
+                turn_messages[0]["content"] = f"{turn_messages[0]['content']}\n\n{ws_prompt}"
+        else:
+            turn_messages.insert(0, {"role": "system", "content": ws_prompt})
+        mcp_tools = [*build_workspace_agent_tools(), *mcp_tools]
 
     def _on_ctx_progress(_step: int, _total: int, label: str) -> None:
         if not console.json_mode:
             console.info(label)
 
     fitted_messages, _ctx_meta = fit_messages_to_context(
-        config,
-        model=alias,
+        infer_cfg,
+        model=infer_alias,
         messages=turn_messages,
         tools=mcp_tools or None,
         on_progress=_on_ctx_progress,
         requester=request_json,
     )
 
-    if mcp_tools:
-        for _ in range(4):
+    use_stream = stream and (not console.json_mode)
+    max_rounds = (10 if workspace_agent is not None else 4) if mcp_tools else 1
+    t0 = time.monotonic()
+
+    def _dispatch_tool_calls(tcalls: list[dict[str, Any]]) -> None:
+        for tc in tcalls:
+            if not isinstance(tc, dict):
+                continue
+            tc_id = str(tc.get("id") or "call_1")
+            fn = tc.get("function") or {}
+            fn_name = str(fn.get("name") or "")
+            raw_args = fn.get("arguments") or "{}"
             try:
-                probe = request_json(
-                    config.chat_completions_url,
+                parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                parsed_args = {}
+            if fn_name in WORKSPACE_TOOL_NAMES and workspace_agent is not None:
+                tool_out = workspace_agent.execute_tool(fn_name, parsed_args)
+            elif fn_name == SEARCH_TOOLS_FN_NAME:
+                tool_out = execute_search_tools_call(
+                    str(parsed_args.get("query") or ""),
+                    all_mcp_by_name,
+                    mcp_tools,
+                    limit=int(parsed_args.get("limit") or 8),
+                )
+            else:
+                target_pair = mcp_dispatch.get(fn_name)
+                if not target_pair:
+                    tool_out = json.dumps({"error": f"Unknown tool: {fn_name}"})
+                else:
+                    srv_obj, real_name = target_pair
+                    if not console.json_mode:
+                        console.info(f"MCP {srv_obj.name} · {real_name}...")
+                    try:
+                        tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
+                    except McpError as mexc:
+                        tool_out = json.dumps({"error": str(mexc)})
+            fitted_messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "name": fn_name,
+                    "content": tool_out[:12_000],
+                }
+            )
+
+    if not use_stream:
+        for round_idx in range(max_rounds):
+            payload: dict[str, Any] = {
+                "model": infer_alias,
+                "messages": fitted_messages,
+                "temperature": temperature,
+                "stream": False,
+            }
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
+            if mcp_tools and round_idx < max_rounds - 1:
+                payload["tools"] = mcp_tools
+                payload["tool_choice"] = "auto"
+            try:
+                data = request_json(
+                    infer_cfg.chat_completions_url,
                     method="POST",
-                    payload={
-                        "model": alias,
-                        "messages": fitted_messages,
-                        "tools": mcp_tools,
-                        "tool_choice": "auto",
-                        "temperature": temperature,
-                        "stream": False,
-                    },
-                    token=config.api_key,
+                    payload=payload,
+                    token=infer_cfg.api_key,
                     timeout=300.0,
                 )
             except HttpError as exc:
@@ -366,184 +441,176 @@ def _send_turn(
                 if hint:
                     console.hint(hint)
                 return None
-            choices = probe.get("choices") if isinstance(probe, dict) else None
-            msg_obj = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
-            tcalls = msg_obj.get("tool_calls") or []
-            if not isinstance(tcalls, list) or not tcalls:
-                content = str(msg_obj.get("content") or "")
-                reasoning = str(msg_obj.get("reasoning_content") or "")
-                if console.json_mode:
-                    console.emit_json(
-                        {"model": alias, "content": content, "reasoning_content": reasoning}
-                    )
-                else:
-                    console.line(content)
-                return content, reasoning, TurnStats(tokens=max(1, len(content.split())))
-            fitted_messages.append(
-                {
-                    "role": "assistant",
-                    "content": str(msg_obj.get("content") or ""),
-                    "tool_calls": tcalls,
-                }
-            )
-            for tc in tcalls:
-                if not isinstance(tc, dict):
-                    continue
-                tc_id = str(tc.get("id") or "call_1")
-                fn = tc.get("function") or {}
-                fn_name = str(fn.get("name") or "")
-                raw_args = fn.get("arguments") or "{}"
-                try:
-                    parsed_args = (
-                        json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                    )
-                except (json.JSONDecodeError, TypeError, ValueError):
-                    parsed_args = {}
-                if fn_name == SEARCH_TOOLS_FN_NAME:
-                    tool_out = execute_search_tools_call(
-                        str(parsed_args.get("query") or ""),
-                        all_mcp_by_name,
-                        mcp_tools,
-                        limit=int(parsed_args.get("limit") or 8),
-                    )
-                else:
-                    target_pair = mcp_dispatch.get(fn_name)
-                    if not target_pair:
-                        tool_out = json.dumps({"error": f"Unknown tool: {fn_name}"})
-                    else:
-                        srv_obj, real_name = target_pair
-                        if not console.json_mode:
-                            console.info(f"MCP {srv_obj.name} · {real_name}...")
-                        try:
-                            tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
-                        except McpError as mexc:
-                            tool_out = json.dumps({"error": str(mexc)})
+            choices = data.get("choices") if isinstance(data, dict) else None
+            msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
+            tcalls = msg.get("tool_calls") or []
+            if mcp_tools and isinstance(tcalls, list) and tcalls and round_idx < max_rounds - 1:
                 fitted_messages.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": tc_id,
-                        "name": fn_name,
-                        "content": tool_out[:10_000],
+                        "role": "assistant",
+                        "content": str(msg.get("content") or ""),
+                        "tool_calls": tcalls,
                     }
                 )
-
-    payload: dict[str, Any] = {
-        "model": alias,
-        "messages": fitted_messages,
-        "temperature": temperature,
-        "stream": stream and (not console.json_mode),
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-
-    t0 = time.monotonic()
-
-    if not payload["stream"]:
-        try:
-            data = request_json(
-                config.chat_completions_url,
-                method="POST",
-                payload=payload,
-                token=config.api_key,
-                timeout=300.0,
+                _dispatch_tool_calls(tcalls)
+                continue
+            elapsed = max(0.001, time.monotonic() - t0)
+            content = str(msg.get("content") or "")
+            reasoning = str(msg.get("reasoning_content") or "")
+            if not content.strip() and reasoning.strip():
+                content = (
+                    "⚠️ El modelo completó el razonamiento sin emitir respuesta visible. "
+                    "Reformula o vuelve a intentarlo."
+                )
+            timings = data.get("timings", {}) if isinstance(data, dict) else {}
+            pred_n = int(timings.get("predicted_n") or 0) if isinstance(timings, dict) else 0
+            pred_tps = (
+                float(timings.get("predicted_per_second") or 0.0)
+                if isinstance(timings, dict)
+                else 0.0
             )
+            if console.json_mode:
+                out_json: dict[str, Any] = {
+                    "model": alias,
+                    "content": content,
+                    "reasoning_content": reasoning,
+                    "timings": timings,
+                }
+                if workspace_agent is not None:
+                    out_json["host_context"] = eff_ctx.to_dict()
+                console.emit_json(out_json)
+            else:
+                if show_thinking and reasoning.strip():
+                    console.line(console.dim(f"[Thinking]\n{reasoning.strip()}\n"))
+                console.line(content)
+            stats = TurnStats(
+                tokens=pred_n or max(1, len(content.split())),
+                elapsed_s=elapsed,
+                tps=pred_tps or (pred_n / elapsed if pred_n else 0.0),
+            )
+            return content, reasoning, stats
+        return None
+
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    chunk_tokens = 0
+    pred_n = 0
+    pred_tps = 0.0
+    for round_idx in range(max_rounds):
+        payload = {
+            "model": infer_alias,
+            "messages": fitted_messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if mcp_tools and round_idx < max_rounds - 1:
+            payload["tools"] = mcp_tools
+            payload["tool_choice"] = "auto"
+
+        round_content: list[str] = []
+        tc_acc: dict[int, dict[str, Any]] = {}
+        in_thinking = False
+        try:
+            for chunk in stream_sse_json(
+                infer_cfg.chat_completions_url,
+                payload=payload,
+                token=infer_cfg.api_key,
+                timeout=300.0,
+            ):
+                timings = chunk.get("timings")
+                if isinstance(timings, dict):
+                    pred_n = int(timings.get("predicted_n") or pred_n)
+                    pred_tps = float(timings.get("predicted_per_second") or pred_tps)
+
+                choices = chunk.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                delta = choices[0].get("delta") or choices[0].get("message")
+                if not isinstance(delta, dict):
+                    continue
+
+                r_tok = delta.get("reasoning_content")
+                if isinstance(r_tok, str) and r_tok:
+                    reasoning_parts.append(r_tok)
+                    chunk_tokens += 1
+                    if show_thinking:
+                        if not in_thinking:
+                            console.stdout.write(console.dim("[Thinking] "))
+                            in_thinking = True
+                        console.stdout.write(console.dim(r_tok))
+                        console.stdout.flush()
+
+                c_tok = delta.get("content")
+                if isinstance(c_tok, str) and c_tok:
+                    if in_thinking:
+                        console.stdout.write("\n\n")
+                        in_thinking = False
+                    round_content.append(c_tok)
+                    content_parts.append(c_tok)
+                    chunk_tokens += 1
+                    console.stdout.write(c_tok)
+                    console.stdout.flush()
+
+                tc_deltas = delta.get("tool_calls")
+                if isinstance(tc_deltas, list):
+                    for tc_d in tc_deltas:
+                        if not isinstance(tc_d, dict):
+                            continue
+                        idx = int(tc_d.get("index", 0))
+                        entry = tc_acc.setdefault(
+                            idx,
+                            {
+                                "id": f"call_{idx}",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if tc_d.get("id"):
+                            entry["id"] = str(tc_d["id"])
+                        fn_d = tc_d.get("function")
+                        if isinstance(fn_d, dict):
+                            if fn_d.get("name"):
+                                entry["function"]["name"] += str(fn_d["name"])
+                            if fn_d.get("arguments"):
+                                entry["function"]["arguments"] += str(fn_d["arguments"])
         except HttpError as exc:
             console.error(str(exc))
             hint = diagnose_error(str(exc))
             if hint:
                 console.hint(hint)
             return None
-        elapsed = max(0.001, time.monotonic() - t0)
-        choices = data.get("choices") if isinstance(data, dict) else None
-        msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
-        content = str(msg.get("content") or "")
-        reasoning = str(msg.get("reasoning_content") or "")
-        timings = data.get("timings", {}) if isinstance(data, dict) else {}
-        pred_n = int(timings.get("predicted_n") or 0) if isinstance(timings, dict) else 0
-        pred_tps = (
-            float(timings.get("predicted_per_second") or 0.0) if isinstance(timings, dict) else 0.0
-        )
-        if console.json_mode:
-            console.emit_json(
+        except KeyboardInterrupt:
+            console.stdout.write("\n")
+            console.stdout.flush()
+            elapsed = max(0.001, time.monotonic() - t0)
+            tokens = pred_n or chunk_tokens
+            return (
+                "".join(content_parts),
+                "".join(reasoning_parts),
+                TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed)),
+            )
+
+        tcalls = [
+            tc_acc[i]
+            for i in sorted(tc_acc)
+            if str(tc_acc[i]["function"].get("name") or "").strip()
+        ]
+        if mcp_tools and tcalls and round_idx < max_rounds - 1:
+            if in_thinking or round_content:
+                console.stdout.write("\n")
+                console.stdout.flush()
+            fitted_messages.append(
                 {
-                    "model": alias,
-                    "content": content,
-                    "reasoning_content": reasoning,
-                    "timings": timings,
+                    "role": "assistant",
+                    "content": "".join(round_content),
+                    "tool_calls": tcalls,
                 }
             )
-        else:
-            if show_thinking and reasoning.strip():
-                console.line(console.dim(f"[Thinking]\n{reasoning.strip()}\n"))
-            console.line(content)
-        stats = TurnStats(
-            tokens=pred_n or max(1, len(content.split())),
-            elapsed_s=elapsed,
-            tps=pred_tps or (pred_n / elapsed if pred_n else 0.0),
-        )
-        return content, reasoning, stats
-
-    content_parts: list[str] = []
-    reasoning_parts: list[str] = []
-    in_thinking = False
-    chunk_tokens = 0
-    pred_n = 0
-    pred_tps = 0.0
-    try:
-        for chunk in stream_sse_json(
-            config.chat_completions_url,
-            payload=payload,
-            token=config.api_key,
-            timeout=300.0,
-        ):
-            timings = chunk.get("timings")
-            if isinstance(timings, dict):
-                pred_n = int(timings.get("predicted_n") or pred_n)
-                pred_tps = float(timings.get("predicted_per_second") or pred_tps)
-
-            choices = chunk.get("choices")
-            if not isinstance(choices, list) or not choices:
-                continue
-            delta = choices[0].get("delta")
-            if not isinstance(delta, dict):
-                continue
-
-            r_tok = delta.get("reasoning_content")
-            if isinstance(r_tok, str) and r_tok:
-                reasoning_parts.append(r_tok)
-                chunk_tokens += 1
-                if show_thinking:
-                    if not in_thinking:
-                        console.stdout.write(console.dim("[Thinking] "))
-                        in_thinking = True
-                    console.stdout.write(console.dim(r_tok))
-                    console.stdout.flush()
-
-            c_tok = delta.get("content")
-            if isinstance(c_tok, str) and c_tok:
-                if in_thinking:
-                    console.stdout.write("\n\n")
-                    in_thinking = False
-                content_parts.append(c_tok)
-                chunk_tokens += 1
-                console.stdout.write(c_tok)
-                console.stdout.flush()
-    except HttpError as exc:
-        console.error(str(exc))
-        hint = diagnose_error(str(exc))
-        if hint:
-            console.hint(hint)
-        return None
-    except KeyboardInterrupt:
-        console.stdout.write("\n")
-        console.stdout.flush()
-        elapsed = max(0.001, time.monotonic() - t0)
-        tokens = pred_n or chunk_tokens
-        return (
-            "".join(content_parts),
-            "".join(reasoning_parts),
-            TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed)),
-        )
+            _dispatch_tool_calls(tcalls)
+            continue
+        break
 
     console.stdout.write("\n")
     console.stdout.flush()
@@ -570,8 +637,11 @@ def run_chat(
     files: Sequence[Path] = (),
     images: Sequence[Path] = (),
     stdin_text: str | None = None,
+    workspace_mode: bool | None = None,
+    workspace_dir: Path | None = None,
+    auto_approve: bool = False,
 ) -> int:
-    """Run one-shot (prompt/pipe/files/images) or interactive multi-turn chat against *alias*."""
+    """Run one-shot or interactive chat with workspace coding-agent and node detection."""
     piped = stdin_text
     if piped is None and not console.is_interactive():
         try:
@@ -579,6 +649,18 @@ def run_chat(
         except OSError:
             piped = ""
 
+    ws_root = (workspace_dir or Path.cwd()).expanduser().resolve()
+    if not ws_root.is_dir():
+        console.error(
+            tr(
+                "Directorio de trabajo no encontrado: {p}",
+                "Workspace directory not found: {p}",
+                p=ws_root,
+            )
+        )
+        return 1
+
+    host_ctx, _, _ = detect_host_node_context(config, alias, workspace_root=ws_root)
     effective_log = log_history and not ephemeral
     sys_blocks: list[str] = []
     if system_prompt.strip():
@@ -626,6 +708,17 @@ def run_chat(
             console.error(str(exc))
             return 1
         messages.append(user_msg)
+        oneshot_ws_enabled = bool(workspace_mode or workspace_dir is not None)
+        oneshot_agent = (
+            WorkspaceAgentSession(
+                workspace_root=ws_root,
+                auto_approve=auto_approve,
+                interactive=console.is_interactive(),
+                on_status=(None if console.json_mode else console.info),
+            )
+            if oneshot_ws_enabled
+            else None
+        )
         result = _send_turn(
             alias,
             messages,
@@ -635,6 +728,8 @@ def run_chat(
             max_tokens=max_tokens,
             stream=stream,
             show_thinking=show_thinking,
+            workspace_agent=oneshot_agent,
+            workspace_ctx=host_ctx,
         )
         if result is not None and effective_log:
             reply_text, _, stats = result
@@ -660,6 +755,13 @@ def run_chat(
 
     active_alias = alias
     thinking_enabled = show_thinking
+    ws_enabled = True if workspace_mode is None else bool(workspace_mode)
+    ws_agent = WorkspaceAgentSession(
+        workspace_root=ws_root,
+        auto_approve=auto_approve,
+        interactive=True,
+        on_status=console.info,
+    )
     session = ChatSessionStats()
     pending_files: list[Path] = []
     last_research_md: str = ""
@@ -670,15 +772,31 @@ def run_chat(
             "Chat con [{alias}] ({url})",
             "Chat with [{alias}] ({url})",
             alias=active_alias,
-            url=config.api_root,
+            url=host_ctx.inference_url,
         )
     )
+    console.info(host_ctx.banner_summary())
+    ws_badge = (
+        tr(
+            "Modo Workspace CLI ACTIVO (lectura/edición de archivos en el directorio actual · "
+            "auto-aprobar: {ap}). Usa /ws off para desactivar.",
+            "CLI Workspace Mode ON (read/edit files in current directory · "
+            "auto-approve: {ap}). Use /ws off to disable.",
+            ap="ON" if ws_agent.auto_approve else "OFF",
+        )
+        if ws_enabled
+        else tr(
+            "Modo Workspace CLI desactivado (usa /ws on para activarlo).",
+            "CLI Workspace Mode OFF (/ws on).",
+        )
+    )
+    console.info(ws_badge)
     console.info(
         tr(
-            "Comandos: @ruta (adjuntar archivo/carpeta o usuario@equipo:/ruta), "
-            "/learn <hecho>, /<mcp> <consulta>, /attach <ruta>, /research, /help, /exit",
-            "Commands: @path (attach file/folder or user@host:/path), "
-            "/learn <fact>, /<mcp> <query>, /attach <path>, /research, /help, /exit",
+            "Comandos: /ws [on|off], /approve [on|off], /cd <dir>, @ruta, "
+            "/learn, /<mcp>, /model, /help, /exit",
+            "Commands: /ws [on|off], /approve [on|off], /cd <dir>, @path, "
+            "/learn, /<mcp>, /model, /help, /exit",
         )
     )
 
@@ -860,6 +978,53 @@ def run_chat(
                     )
                 )
             continue
+        if user_input in {"/ws", "/workspace"} or user_input.startswith(("/ws ", "/workspace ")):
+            arg = user_input.split(None, 1)[1].strip().lower() if " " in user_input else ""
+            if arg in {"on", "1", "true"}:
+                ws_enabled = True
+            elif arg in {"off", "0", "false"}:
+                ws_enabled = False
+            host_ctx, _, _ = detect_host_node_context(
+                config, active_alias, workspace_root=ws_agent.workspace_root
+            )
+            console.info(
+                f"Workspace: {'ON' if ws_enabled else 'OFF'} · "
+                f"Auto-aprobar: {'ON' if ws_agent.auto_approve else 'OFF'} · "
+                f"{host_ctx.banner_summary()}"
+            )
+            continue
+        if user_input == "/approve" or user_input.startswith("/approve "):
+            arg = user_input[len("/approve") :].strip().lower()
+            if arg in {"on", "1", "true"}:
+                ws_agent.auto_approve = True
+            elif arg in {"off", "0", "false"}:
+                ws_agent.auto_approve = False
+            else:
+                ws_agent.auto_approve = not ws_agent.auto_approve
+            console.info(
+                tr(
+                    "Auto-aprobar cambios en archivos: {st}.",
+                    "Auto-approve file edits: {st}.",
+                    st="ON" if ws_agent.auto_approve else "OFF",
+                )
+            )
+            continue
+        if user_input == "/cd" or user_input.startswith("/cd "):
+            raw_dir = user_input[len("/cd") :].strip()
+            if not raw_dir:
+                console.info(f"Directorio de trabajo actual: {ws_agent.workspace_root}")
+                continue
+            cand = Path(raw_dir).expanduser()
+            next_dir = (cand if cand.is_absolute() else ws_agent.workspace_root / cand).resolve()
+            if not next_dir.is_dir():
+                console.error(f"Directorio no encontrado: {next_dir}")
+                continue
+            ws_agent.workspace_root = next_dir
+            host_ctx, _, _ = detect_host_node_context(
+                config, active_alias, workspace_root=ws_agent.workspace_root
+            )
+            console.ok(f"Directorio cambiado: {host_ctx.banner_summary()}")
+            continue
         if user_input == "/model" or user_input.startswith("/model "):
             target = user_input[len("/model") :].strip()
             if not target:
@@ -874,11 +1039,15 @@ def run_chat(
                 )
             else:
                 active_alias = target
+                host_ctx, _, _ = detect_host_node_context(
+                    config, active_alias, workspace_root=ws_agent.workspace_root
+                )
                 console.ok(
                     tr(
-                        "Modelo cambiado a [{alias}].",
-                        "Switched active model to [{alias}].",
+                        "Modelo cambiado a [{alias}] ({summary}).",
+                        "Switched active model to [{alias}] ({summary}).",
                         alias=active_alias,
+                        summary=host_ctx.banner_summary(),
                     )
                 )
             continue
@@ -921,6 +1090,8 @@ def run_chat(
             max_tokens=max_tokens,
             stream=stream,
             show_thinking=thinking_enabled,
+            workspace_agent=ws_agent if ws_enabled else None,
+            workspace_ctx=host_ctx,
         )
         if result is None:
             messages.pop()
