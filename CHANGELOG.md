@@ -2,6 +2,24 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.32.2] - 2026-12-07
+
+### Added
+- **CLI SSH Connection Inspector & Closer (`ssh_sessions.py`, `cli.py`, `cli_workspace.py`, `completions.py`)**:
+  - Added `llmctl ssh` (`llmctl ssh ls [--tunnels] [--no-incoming]`) to list active SSH reverse bridges (`-R`), local/SOCKS tunnels (`-L`/`-D`), outgoing clients, and incoming `sshd` user sessions with PID, user, target, port forwards, and elapsed time.
+  - Added `llmctl ssh close [PID|target ...] [--all] [--tunnels] [--force]` (aliases `kill`, `stop`, `rm`, plus interactive picker when run with no arguments) with built-in safety checks: refuses non-SSH PIDs and protects your own active SSH session unless `--force` is passed.
+- **Automatic Free-Port Conflict Resolution & `llmctl config --port/--host` (`config.py`, `server_installer.py`, `cli.py`)**:
+  - Added `is_port_free()`, `is_llmctl_listening_on()`, `find_free_port()`, `ensure_available_server_ports()`, and `set_config_server_endpoint()` so if port `8080` (or `8081`) is already occupied by another service during installation, `llmctl` automatically shifts to the next free ports and persists them in `config.toml`.
+  - Added `llmctl config --port <N> [--host <IP>] [--upstream-port <N>]` to change the server address/port in one command and automatically reload the service.
+
+### Fixed
+- **Automatic Background Service Setup & Startup (`server_installer.py`, `service/systemd.py`)**:
+  - `install_llama_server()` now automatically installs and starts the background service right after installing `llama-server`.
+  - `SystemdBackend.restart()` now auto-installs missing user units via `start()` instead of failing with `Unit llama-server.service not found`.
+- **Clean HTML Response Diagnosis & Node Central URL Guidance (`http_client.py`, `static/index.html`)**:
+  - `request_json()` detects HTML responses (`<!DOCTYPE html>` / `<html>`) and raises a clear diagnostic message instead of dumping raw HTML.
+  - Clarified the *URL del servidor central (Web UI)* field in *Nodos híbridos* to explicitly indicate LAN or Tailscale IP (never `127.0.0.1` from another device).
+
 ## [0.32.1] - 2026-12-07
 
 ### Fixed

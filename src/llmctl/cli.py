@@ -126,6 +126,7 @@ ALL_KNOWN_COMMANDS = [
     "logs",
     "config",
     "tunnel",
+    "ssh",
     "data",
     "learn",
     "memory",
@@ -395,8 +396,8 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "config",
                     tr(
-                        "Editar models.ini (--app, --show, --models-max, --set-homelab)",
-                        "Edit models.ini (--app, --show, --models-max, --set-homelab)",
+                        "Editar config (--port, --host, --models-max, --set-homelab, --show)",
+                        "Edit config (--port, --host, --models-max, --set-homelab, --show)",
                     ),
                 ),
                 (
@@ -404,6 +405,13 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Abrir túnel SSH seguro al homelab configurado",
                         "Open a secure SSH tunnel to your configured homelab",
+                    ),
+                ),
+                (
+                    "ssh [ls|close]",
+                    tr(
+                        "Listar conexiones/túneles SSH abiertos y cerrarlos por PID o destino",
+                        "List open SSH connections/tunnels and close them by PID or target",
                     ),
                 ),
                 (
@@ -1392,6 +1400,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Permitir añadir MCPs Stdio desde clientes remotos",
     )
     p_cfg.add_argument(
+        "--port",
+        dest="cfg_port",
+        type=int,
+        help="Cambiar puerto de escucha de Web UI/API (ej: 8090 si 8080 está ocupado)",
+    )
+    p_cfg.add_argument(
+        "--host",
+        dest="cfg_host",
+        help="Cambiar IP/host de escucha del servidor (ej: 127.0.0.1 o 0.0.0.0)",
+    )
+    p_cfg.add_argument(
+        "--upstream-port",
+        dest="cfg_upstream_port",
+        type=int,
+        help="Puerto interno de llama-server detrás del proxy Web UI (default: puerto+1)",
+    )
+    p_cfg.add_argument(
         "--models-max",
         dest="models_max",
         type=int,
@@ -1411,6 +1436,79 @@ def _build_parser() -> argparse.ArgumentParser:
     p_tun.add_argument("--local-port", type=int, help="Puerto local (default: puerto de config)")
     p_tun.add_argument("--remote-port", type=int, help="Puerto remoto (default: puerto de config)")
     p_tun.add_argument("--ssh-port", type=int, help="Puerto SSH remoto (default: 22)")
+
+    # ssh (inspect and close active SSH tunnels / sessions)
+    p_ssh = sub.add_parser(
+        "ssh",
+        parents=[shared],
+        help="Ver conexiones/túneles SSH abiertos y cerrarlos de forma segura (ls, close)",
+    )
+    p_ssh.add_argument(
+        "--tunnels",
+        dest="tunnels_only",
+        action="store_true",
+        help="Mostrar/actuar solo sobre túneles SSH (-L/-R/-D)",
+    )
+    p_ssh.add_argument(
+        "--no-incoming",
+        dest="no_incoming",
+        action="store_true",
+        help="Ocultar sesiones SSH entrantes (sshd)",
+    )
+    ssh_sub = p_ssh.add_subparsers(dest="ssh_cmd", metavar="<acción>")
+    p_ssh_ls = ssh_sub.add_parser(
+        "ls",
+        aliases=["list", "ps", "status"],
+        parents=[shared],
+        help="Listar conexiones y túneles SSH activos",
+    )
+    p_ssh_ls.add_argument(
+        "--tunnels",
+        dest="tunnels_only",
+        action="store_true",
+        help="Mostrar solo túneles SSH (-L/-R/-D)",
+    )
+    p_ssh_ls.add_argument(
+        "--no-incoming",
+        dest="no_incoming",
+        action="store_true",
+        help="Ocultar sesiones SSH entrantes (sshd)",
+    )
+    p_ssh_cl = ssh_sub.add_parser(
+        "close",
+        aliases=["kill", "stop", "rm"],
+        parents=[shared],
+        help="Cerrar una o varias conexiones SSH abiertas (por PID, destino o --all)",
+    )
+    p_ssh_cl.add_argument(
+        "refs",
+        nargs="*",
+        help="PID(s) o texto del destino/puerto a cerrar (vacío = selector interactivo)",
+    )
+    p_ssh_cl.add_argument(
+        "--all",
+        dest="close_all",
+        action="store_true",
+        help="Cerrar todas las conexiones SSH (omite tu sesión actual salvo --force)",
+    )
+    p_ssh_cl.add_argument(
+        "--tunnels",
+        dest="tunnels_only",
+        action="store_true",
+        help="Actuar solo sobre túneles SSH (-L/-R/-D)",
+    )
+    p_ssh_cl.add_argument(
+        "--no-incoming",
+        dest="no_incoming",
+        action="store_true",
+        help="Excluir sesiones SSH entrantes (sshd)",
+    )
+    p_ssh_cl.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Escalar a SIGKILL si no cierra con SIGTERM y permitir cerrar tu sesión actual",
+    )
 
     # data (privacy & full user data sovereignty)
     p_data = sub.add_parser(
@@ -4346,6 +4444,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             return select_backend(config).logs(follow=not args.no_follow, lines=args.lines)
 
         if cmd == "config":
+            if (
+                getattr(args, "cfg_port", None) is not None
+                or getattr(args, "cfg_host", None) is not None
+                or getattr(args, "cfg_upstream_port", None) is not None
+            ):
+                from llmctl.config import set_config_server_endpoint
+
+                try:
+                    ep = set_config_server_endpoint(
+                        config.config_file,
+                        host=getattr(args, "cfg_host", None),
+                        port=getattr(args, "cfg_port", None),
+                        upstream_port=getattr(args, "cfg_upstream_port", None),
+                    )
+                except ValueError as exc:
+                    console.error(str(exc))
+                    return 1
+                config.host = str(ep["host"])
+                config.port = int(ep["port"])
+                config.web_upstream_port = int(ep["web_upstream_port"])
+                config.api_root = str(ep["api_root"])
+                restarted = False
+                if not getattr(args, "no_restart", False):
+                    backend = select_backend(config)
+                    if hasattr(backend, "install"):
+                        backend.install()
+                    restarted = backend.restart().ok
+                if console.json_mode:
+                    console.emit_json({"ok": True, **ep, "restarted": restarted})
+                else:
+                    console.ok(
+                        tr(
+                            "Dirección del servidor guardada: {url} "
+                            "(host {h}, interno :{up}{rst}).",
+                            "Server address saved: {url} (host {h}, internal :{up}{rst}).",
+                            url=ep["api_root"],
+                            h=ep["host"],
+                            up=ep["web_upstream_port"],
+                            rst=" · servicio reiniciado" if restarted else "",
+                        )
+                    )
+                return 0
             if getattr(args, "models_max", None) is not None:
                 from llmctl.web_models import recommend_parallel_models, update_models_max_from_web
 
@@ -4443,6 +4583,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             from llmctl.cli_workspace import run_node_cmd
 
             return run_node_cmd(config, console, args)
+
+        if cmd == "ssh":
+            from llmctl.cli_workspace import run_ssh_cmd
+
+            return run_ssh_cmd(config, console, args)
 
         if cmd in {"slash", "commands"}:
             from llmctl.cli_workspace import run_slash_cmd

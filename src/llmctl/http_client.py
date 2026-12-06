@@ -70,11 +70,29 @@ def request_json(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
+            if raw.lstrip().lower().startswith(("<!doctype html", "<html")):
+                raise HttpError(
+                    f"El endpoint {safe_url} devolvió HTML en lugar de JSON "
+                    "(¿llama-server está apagado o hay otro servicio ocupando ese puerto?). "
+                    "Revisa con 'llmctl status'.",
+                    url=safe_url,
+                    status=resp.status,
+                    body=raw[:200],
+                )
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         body = ""
         with contextlib.suppress(Exception):
             body = exc.read().decode("utf-8", errors="replace")
+        if body.lstrip().lower().startswith(("<!doctype html", "<html")):
+            raise HttpError(
+                f"HTTP {exc.code} desde {safe_url}: devolvió HTML en lugar de JSON "
+                "(¿llama-server está apagado o hay otro servicio en ese puerto?). "
+                "Revisa con 'llmctl status'.",
+                url=safe_url,
+                status=exc.code,
+                body=body[:200],
+            ) from exc
         raise HttpError(
             f"HTTP {exc.code}: {body or exc.reason}",
             url=safe_url,
