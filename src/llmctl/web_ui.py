@@ -30,6 +30,7 @@ from llmctl.assistant_tools import (
     BUILTIN_ASSISTANT_FN_NAMES,
     assistant_tools_system_hint,
     build_builtin_assistant_tools,
+    build_schedule_builder_system_prompt,
     execute_builtin_assistant_tool,
     should_enable_assistant_tools,
 )
@@ -186,6 +187,11 @@ from llmctl.telegram_bot import (
 from llmctl.tester import list_deep_research_models
 from llmctl.troubleshoot import simplify_error_message
 from llmctl.ui import Console
+from llmctl.updater import (
+    check_latest_release,
+    propagate_update_to_nodes,
+    update_local_llmctl,
+)
 from llmctl.user_context import (
     add_user_fact,
     build_user_context_prompt,
@@ -200,7 +206,10 @@ from llmctl.web_models import (
     add_preset_from_web,
     collect_system_health,
     compute_hardware_edit_limits,
+    enforce_memory_safety_before_run,
+    ensure_model_loaded_for_chat,
     list_managed_presets,
+    recommend_parallel_models,
     remove_preset_from_web,
     safe_web_error,
     search_hf_gguf_models,
@@ -237,22 +246,57 @@ _SW_KILLSWITCH_JS = (
 
 
 def _compact_hardware_vram() -> dict[str, object]:
-    """Return lightweight GPU VRAM telemetry for the Web UI model manager."""
+    """Return lightweight GPU VRAM / unified / CPU RAM telemetry for the Web UI."""
     try:
         hw = detect_hardware()
         gpu_name = hw.gpus[0].name if hw.gpus else ""
         used = hw.vram_used_gb
         total = hw.vram_total_gb
-        pct = round((used / total) * 100, 1) if (used is not None and total > 0) else None
+        ram_total = float(hw.ram_total_gb or 0.0)
+        ram_avail = float(hw.ram_available_gb) if hw.ram_available_gb is not None else ram_total
+        ram_used = round(max(0.0, ram_total - ram_avail), 2) if ram_total > 0 else None
+        has_gpu = bool(hw.gpus) and total > 0
+        if has_gpu and not hw.unified_memory:
+            memory_mode = "vram"
+            memory_label = "VRAM"
+            pct = round((used / total) * 100, 1) if (used is not None and total > 0) else None
+        elif has_gpu and hw.unified_memory:
+            memory_mode = "unified"
+            memory_label = "Memoria unificada"
+            pct = (
+                round((ram_used / ram_total) * 100, 1)
+                if (ram_used is not None and ram_total > 0)
+                else None
+            )
+        else:
+            memory_mode = "ram"
+            memory_label = "RAM (CPU)"
+            pct = (
+                round((ram_used / ram_total) * 100, 1)
+                if (ram_used is not None and ram_total > 0)
+                else None
+            )
         return {
             "gpu_name": gpu_name,
             "vram_total_gb": round(total, 2),
             "vram_used_gb": round(used, 2) if used is not None else None,
             "vram_pct": pct,
             "unified_memory": hw.unified_memory,
+            "ram_total_gb": round(ram_total, 2),
+            "ram_available_gb": round(ram_avail, 2),
+            "ram_used_gb": ram_used,
+            "memory_mode": memory_mode,
+            "memory_label": memory_label,
         }
     except Exception:
-        return {"gpu_name": "", "vram_total_gb": 0.0, "vram_used_gb": None, "vram_pct": None}
+        return {
+            "gpu_name": "",
+            "vram_total_gb": 0.0,
+            "vram_used_gb": None,
+            "vram_pct": None,
+            "memory_mode": "ram",
+            "memory_label": "RAM (CPU)",
+        }
 
 
 _LLAMA_PROXY_EXACT = frozenset(
@@ -1229,6 +1273,20 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     bus.unsubscribe(sub_q)
                 return
 
+            if path == "/api/update/check":
+                chk = check_latest_release()
+                all_nodes = load_nodes(state.config)
+                ssh_nodes = sum(1 for n in all_nodes if n.enabled and n.ssh_target.strip())
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        **chk.to_dict(),
+                        "nodes_total": len([n for n in all_nodes if n.enabled]),
+                        "nodes_with_ssh": ssh_nodes,
+                    },
+                )
+                return
+
             if path == "/api/models/presets":
                 managed = list_managed_presets(state.config, check_router=True)
                 loaded_n = sum(1 for m in managed if m.get("router_status") == "loaded")
@@ -1244,6 +1302,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "loaded_count": loaded_n,
                         "hardware": _compact_hardware_vram(),
                         "hardware_limits": compute_hardware_edit_limits(),
+                        "parallel_recommendation": recommend_parallel_models(
+                            state.config, managed_presets=managed
+                        ),
                     },
                 )
                 return
@@ -1549,6 +1610,35 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True, "revoked": revoked})
                 return
 
+            if path == "/api/update/apply":
+                scope = str(body.get("scope") or "local").strip().lower()
+                node_ref = str(body.get("node_ref") or "").strip() or None
+                restart_flag = bool(body.get("restart", False))
+                local_res = None
+                node_results = []
+                try:
+                    if scope in {"local", "all"}:
+                        local_res = update_local_llmctl(restart=restart_flag)
+                    if scope in {"nodes", "all"} or node_ref is not None:
+                        node_results = propagate_update_to_nodes(
+                            state.config, node_ref=node_ref, restart=True
+                        )
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                ok_all = (local_res is None or local_res.ok) and all(
+                    r.ok or r.status == "no_ssh" for r in node_results
+                )
+                self._send_json(
+                    HTTPStatus.OK if ok_all else HTTPStatus.BAD_GATEWAY,
+                    {
+                        "ok": ok_all,
+                        "local": local_res.to_dict() if local_res is not None else None,
+                        "nodes": [r.to_dict() for r in node_results],
+                    },
+                )
+                return
+
             if path == "/api/models/parallel-limit":
                 raw_max = body.get("models_max")
                 try:
@@ -1558,8 +1648,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except (ValueError, TypeError, OSError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                rec = recommend_parallel_models(state.config)
                 publish_live_event("models_updated", models_max=res["models_max"])
-                self._send_json(HTTPStatus.OK, res)
+                self._send_json(HTTPStatus.OK, {**res, "parallel_recommendation": rec})
                 return
 
             if path == "/api/commands":
@@ -1758,7 +1849,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 before_hw = _compact_hardware_vram()
                 before_used = before_hw.get("vram_used_gb")
-                infer_cfg, infer_model, _ = resolve_inference_target(state.config, alias)
+                infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, alias)
+                safety_notice = ""
+                if infer_node is None:
+                    with contextlib.suppress(Exception):
+                        safety = enforce_memory_safety_before_run(state.config, infer_model)
+                        safety_notice = str(safety.get("reason") or "")
                 ok, detail = load_model_via_api(
                     infer_cfg, infer_model, timeout=300.0, requester=request_json
                 )
@@ -1776,7 +1872,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         model_vram = round(float(after_used), 2)
                     state.record_model_vram(alias, model_vram, active_loaded=loaded_now)
                 if ok:
-                    publish_live_event("models_updated", alias=alias, loaded_models=loaded_now)
+                    publish_live_event(
+                        "models_updated",
+                        alias=alias,
+                        loaded_model=alias,
+                        loaded_models=loaded_now,
+                    )
                 clean_detail = detail if ok else simplify_error_message(detail)
                 self._send_json(
                     HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
@@ -1784,6 +1885,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "ok": ok,
                         "model": alias,
                         "detail": clean_detail,
+                        "safety_notice": safety_notice,
                         **({} if ok else {"error": clean_detail}),
                         "hardware": after_hw,
                         "model_vram_gb": model_vram,
@@ -2220,7 +2322,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     break
 
             # Direct `/learn [text]` command to save user context from Web UI chat
-            infer_cfg, infer_model, _infer_node = resolve_inference_target(state.config, model)
+            infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, model)
             is_learn, learn_cat, learn_text = parse_learn_command(last_user_plain)
             if is_learn:
                 self._send_sse_headers()
@@ -2299,10 +2401,34 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 with contextlib.suppress(TypeError, ValueError):
                     custom_temp = max(0.0, min(2.0, float(raw_temp)))
 
+            assistant_mode = str(body.get("assistant_mode") or "").strip().lower()
+            is_schedule_builder = assistant_mode == "schedule_builder"
+
             # Inject language/formatting guidance & current server clock (on non-ephemeral chats
             # or assistant/project contexts), custom session prompt, project RAG, and user memory
             sys_blocks: list[str] = []
-            if not ephemeral or project_id or custom_sys or should_enable_assistant_tools(messages):
+            if is_schedule_builder:
+                local_aliases = [
+                    m.get("alias", "")
+                    for m in list_managed_presets(state.config, check_router=False)
+                    if m.get("alias")
+                ]
+                node_model_refs: list[str] = []
+                for nd in load_nodes(state.config):
+                    if not nd.enabled:
+                        continue
+                    node_model_refs.extend(f"{cm}@{nd.slug}" for cm in nd.cached_models[:6])
+                sys_blocks.append(
+                    build_schedule_builder_system_prompt(
+                        active_model=model,
+                        local_models=local_aliases,
+                        node_models=node_model_refs,
+                        now_label=format_clock_context(state.config),
+                    )
+                )
+            elif (
+                not ephemeral or project_id or custom_sys or should_enable_assistant_tools(messages)
+            ):
                 sys_blocks.append(_CHAT_QUALITY_SYSTEM_PROMPT)
                 sys_blocks.append(format_clock_context(state.config))
             if custom_sys:
@@ -2429,13 +2555,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         messages[0]["content"] = f"{messages[0]['content']}\n\n{catalog_hint}"
                     else:
                         messages.insert(0, {"role": "system", "content": catalog_hint})
-                if should_enable_assistant_tools(messages):
+                if should_enable_assistant_tools(messages, force=is_schedule_builder):
                     mcp_tools = [*build_builtin_assistant_tools(), *mcp_tools]
-                    a_hint = assistant_tools_system_hint()
-                    if messages and messages[0].get("role") == "system":
-                        messages[0]["content"] = f"{messages[0]['content']}\n\n{a_hint}"
-                    else:
-                        messages.insert(0, {"role": "system", "content": a_hint})
+                    if not is_schedule_builder:
+                        a_hint = assistant_tools_system_hint()
+                        if messages and messages[0].get("role") == "system":
+                            messages[0]["content"] = f"{messages[0]['content']}\n\n{a_hint}"
+                        else:
+                            messages.insert(0, {"role": "system", "content": a_hint})
 
             self._send_sse_headers()
 
@@ -2452,6 +2579,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         client_disconnected = True
                     return client_disconnected
+
+                # Safety-first RAM/VRAM guard + auto-load selected local model if none loaded
+                if infer_node is None and infer_model:
+                    with contextlib.suppress(Exception):
+                        load_info = ensure_model_loaded_for_chat(state.config, infer_model)
+                        if load_info.get("notice"):
+                            self._write_sse("status", {"text": str(load_info["notice"])})
+                        if load_info.get("loaded_now"):
+                            loaded_msg = (
+                                f"Modelo «{infer_model}» cargado en memoria automáticamente."
+                            )
+                            self._write_sse("status", {"text": loaded_msg})
+                            publish_live_event("models_updated", loaded_model=infer_model)
+                        elif load_info.get("unloaded"):
+                            publish_live_event("models_updated")
 
                 # Silent auto-compaction/chunking ONLY if real token count exceeds model ctx_size
                 messages, _ctx_info = fit_messages_to_context(

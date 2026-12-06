@@ -64,8 +64,9 @@ def build_server_argv(config: AppConfig, *, port_override: int | None = None) ->
     """Construct the argv list to launch llama-server in router mode."""
     if not config.server_binary:
         raise FileNotFoundError(
-            "No se encontró el binario 'llama-server'. Configúralo en PATH, "
-            "LLMCTL_SERVER_BIN o [server].binary en config.toml."
+            "No se encontró el binario 'llama-server'. Ejecuta 'llmctl server install' para "
+            "descargarlo automáticamente, o configúralo en PATH, LLMCTL_SERVER_BIN o "
+            "[server].binary en config.toml."
         )
     target_port = port_override if port_override is not None else config.port
     argv = [

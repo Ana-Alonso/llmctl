@@ -46,6 +46,7 @@ from llmctl.nodes import (
     save_node,
     test_and_refresh_node,
     toggle_node,
+    update_node,
 )
 from llmctl.notifications import (
     load_notification_settings,
@@ -62,9 +63,21 @@ from llmctl.scheduler import (
     get_scheduled_task,
     list_scheduled_runs,
     list_scheduled_tasks,
+    rename_node_slug_in_schedules,
     toggle_scheduled_task,
 )
+from llmctl.slash_commands import (
+    delete_custom_slash_command,
+    load_custom_slash_commands,
+    save_custom_slash_command,
+)
 from llmctl.ui import Console
+from llmctl.updater import (
+    check_latest_release,
+    propagate_update_to_nodes,
+    uninstall_local_llmctl,
+    update_local_llmctl,
+)
 from llmctl.user_context import (
     add_user_fact,
     clear_user_memory,
@@ -660,6 +673,8 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
                 mode="chat",
                 model=args.model or "",
                 max_runs=int(getattr(args, "max_runs", 50) or 50),
+                offline_policy=str(getattr(args, "offline_policy", "fallback") or "fallback"),
+                fallback_model=str(getattr(args, "fallback_model", "") or ""),
             )
         except ValueError as exc:
             console.error(str(exc))
@@ -929,6 +944,50 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
             console.ok(tr("Nodo «{n}» guardado.", "Node '{n}' saved.", n=saved.name))
         return 0
 
+    if action == "edit":
+        try:
+            saved, old_slug, new_slug = update_node(
+                config,
+                args.node_ref,
+                name=args.name,
+                api_url=args.url,
+                api_key=args.node_api_key,
+                clear_api_key=bool(getattr(args, "clear_key", False)),
+                ssh_target=args.node_ssh_target,
+                ssh_port=args.node_ssh_port,
+            )
+            migrated = (
+                rename_node_slug_in_schedules(config, old_slug, new_slug)
+                if old_slug != new_slug
+                else 0
+            )
+        except (KeyError, ValueError, NodeDuplicateError) as exc:
+            console.error(str(exc))
+            return 1
+        if not getattr(args, "no_test", False):
+            saved = test_and_refresh_node(config, saved.id)
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "ok": True,
+                    "node": saved.to_public_dict(),
+                    "old_slug": old_slug,
+                    "new_slug": new_slug,
+                    "migrated_schedules": migrated,
+                }
+            )
+            return 0
+        console.ok(
+            tr(
+                "Nodo «{n}» actualizado (@{slug}{mig}).",
+                "Node '{n}' updated (@{slug}{mig}).",
+                n=saved.name,
+                slug=saved.slug,
+                mig=f", {migrated} tareas actualizadas" if migrated else "",
+            )
+        )
+        return 0
+
     if action in {"test", "connect"}:
         target = find_node(config, args.node_ref)
         if target is None:
@@ -1108,3 +1167,201 @@ def run_rag_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -
         return 0
 
     return 1
+
+
+# ── Custom Slash Commands (/comando) ─────────────────────────────────────────
+
+
+def run_slash_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl slash [ls|add|rm]`."""
+    action = getattr(args, "slash_cmd", None) or "ls"
+
+    if action in {"ls", "list"}:
+        cmds = load_custom_slash_commands(config)
+        if console.json_mode:
+            console.emit_json({"commands": [c.to_dict() for c in cmds]})
+            return 0
+        console.header(tr("Comandos / personalizados", "Custom / slash commands"))
+        if not cmds:
+            console.info(
+                tr(
+                    "No hay comandos / personalizados. Crea uno con: "
+                    "llmctl slash add <nombre> --prompt '...'",
+                    "No custom / commands yet. Create one with: "
+                    "llmctl slash add <name> --prompt '...'",
+                )
+            )
+            return 0
+        rows = [[f"/{c.name}", c.description[:44] or "-", c.prompt_template[:52]] for c in cmds]
+        console.print_table(["COMANDO", tr("DESCRIPCIÓN", "DESCRIPTION"), "PLANTILLA"], rows)
+        return 0
+
+    if action == "add":
+        try:
+            saved = save_custom_slash_command(
+                config,
+                name=args.name,
+                description=args.description or "",
+                prompt_template=args.prompt,
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "command": saved.to_dict()})
+        else:
+            console.ok(tr("Comando /{n} guardado.", "Command /{n} saved.", n=saved.name))
+        return 0
+
+    if action == "rm":
+        removed = delete_custom_slash_command(config, args.name)
+        if console.json_mode:
+            console.emit_json({"ok": removed, "deleted": removed})
+            return 0 if removed else 1
+        if removed:
+            console.ok(tr("Comando eliminado.", "Command deleted."))
+            return 0
+        console.error(tr("Comando no encontrado.", "Command not found."))
+        return 1
+
+    return 1
+
+
+# ── Self-Updater & Hybrid Node Propagation ───────────────────────────────────
+
+
+def run_update_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl update [--check] [--nodes] [--node <ref>] [--restart]`."""
+    check_only = bool(getattr(args, "check", False))
+    include_nodes = bool(getattr(args, "nodes", False))
+    single_node = str(getattr(args, "node", "") or "").strip() or None
+    restart = bool(getattr(args, "restart", False))
+
+    check = check_latest_release()
+    if check_only:
+        if console.json_mode:
+            console.emit_json(check.to_dict())
+            return 0
+        console.header(tr("Actualización de llmctl", "llmctl Update"))
+        if check.error and not check.latest_version:
+            console.error(check.error)
+            return 1
+        if check.update_available:
+            console.warn(
+                tr(
+                    "Nueva versión disponible: v{lat} (actual: v{cur}). "
+                    "Ejecuta `llmctl update` para actualizar.",
+                    "New version available: v{lat} (current: v{cur}). "
+                    "Run `llmctl update` to upgrade.",
+                    lat=check.latest_version,
+                    cur=check.current_version,
+                )
+            )
+        else:
+            console.ok(
+                tr(
+                    "llmctl está actualizado (v{cur}).",
+                    "llmctl is up to date (v{cur}).",
+                    cur=check.current_version,
+                )
+            )
+        return 0
+
+    local_res = None
+    if single_node is None:
+        local_res = update_local_llmctl(restart=restart)
+        if not console.json_mode:
+            if local_res.ok:
+                console.ok(
+                    tr(
+                        "Local actualizado ({m}): v{old} → v{new}{rst}.",
+                        "Local upgraded ({m}): v{old} -> v{new}{rst}.",
+                        m=local_res.method,
+                        old=local_res.previous_version,
+                        new=local_res.new_version,
+                        rst=" (servicio reiniciado)" if local_res.restarted else "",
+                    )
+                )
+            else:
+                console.error(local_res.error or local_res.output or "Error actualizando local.")
+
+    node_results = []
+    if include_nodes or single_node is not None:
+        try:
+            node_results = propagate_update_to_nodes(config, node_ref=single_node, restart=True)
+        except KeyError as exc:
+            console.error(str(exc))
+            return 1
+        if not console.json_mode:
+            if not node_results:
+                console.info(tr("No hay nodos híbridos activos.", "No enabled hybrid nodes."))
+            else:
+                rows = [[r.node_name, f"@{r.slug}", r.status, r.detail[:64]] for r in node_results]
+                console.print_table(
+                    [tr("NODO", "NODE"), "SUFIJO", tr("ESTADO", "STATUS"), "DETALLE"], rows
+                )
+
+    ok_all = (local_res is None or local_res.ok) and all(
+        r.ok or r.status == "no_ssh" for r in node_results
+    )
+    if console.json_mode:
+        console.emit_json(
+            {
+                "ok": ok_all,
+                "check": check.to_dict(),
+                "local": local_res.to_dict() if local_res is not None else None,
+                "nodes": [r.to_dict() for r in node_results],
+            }
+        )
+    return 0 if ok_all else 1
+
+
+def run_uninstall_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl uninstall [--purge-data] [-y|--yes]`."""
+    purge_data = bool(getattr(args, "purge_data", False))
+    assume_yes = bool(getattr(args, "assume_yes", False))
+    if not assume_yes and not console.json_mode:
+        warn_msg = (
+            tr(
+                "Esto detendrá servicios, desinstalará llmctl Y BORRARÁ toda tu configuración, "
+                "chats, memoria y llama-server. ¿Continuar? [s/N]: ",
+                "This will stop services, uninstall llmctl AND DELETE all config, chats, "
+                "memory, and llama-server. Continue? [y/N]: ",
+            )
+            if purge_data
+            else tr(
+                "Esto detendrá los servicios y desinstalará llmctl (conservando config.toml, "
+                "models.ini y tus chats). ¿Continuar? [s/N]: ",
+                "This will stop services and uninstall llmctl (keeping config.toml, "
+                "models.ini, and chats). Continue? [y/N]: ",
+            )
+        )
+        try:
+            ans = input(warn_msg).strip().lower()
+        except EOFError:
+            ans = ""
+        if ans not in {"s", "si", "sí", "y", "yes"}:
+            console.info(tr("Desinstalación cancelada.", "Uninstall cancelled."))
+            return 0
+
+    res = uninstall_local_llmctl(config, purge_data=purge_data)
+    if console.json_mode:
+        console.emit_json(res)
+        return 0
+    console.ok(tr("llmctl desinstalado correctamente.", "llmctl uninstalled cleanly."))
+    if res["preserved_paths"]:
+        console.info(
+            tr(
+                "Datos conservados: {p}",
+                "Preserved data: {p}",
+                p=", ".join(res["preserved_paths"]),
+            )
+        )
+    elif purge_data:
+        console.info(
+            tr(
+                "Configuración y datos locales eliminados.",
+                "Local configuration and data purged.",
+            )
+        )
+    return 0

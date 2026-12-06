@@ -568,7 +568,8 @@ function modelSuitability(m) {
     return { cls: 'warn', reason: reasons.join(' · ') };
   }
   const isLoaded = m.router_status === 'loaded';
-  return { cls: isLoaded ? 'loaded' : '', reason: isLoaded ? 'Cargado en VRAM' : 'Listo (sin cargar en VRAM)' };
+  const memLbl = (state.cfg && state.cfg.hardware && state.cfg.hardware.memory_label) || 'VRAM';
+  return { cls: isLoaded ? 'loaded' : '', reason: isLoaded ? `Cargado en ${memLbl}` : `Listo (se cargará automáticamente en ${memLbl})` };
 }
 
 function updateVramLivePill() {
@@ -579,29 +580,31 @@ function updateVramLivePill() {
   const hw = (state.cfg && state.cfg.hardware) || {};
   const models = (state.cfg && state.cfg.models) || [];
   const loaded = models.filter(m => !m.is_hybrid_node && m.router_status === 'loaded');
-  const hasVram = hw.vram_total_gb > 0 && hw.vram_used_gb != null;
-  if (!hasVram && !loaded.length) {
+  const memMode = hw.memory_mode || (hw.vram_total_gb > 0 ? (hw.unified_memory ? 'unified' : 'vram') : 'ram');
+  const memLabel = hw.memory_label || (memMode === 'ram' ? 'RAM (CPU)' : (memMode === 'unified' ? 'Memoria unificada' : 'VRAM'));
+  const hasVram = memMode === 'vram' && hw.vram_total_gb > 0 && hw.vram_used_gb != null;
+  const hasRam = memMode !== 'vram' && hw.ram_total_gb > 0 && hw.ram_used_gb != null;
+  if (!hasVram && !hasRam && !loaded.length) {
     pill.classList.remove('show');
     return;
   }
   pill.classList.add('show');
   pill.classList.toggle('busy', loaded.length > 0 || Boolean(state.loadingModelAlias));
+  const usageStr = hasVram
+    ? `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`
+    : (hasRam ? `${hw.ram_used_gb.toFixed(1)} / ${hw.ram_total_gb.toFixed(1)} GiB RAM` : `${loaded.length} en ${memLabel}`);
   if (state.loadingModelAlias) {
     dot.className = 'status-dot warn pulse';
-    txt.textContent = hasVram
-      ? `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`
-      : 'Cargando...';
+    txt.textContent = (hasVram || hasRam) ? usageStr : 'Cargando...';
   } else if (loaded.length) {
     dot.className = 'status-dot loaded';
-    txt.textContent = hasVram
-      ? `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`
-      : `${loaded.length} en VRAM`;
+    txt.textContent = usageStr;
   } else {
     dot.className = 'status-dot';
-    txt.textContent = `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`;
+    txt.textContent = usageStr;
   }
   const loadedNames = loaded.map(m => m.alias).join(', ');
-  pill.title = loadedNames ? `En VRAM: ${loadedNames}` : 'Memoria VRAM de la GPU';
+  pill.title = loadedNames ? `En ${memLabel}: ${loadedNames}` : `Memoria ${memLabel}`;
 }
 
 async function refreshVramAndStatus() {
@@ -664,10 +667,13 @@ async function loadModelVram(alias, btn) {
     if (!r.ok || !d.ok) {
       showToast(d.error || d.detail || `Error cargando ${alias}`, 'err');
     } else {
+      const memLbl = (d.hardware && d.hardware.memory_label) || 'memoria';
       const vramNote = (d.model_vram_gb && d.model_vram_gb > 0)
-        ? ` (${Number(d.model_vram_gb).toFixed(1)} GiB VRAM)`
-        : (d.hardware && d.hardware.vram_used_gb != null ? ` (${Number(d.hardware.vram_used_gb).toFixed(1)} GiB VRAM)` : '');
-      showToast(`${alias} cargado en VRAM${vramNote}`);
+        ? ` (${Number(d.model_vram_gb).toFixed(1)} GiB ${memLbl})`
+        : (d.hardware && d.hardware.vram_used_gb != null && d.hardware.memory_mode === 'vram' ? ` (${Number(d.hardware.vram_used_gb).toFixed(1)} GiB ${memLbl})` : '');
+      state.selectedModel = alias;
+      showToast(`${alias} cargado en ${memLbl}${vramNote} y seleccionado en el chat`);
+      if (d.safety_notice) showToast(d.safety_notice, 'warn');
     }
   } catch (_) {
     showToast(`No se pudo cargar ${alias}`, 'err');
@@ -1625,6 +1631,15 @@ async function sendChat(text) {
   };
   window.addEventListener('beforeunload', onBeforeUnload);
   try {
+    const selModelObj = ((state.cfg && state.cfg.models) || []).find(m => m.alias === model);
+    if (selModelObj && !selModelObj.is_hybrid_node && selModelObj.router_status !== 'loaded') {
+      const loadPill = document.createElement('span');
+      loadPill.id = 'chatAutoLoadPill';
+      loadPill.className = 'mcp-pill';
+      const memLbl = (state.cfg && state.cfg.hardware && state.cfg.hardware.memory_label) || 'memoria';
+      loadPill.innerHTML = `${ICONS.loader}<span>Cargando ${escHtml(model)} en ${escHtml(memLbl)}...</span>`;
+      mcpAct.appendChild(loadPill);
+    }
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1690,9 +1705,24 @@ async function sendChat(text) {
         if (!evLine || !dtLine) continue;
         const evName = evLine.slice(6).trim(), data = JSON.parse(dtLine.slice(5).trim());
         if (evName === 'status') {
+          const stTxt = String(data.text || '').trim();
+          if (stTxt) {
+            const existingLoadPill = mcpAct.querySelector('#chatAutoLoadPill');
+            if (existingLoadPill) existingLoadPill.remove();
+            const sp = document.createElement('span');
+            sp.className = 'mcp-pill done';
+            sp.innerHTML = `${ICONS.check}<span>${escHtml(stTxt)}</span>`;
+            mcpAct.appendChild(sp);
+            if (stTxt.toLowerCase().includes('seguridad de memoria')) {
+              showToast(stTxt, 'warn');
+            }
+            refreshVramAndStatus();
+          }
           continue;
         }
         if (!sawFirstEvent && (evName === 'token' || evName === 'thinking')) {
+          const existingLoadPill = mcpAct.querySelector('#chatAutoLoadPill');
+          if (existingLoadPill) existingLoadPill.remove();
           sawFirstEvent = true;
           refreshVramAndStatus();
         }
@@ -2411,9 +2441,18 @@ function connectNotificationStream() {
         } catch (_) {}
       }
     });
-    es.addEventListener('models_updated', () => {
-      scheduleLiveRefresh('cfg_vram', () => {
-        refreshConfigOnly();
+    es.addEventListener('models_updated', (ev) => {
+      let evData = {};
+      try { evData = JSON.parse(ev.data || '{}'); } catch (_) {}
+      scheduleLiveRefresh('cfg_vram', async () => {
+        await refreshConfigOnly();
+        if (evData.loaded_model) {
+          const exists = ((state.cfg && state.cfg.models) || []).some(m => m.alias === evData.loaded_model);
+          if (exists) {
+            state.selectedModel = evData.loaded_model;
+            renderModelsUI();
+          }
+        }
         refreshVramAndStatus();
       }, 100);
       if (!isEditingModelCard()) {
@@ -3839,6 +3878,7 @@ if ($('modelsMaxSelect')) {
       return loadManagedModels();
     }
     state.modelsMax = Number(d.models_max || val);
+    if (d.parallel_recommendation) renderParallelAdvice(d.parallel_recommendation);
     showToast(`Modelos en paralelo actualizado a ${state.modelsMax}`, 'ok');
     renderManagedModels();
   };
@@ -4627,11 +4667,32 @@ async function loadManagedModels() {
     if (Array.isArray(d.nodes)) state.nodes = d.nodes;
     state.modelsMax = Math.max(1, Number(d.models_max || state.cfg?.models_max || 1));
     if (d.hardware_limits) state.hardwareLimits = d.hardware_limits;
+    if (d.parallel_recommendation) renderParallelAdvice(d.parallel_recommendation);
     if ($('modelsManageCount')) $('modelsManageCount').textContent = String(state.managedPresets.length);
     if ($('modelsNavCount')) $('modelsNavCount').textContent = String(state.managedPresets.length);
     renderManagedModels();
     renderHybridModelsInModelsView();
   } catch (_) {}
+}
+
+function renderParallelAdvice(rec) {
+  const el = $('parallelAdvice');
+  if (!el) return;
+  if (!rec || !rec.advice) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = 'block';
+  el.textContent = rec.advice;
+  if (rec.exceeds_recommended) {
+    el.style.borderColor = 'rgba(245, 158, 11, 0.55)';
+    el.style.background = 'rgba(245, 158, 11, 0.12)';
+    el.style.color = 'var(--text)';
+  } else {
+    el.style.borderColor = 'var(--border)';
+    el.style.background = 'var(--bg-surface)';
+    el.style.color = 'var(--text-soft)';
+  }
 }
 
 function renderHybridModelsInModelsView() {
@@ -5241,6 +5302,200 @@ async function loadSystemHealth() {
   } catch (_) {}
 }
 $('refreshHealthBtn').onclick = () => { loadSystemHealth(); showToast('Diagnóstico actualizado'); };
+
+// ── Self-Updater & Hybrid Node SSH Propagation ──────────────────────────────
+async function checkLlmctlUpdates() {
+  const badge = $('updateStatusBadge');
+  const box = $('updateResultBox');
+  if (badge) badge.textContent = 'Comprobando...';
+  try {
+    const r = await fetch('/api/update/check');
+    const d = await r.json();
+    if (!r.ok) {
+      if (badge) badge.textContent = 'Error al comprobar';
+      return showToast(d.error || 'No se pudo comprobar actualizaciones', 'err');
+    }
+    if (badge) {
+      badge.className = `tag-soft ${d.update_available ? 'warn' : 'ok'}`;
+      badge.textContent = d.update_available
+        ? `Nueva v${d.latest_version} (actual v${d.current_version})`
+        : `Al día (v${d.current_version})`;
+    }
+    if (box) {
+      box.style.display = 'block';
+      const sshNote = d.nodes_total > 0
+        ? ` · Nodos con SSH listo: ${d.nodes_with_ssh}/${d.nodes_total}.`
+        : '';
+      box.innerHTML = d.update_available
+        ? `Disponible <strong>v${escHtml(d.latest_version)}</strong>${d.release_url ? ` (<a href="${escHtml(d.release_url)}" target="_blank" rel="noopener">ver release</a>)` : ''}${escHtml(sshNote)}`
+        : `Tu instalación ya está en la última versión <strong>v${escHtml(d.current_version)}</strong>${escHtml(sshNote)}`;
+    }
+  } catch (_) {
+    if (badge) badge.textContent = 'Sin conexión';
+    showToast('Error de red al comprobar actualizaciones', 'err');
+  }
+}
+
+async function runLlmctlUpdate(scope) {
+  const label = scope === 'nodes'
+    ? '¿Propagar la última versión de llmctl por SSH a todos tus nodos híbridos activos?'
+    : '¿Actualizar llmctl en este equipo y reiniciar el servicio?';
+  if (!(await uiConfirm('Actualizar llmctl', label, 'Actualizar'))) return;
+  const box = $('updateResultBox');
+  if (box) {
+    box.style.display = 'block';
+    box.textContent = scope === 'nodes'
+      ? 'Propagando actualización por SSH a los nodos...'
+      : 'Actualizando llmctl en este equipo...';
+  }
+  try {
+    const r = await fetch('/api/update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope, restart: true }),
+    });
+    const d = await r.json();
+    const lines = [];
+    if (d.local) {
+      lines.push(d.local.ok
+        ? `Local (${d.local.method}): v${d.local.previous_version} → v${d.local.new_version}${d.local.restarted ? ' (reiniciado)' : ''}`
+        : `Local ERROR: ${d.local.error || d.local.output || 'fallo'}`);
+    }
+    if (Array.isArray(d.nodes) && d.nodes.length) {
+      for (const n of d.nodes) {
+        const icon = n.ok ? '✅' : (n.status === 'no_ssh' ? 'ℹ️' : '⚠️');
+        lines.push(`${icon} ${n.node_name} (@${n.slug}): [${n.status}] ${n.detail || ''}`);
+      }
+    } else if (scope === 'nodes') {
+      lines.push('No hay nodos híbridos activos registrados.');
+    }
+    if (box) box.innerHTML = lines.map(l => `<div>${escHtml(l)}</div>`).join('');
+    showToast(d.ok ? 'Actualización completada' : 'Actualización finalizada con avisos', d.ok ? 'ok' : 'warn');
+  } catch (_) {
+    showToast('Error ejecutando la actualización', 'err');
+  }
+}
+
+if ($('checkUpdateBtn')) $('checkUpdateBtn').onclick = () => checkLlmctlUpdates();
+if ($('applyLocalUpdateBtn')) $('applyLocalUpdateBtn').onclick = () => runLlmctlUpdate('local');
+if ($('applyNodesUpdateBtn')) $('applyNodesUpdateBtn').onclick = () => runLlmctlUpdate('nodes');
+if ($('propagateUpdateBtn')) $('propagateUpdateBtn').onclick = () => runLlmctlUpdate('nodes');
+
+// ── Embedded Conversational Scheduled-Task Builder ("Crear tarea chateando") ─
+let schedChatMessages = [];
+let schedChatBusy = false;
+
+function renderSchedChatLog() {
+  const box = $('schedChatLog');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const m of schedChatMessages) {
+    const row = document.createElement('div');
+    row.style.cssText = m.role === 'user'
+      ? 'align-self:flex-end;background:var(--accent-soft, rgba(99,102,241,0.16));border:1px solid var(--border);border-radius:10px;padding:8px 11px;font-size:12.5px;max-width:85%;white-space:pre-wrap;'
+      : 'align-self:flex-start;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:8px 11px;font-size:12.5px;max-width:92%;';
+    if (m.role === 'user') row.textContent = m.content;
+    else row.innerHTML = renderMarkdown(splitThinkBlocks(m.content || '').body || m.content || '...');
+    box.appendChild(row);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendSchedChatMessage() {
+  if (schedChatBusy) return;
+  const inp = $('schedChatInput');
+  const sendBtn = $('schedChatSendBtn');
+  if (!inp) return;
+  const text = inp.value.trim();
+  if (!text) return;
+  const model = state.selectedModel || (state.cfg && state.cfg.default_model) || ((state.cfg && state.cfg.models && state.cfg.models[0]) ? state.cfg.models[0].alias : '');
+  if (!model) return showToast('Selecciona o añade un modelo primero', 'err');
+
+  inp.value = '';
+  schedChatMessages.push({ role: 'user', content: text });
+  const assistantMsg = { role: 'assistant', content: 'Pensando...' };
+  schedChatMessages.push(assistantMsg);
+  renderSchedChatLog();
+
+  schedChatBusy = true;
+  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Enviando...'; }
+  let acc = '';
+  let createdSomething = false;
+  try {
+    const r = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        messages: schedChatMessages.slice(0, -1),
+        ephemeral: true,
+        assistant_mode: 'schedule_builder',
+      }),
+    });
+    if (!r.ok) {
+      const ed = await r.json().catch(() => ({}));
+      assistantMsg.content = `⚠️ ${ed.error || r.statusText || 'Error en el asistente'}`;
+      renderSchedChatLog();
+      return;
+    }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n'); buf = parts.pop() || '';
+      for (const blk of parts) {
+        const evLine = blk.split('\n').find(l => l.startsWith('event:'));
+        const dtLine = blk.split('\n').find(l => l.startsWith('data:'));
+        if (!evLine || !dtLine) continue;
+        const evName = evLine.slice(6).trim();
+        const data = JSON.parse(dtLine.slice(5).trim());
+        if (evName === 'token') {
+          acc += data.text || '';
+          assistantMsg.content = acc;
+          renderSchedChatLog();
+        } else if (evName === 'tool' && data.status === 'done') {
+          createdSomething = true;
+        } else if (evName === 'error') {
+          assistantMsg.content = `⚠️ ${data.message || 'Error en la ejecución'}`;
+          renderSchedChatLog();
+        }
+      }
+    }
+    if (!splitThinkBlocks(acc).body) {
+      assistantMsg.content = '⚠️ El modelo no devolvió respuesta visible. Inténtalo de nuevo.';
+      renderSchedChatLog();
+    }
+    if (createdSomething) {
+      await loadSchedules();
+      showToast('Tarea programada guardada en el servidor central', 'ok');
+    }
+  } catch (_) {
+    assistantMsg.content = '⚠️ Se ha interrumpido la ejecución.';
+    renderSchedChatLog();
+  } finally {
+    schedChatBusy = false;
+    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Enviar'; }
+  }
+}
+
+if ($('schedChatSendBtn')) $('schedChatSendBtn').onclick = () => sendSchedChatMessage();
+if ($('schedChatResetBtn')) {
+  $('schedChatResetBtn').onclick = () => {
+    schedChatMessages = [];
+    renderSchedChatLog();
+  };
+}
+if ($('schedChatInput')) {
+  $('schedChatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendSchedChatMessage();
+    }
+  });
+}
 
 syncChatOptsUI();
 applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');

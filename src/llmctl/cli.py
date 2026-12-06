@@ -1308,6 +1308,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Permitir añadir MCPs Stdio desde clientes remotos",
     )
     p_cfg.add_argument(
+        "--models-max",
+        dest="models_max",
+        type=int,
+        help="Límite de modelos cargados en paralelo en RAM/VRAM (1..8)",
+    )
+    p_cfg.add_argument(
         "--no-restart", action="store_true", help="No reinstalar/reiniciar servicio tras guardar"
     )
 
@@ -1522,7 +1528,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sch_add.add_argument(
         "--cron", default="", help="Expresión cron de 5 campos (si --preset custom)"
     )
-    p_sch_add.add_argument("-m", "--model", default="", help="Alias de modelo")
+    p_sch_add.add_argument("-m", "--model", default="", help="Alias de modelo (o 'auto')")
+    p_sch_add.add_argument(
+        "--offline-policy",
+        choices=["fallback", "defer", "skip"],
+        default="fallback",
+        help="Qué hacer si el modelo corre en un nodo apagado (default: fallback)",
+    )
+    p_sch_add.add_argument(
+        "--fallback-model",
+        default="",
+        help="Modelo local de respaldo si el nodo está apagado",
+    )
     p_sch_add.add_argument(
         "--max-runs",
         type=int,
@@ -1625,6 +1642,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Puerto SSH opcional del nodo (default: 22)",
     )
     p_node_add.add_argument("--no-test", action="store_true", help="Guardar sin probar conexión")
+    p_node_ed = node_sub.add_parser(
+        "edit", parents=[shared], help="Editar alias, URL, API key o SSH de un nodo"
+    )
+    p_node_ed.add_argument("node_ref", help="Nombre, slug o ID del nodo")
+    p_node_ed.add_argument("--name", help="Nuevo nombre/alias del nodo (actualiza tareas @slug)")
+    p_node_ed.add_argument("--url", help="Nueva URL API del nodo")
+    p_node_ed.add_argument("--key", dest="node_api_key", help="Nueva API key Bearer")
+    p_node_ed.add_argument("--clear-key", action="store_true", help="Eliminar la API key guardada")
+    p_node_ed.add_argument("--ssh", dest="node_ssh_target", help="Nuevo destino SSH (usuario@host)")
+    p_node_ed.add_argument("--ssh-port", dest="node_ssh_port", type=int, help="Nuevo puerto SSH")
+    p_node_ed.add_argument("--no-test", action="store_true", help="Guardar sin probar conexión")
     p_node_tst = node_sub.add_parser(
         "test", aliases=["connect"], parents=[shared], help="Probar conexión y listar modelos"
     )
@@ -1656,6 +1684,59 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Puerto loopback a abrir en el servidor remoto (default: 18081)",
     )
     p_node_br.add_argument("--ssh-port", type=int, help="Puerto SSH del servidor (default: 22)")
+
+    # slash (custom / slash commands)
+    p_slash = sub.add_parser(
+        "slash",
+        aliases=["commands"],
+        parents=[shared],
+        help="Gestionar comandos / personalizados de chat y Telegram (ls, add, rm)",
+    )
+    slash_sub = p_slash.add_subparsers(dest="slash_cmd", metavar="<acción>")
+    slash_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar comandos /")
+    p_sl_add = slash_sub.add_parser("add", parents=[shared], help="Crear o actualizar comando /")
+    p_sl_add.add_argument("name", help="Nombre del comando (con o sin / inicial)")
+    p_sl_add.add_argument("--prompt", required=True, help="Plantilla de prompt (admite {{input}})")
+    p_sl_add.add_argument("-d", "--description", default="", help="Descripción corta")
+    p_sl_rm = slash_sub.add_parser("rm", parents=[shared], help="Eliminar comando /")
+    p_sl_rm.add_argument("name", help="Nombre del comando a eliminar")
+
+    # update (self-updater + SSH propagation to hybrid nodes)
+    p_upd = sub.add_parser(
+        "update",
+        parents=[shared],
+        help="Comprobar y actualizar llmctl localmente o propagar la actualización a nodos por SSH",
+    )
+    p_upd.add_argument(
+        "--check", action="store_true", help="Solo comprobar si existe una versión más reciente"
+    )
+    p_upd.add_argument(
+        "--nodes",
+        action="store_true",
+        help="Propagar también la actualización por SSH a todos los nodos híbridos activos",
+    )
+    p_upd.add_argument(
+        "--node",
+        default="",
+        help="Actualizar únicamente un nodo híbrido concreto por SSH (nombre, slug o ID)",
+    )
+    p_upd.add_argument(
+        "--restart",
+        action="store_true",
+        help="Reiniciar el servicio local de llmctl tras actualizar",
+    )
+
+    # uninstall (cleanly remove services, llmctl binary/venv, and optionally local data)
+    p_uninst = sub.add_parser(
+        "uninstall",
+        parents=[shared],
+        help="Detener servicios y desinstalar llmctl limpiamente desde el propio cliente",
+    )
+    p_uninst.add_argument(
+        "--purge-data",
+        action="store_true",
+        help="Borrar también configuración, chats, memoria, tareas y binario llama-server",
+    )
 
     # push (verified local -> remote GGUF transfer)
     p_push = sub.add_parser(
@@ -4138,6 +4219,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             return select_backend(config).logs(follow=not args.no_follow, lines=args.lines)
 
         if cmd == "config":
+            if getattr(args, "models_max", None) is not None:
+                from llmctl.web_models import recommend_parallel_models, update_models_max_from_web
+
+                res = update_models_max_from_web(config, int(args.models_max))
+                rec = recommend_parallel_models(config)
+                if console.json_mode:
+                    console.emit_json({"ok": True, **res, "parallel_recommendation": rec})
+                else:
+                    console.ok(
+                        tr(
+                            "Límite de modelos en paralelo guardado: {n}.",
+                            "Parallel models limit saved: {n}.",
+                            n=res["models_max"],
+                        )
+                    )
+                    if rec["exceeds_recommended"]:
+                        console.warn(rec["advice"])
+                    else:
+                        console.info(rec["advice"])
+                return 0
             if getattr(args, "set_homelab", False) or getattr(args, "disable_homelab", False):
                 return _cmd_set_homelab(
                     config,
@@ -4215,6 +4316,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             from llmctl.cli_workspace import run_node_cmd
 
             return run_node_cmd(config, console, args)
+
+        if cmd in {"slash", "commands"}:
+            from llmctl.cli_workspace import run_slash_cmd
+
+            return run_slash_cmd(config, console, args)
+
+        if cmd == "update":
+            from llmctl.cli_workspace import run_update_cmd
+
+            return run_update_cmd(config, console, args)
+
+        if cmd == "uninstall":
+            from llmctl.cli_workspace import run_uninstall_cmd
+
+            return run_uninstall_cmd(config, console, args)
 
         if cmd == "push":
             from llmctl.push import run_push_model

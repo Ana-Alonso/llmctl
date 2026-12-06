@@ -2,6 +2,26 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.30.0] - 2026-12-06
+
+### Added
+- **Self-Updater & SSH Node Propagation (`updater.py`, `cli.py`, `cli_workspace.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added `llmctl update [--check] [--nodes] [--node <ref>] [--restart]` and Web UI controls (`GET /api/update/check`, `POST /api/update/apply`, `#updaterCard`, `#propagateUpdateBtn`) to check GitHub/PyPI releases, upgrade local installations (`uv`, `pipx`, managed venv, or `pip`), and propagate updates over SSH to registered hybrid nodes with per-node status reporting (`updated`, `no_ssh`, `offline`, `error`).
+- **Real-Hardware Parallel Models Recommendation & CPU-Only / Unified Memory Clarity (`web_models.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added `recommend_parallel_models()` computing how many models can safely stay loaded simultaneously (`models_max`) from real dedicated VRAM, unified memory, or CPU-only RAM plus real GGUF footprints, displaying `#parallelAdvice` (with an amber warning when exceeding the recommendation).
+  - Updated live memory telemetry labels so CPU-only hosts show **RAM (CPU)** and unified hosts show **Memoria unificada** instead of misleading VRAM labels.
+- **Safety-First Memory Pressure Guard (`web_models.py`, `scheduler.py`, `web_ui.py`)**:
+  - Added `enforce_memory_safety_before_run()` to automatically unload inactive loaded models (never interrupting active processing slots) whenever >1 model is loaded and RAM or VRAM pressure exceeds safe margins during chat, model load, or scheduled task execution.
+- **CLI ↔ Web UI Alignment (`cli.py`, `cli_workspace.py`, `updater.py`)**:
+  - Added `llmctl update`, `llmctl uninstall [--purge-data] [-y]`, `llmctl slash [ls|add|rm]`, `llmctl node edit <ref>`, `llmctl schedule add --offline-policy / --fallback-model`, and `llmctl config --models-max N`.
+- **Turnkey `install.sh` & `install.ps1` (`install.sh`, `install.ps1`, `service/base.py`)**:
+  - Installer now automatically stops and disables active `ollama` services/processes by default (opt-out with `--keep-ollama` / `-KeepOllama`), installs the hardware-matched `llama-server` binary (`llmctl server install`), installs/starts the service (`llmctl on`), and prints exact installation paths plus `llmctl uninstall`.
+- **Embedded Conversational Scheduled-Task Builder (`assistant_tools.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added *«Crear tarea chateando»* (`#schedChatCard`, `assistant_mode="schedule_builder"`) inside *Programado* so users can create scheduled tasks conversationally with full awareness of central-server persistence, `@nodo` targets, `auto` VRAM mode, and `offline_policy`.
+- **Auto-Select Loaded Models & Auto-Load on Chat Start (`web_models.py`, `web_ui.py`, `static/app.js`)**:
+  - Loading a model in *Modelos locales* (or via live SSE `models_updated`) automatically selects it in the Chat selector.
+  - Starting a conversation when no local model is loaded automatically loads the chosen model into memory (`ensure_model_loaded_for_chat`) with live status feedback.
+
 ## [0.29.0] - 2026-12-06
 
 ### Added

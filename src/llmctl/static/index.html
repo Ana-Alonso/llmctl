@@ -427,8 +427,26 @@
           </div>
         </div>
 
+        <div class="card" id="schedChatCard">
+          <div class="card-title">
+            <span>Crear tarea chateando</span>
+            <span class="tag-soft ok" title="Todas las tareas se guardan y ejecutan desde el servidor central">Se guarda en el servidor central</span>
+          </div>
+          <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
+            Describe qué quieres automatizar y cuándo. El modelo sabe que está creando una tarea programada en <strong>llmctl</strong> y la guardará siempre en este dispositivo central (incluso si chateas usando un modelo de un nodo).
+          </p>
+          <div id="schedChatLog" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
+          <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+            <textarea class="clean-textarea" id="schedChatInput" rows="2" style="flex:1;min-width:220px;" placeholder="ej: Cada lunes a las 8:30 resume mis eventos de la semana con Nextcloud usando el modelo del nodo portatil (y si está apagado usa el servidor)"></textarea>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm" id="schedChatResetBtn" title="Reiniciar conversación del asistente">Limpiar</button>
+              <button type="button" class="btn btn-primary" id="schedChatSendBtn">Enviar</button>
+            </div>
+          </div>
+        </div>
+
         <div class="card">
-          <div class="card-title"><span>Nueva tarea programada</span></div>
+          <div class="card-title"><span>Nueva tarea programada (manual)</span></div>
           <input class="clean-input" id="schedTitle" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
           <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea... (también puedes crearla hablando en el chat o por Telegram)" style="width:100%;"></textarea>
           <div class="form-grid">
@@ -842,7 +860,10 @@
             <h1>Nodos híbridos de inferencia</h1>
             <p>Ejecuta modelos grandes en tu portátil o PC con GPU mientras tus conversaciones, proyectos, memoria y MCPs siguen viviendo centralizados en este servidor.</p>
           </div>
-          <button type="button" class="btn" id="refreshNodesBtn">Comprobar nodos</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn" id="propagateUpdateBtn" title="Propaga la última versión de llmctl por SSH a todos los nodos activos">Propagar actualización (SSH)</button>
+            <button type="button" class="btn" id="refreshNodesBtn">Comprobar nodos</button>
+          </div>
         </div>
 
         <div class="card">
@@ -911,6 +932,7 @@
             <button type="button" class="btn" id="refreshModelsViewBtn">Actualizar</button>
           </div>
         </div>
+        <div id="parallelAdvice" style="display:none;margin:-8px 0 14px;padding:10px 12px;border-radius:10px;font-size:12.5px;border:1px solid var(--border);background:var(--bg-surface);color:var(--text-soft);"></div>
 
         <div class="card">
           <div class="card-title"><span>Buscar en Hugging Face o añadir preset</span></div>
@@ -962,6 +984,22 @@
             <p>Estado en vivo del entorno, slots activos de <code>llama-server</code>, índice RAG local y últimas líneas del registro del servidor.</p>
           </div>
           <button type="button" class="btn btn-primary" id="refreshHealthBtn">Actualizar</button>
+        </div>
+
+        <div class="card" id="updaterCard">
+          <div class="card-title">
+            <span>Actualizaciones de llmctl y nodos</span>
+            <span class="tag-soft" id="updateStatusBadge">Comprobar versión</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);margin:0 0 12px 0;line-height:1.45;">
+            Comprueba si hay una nueva release de <code>llmctl</code>, actualiza este equipo o propaga la actualización automáticamente por SSH a todos tus nodos híbridos configurados.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn" id="checkUpdateBtn">Buscar actualizaciones</button>
+            <button type="button" class="btn btn-primary" id="applyLocalUpdateBtn">Actualizar este equipo</button>
+            <button type="button" class="btn" id="applyNodesUpdateBtn">Propagar a nodos (SSH)</button>
+          </div>
+          <div id="updateResultBox" style="display:none;margin-top:10px;font-size:12px;line-height:1.5;"></div>
         </div>
 
         <div class="card">

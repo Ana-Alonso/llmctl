@@ -164,7 +164,27 @@ def build_builtin_assistant_tools() -> list[dict[str, Any]]:
                         },
                         "model": {
                             "type": "string",
-                            "description": "Alias del modelo (vacío usa el modelo actual).",
+                            "description": (
+                                "Alias del modelo: 'auto' (usa el ya cargado en el servidor "
+                                "central sin descargar VRAM), un modelo local del servidor "
+                                "central, o 'alias@nodo' para inferencia en un nodo híbrido."
+                            ),
+                        },
+                        "offline_policy": {
+                            "type": "string",
+                            "enum": ["fallback", "defer", "skip"],
+                            "description": (
+                                "Solo si model usa '@nodo': qué hacer si el nodo está apagado "
+                                "(fallback=respaldo en servidor central, defer=esperar a que "
+                                "se encienda, skip=omitir)."
+                            ),
+                        },
+                        "fallback_model": {
+                            "type": "string",
+                            "description": (
+                                "Modelo local del servidor central como respaldo si "
+                                "offline_policy='fallback' (vacío=automático)."
+                            ),
                         },
                     },
                     "required": ["title", "prompt", "preset"],
@@ -345,7 +365,14 @@ def execute_builtin_assistant_tool(
             weekday = int(args.get("weekday", 1))
         except (TypeError, ValueError):
             weekday = 1
-        model = str(args.get("model") or default_model).strip()
+        raw_model = args.get("model")
+        model = (
+            str(raw_model).strip()
+            if raw_model is not None and str(raw_model).strip() != ""
+            else default_model
+        )
+        offline_policy = str(args.get("offline_policy") or "fallback").strip().lower()
+        fallback_model = str(args.get("fallback_model") or "").strip()
         try:
             expr, label = build_schedule_expr(
                 preset,
@@ -362,6 +389,8 @@ def execute_builtin_assistant_tool(
                 schedule_label=label,
                 mode="chat",
                 model=model,
+                offline_policy=offline_policy,
+                fallback_model=fallback_model,
             )
         except (ValueError, TypeError) as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
@@ -369,12 +398,15 @@ def execute_builtin_assistant_tool(
         return json.dumps(
             {
                 "ok": True,
+                "stored_on": "central",
                 "task": {
                     "id": task.id,
                     "title": task.title,
                     "schedule": task.schedule_label,
                     "expr": task.schedule_expr,
                     "model": task.model,
+                    "offline_policy": task.offline_policy,
+                    "fallback_model": task.fallback_model,
                 },
             },
             ensure_ascii=False,
@@ -500,3 +532,48 @@ def execute_builtin_assistant_tool(
         return json.dumps({"ok": True, "removed": name.lstrip("/").lower()}, ensure_ascii=False)
 
     return json.dumps({"ok": False, "error": f"Unknown tool: {fn_name}"})
+
+
+def build_schedule_builder_system_prompt(
+    *,
+    active_model: str = "",
+    local_models: list[str] | tuple[str, ...] = (),
+    node_models: list[str] | tuple[str, ...] = (),
+    now_label: str = "",
+) -> str:
+    """System prompt for the embedded 'Crear tarea chateando' assistant inside Programado."""
+    local_str = ", ".join(local_models[:12]) if local_models else "(ninguno listado)"
+    nodes_str = ", ".join(node_models[:12]) if node_models else "(ninguno registrado)"
+    active_note = (
+        f"El chat actual está usando el modelo `{active_model}`"
+        + (
+            " (que corre en un nodo híbrido remoto; RECUERDA que la tarea programada se guarda "
+            "SIEMPRE en el dispositivo central de llmctl)."
+            if "@" in active_model
+            else " (en el servidor central)."
+        )
+        if active_model
+        else ""
+    )
+    return (
+        "Eres el asistente especializado de **llmctl** para crear y gestionar tareas programadas "
+        "mediante conversación.\n"
+        f"{('Fecha/hora actual del servidor central: ' + now_label + '. ') if now_label else ''}"
+        f"{active_note}\n"
+        f"- Modelos locales en el servidor central: {local_str}.\n"
+        f"- Modelos en nodos híbridos (`alias@nodo`): {nodes_str}.\n\n"
+        "Reglas obligatorias:\n"
+        "1. TODAS las tareas programadas se guardan, planifican y orquestan SIEMPRE en el "
+        "**dispositivo central** de llmctl, nunca dentro de un nodo secundario.\n"
+        "2. Si el usuario quiere ejecutar la tarea en un nodo (`alias@nodo`), usa ese "
+        "identificador en `model` y especifica `offline_policy`: `fallback` (respaldo automático "
+        "en el servidor central si el nodo está apagado — opción por defecto), `defer` (esperar "
+        "a que el nodo vuelva online) o `skip` (omitir). Si no indica modelo concreto, usa "
+        "`model='auto'` para aprovechar el modelo ya cargado sin provocar descargas de "
+        "VRAM/RAM.\n"
+        "3. Si falta algún dato clave (qué debe hacer o cuándo ejecutarse), haz 1 pregunta breve. "
+        "En cuanto tengas título, instrucción y frecuencia/horario claros, llama inmediatamente a "
+        "`llmctl__create_scheduled_task` y confirma el resultado visiblemente indicando que quedó "
+        "guardada en el servidor central.\n"
+        "4. Responde siempre en el mismo idioma del usuario y de forma clara y concisa."
+    )

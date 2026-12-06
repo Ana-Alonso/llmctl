@@ -18,23 +18,31 @@ LOCAL_BIN="$HOME/.local/bin"
 export PATH="$LOCAL_BIN:$HOME/.cargo/bin:$PATH"
 
 MODE="install"
-case "${1:-}" in
-  --link|--editable|-e) MODE="editable" ;;
-  --uninstall)          MODE="uninstall" ;;
-  -h|--help)
-    cat << 'HELP'
+KEEP_OLLAMA="${LLMCTL_KEEP_OLLAMA:-0}"
+SKIP_SERVER="${LLMCTL_SKIP_SERVER:-0}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --link|--editable|-e) MODE="editable" ;;
+    --uninstall)          MODE="uninstall" ;;
+    --keep-ollama)        KEEP_OLLAMA="1" ;;
+    --no-server)          SKIP_SERVER="1" ;;
+    -h|--help)
+      cat << 'HELP'
 Uso:
   Instalación remota en 1 comando (sin clonar el repo):
     curl -fsSL https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.sh | bash
 
-  Desde un repositorio local:
-    ./install.sh              Instala llmctl automáticamente (usa/instala uv, pipx o venv aislado)
-    ./install.sh --link       Instalación editable apuntando al repo local
-    ./install.sh --uninstall  Desinstala llmctl (conserva models.ini, config.toml y caché)
+  Opciones:
+    --link, -e        Instalación editable apuntando al repo local
+    --keep-ollama     No detener ni deshabilitar Ollama aunque esté activo
+    --no-server       No instalar ni arrancar llama-server automáticamente
+    --uninstall       Desinstala llmctl (conserva models.ini, config.toml y caché)
 HELP
-    exit 0
-    ;;
-esac
+      exit 0
+      ;;
+  esac
+done
 
 if [[ "$MODE" == "uninstall" ]]; then
   echo "Desinstalando llmctl..."
@@ -143,16 +151,82 @@ else
   exit 1
 fi
 
+disable_ollama_if_active() {
+  if [[ "$KEEP_OLLAMA" == "1" ]]; then
+    return 0
+  fi
+  local ollama_found=0
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user is-active --quiet ollama 2>/dev/null || systemctl --user is-enabled --quiet ollama 2>/dev/null; then
+      ollama_found=1
+      echo "Ollama detectado (servicio de usuario). Deteniendo y deshabilitando para evitar conflictos con llama-server..."
+      systemctl --user disable --now ollama 2>/dev/null || true
+    fi
+    if systemctl is-active --quiet ollama 2>/dev/null || systemctl is-enabled --quiet ollama 2>/dev/null; then
+      ollama_found=1
+      echo "Ollama detectado (servicio del sistema). Deteniendo y deshabilitando para evitar conflictos con llama-server..."
+      if [[ "$(id -u)" -eq 0 ]]; then
+        systemctl disable --now ollama 2>/dev/null || true
+      elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        sudo systemctl disable --now ollama 2>/dev/null || true
+      elif command -v sudo >/dev/null 2>&1 && [[ -t 0 ]]; then
+        sudo systemctl disable --now ollama || true
+      else
+        echo "  ⚠️ Ollama corre como servicio root y requiere permisos de administrador." >&2
+        echo "     Ejecuta manualmente: sudo systemctl disable --now ollama" >&2
+      fi
+    fi
+  fi
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    if command -v brew >/dev/null 2>&1 && brew services list 2>/dev/null | grep -qiE '^ollama[[:space:]]+started'; then
+      ollama_found=1
+      echo "Ollama detectado en macOS (Homebrew). Deteniendo servicio..."
+      brew services stop ollama 2>/dev/null || true
+    fi
+  fi
+  if command -v pgrep >/dev/null 2>&1 && pgrep -x ollama >/dev/null 2>&1; then
+    ollama_found=1
+    echo "Deteniendo proceso activo de Ollama..."
+    pkill -x ollama 2>/dev/null || true
+  fi
+  if [[ "$ollama_found" -eq 1 ]]; then
+    echo "Ollama detenido/deshabilitado (usa --keep-ollama si deseas conservarlo)."
+  fi
+}
+
+ensure_llama_server_running() {
+  if [[ "$SKIP_SERVER" == "1" ]]; then
+    return 0
+  fi
+  echo ""
+  echo "Comprobando binario de llama-server..."
+  if ! command -v llama-server >/dev/null 2>&1 && [[ ! -x "${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/llama-server/llama-server" ]]; then
+    echo "Instalando binario oficial de llama-server adaptado a tu hardware..."
+    llmctl server install || echo "⚠️ No se pudo descargar llama-server automáticamente; reintenta con: llmctl server install"
+  fi
+  echo "Configurando e iniciando servicio llama-server..."
+  llmctl service install >/dev/null 2>&1 || true
+  llmctl on || echo "⚠️ No se pudo arrancar llama-server ahora mismo; revisa con: llmctl doctor"
+}
+
 echo ""
 echo "Instalación completada (modo: $MODE)."
 if command -v llmctl >/dev/null 2>&1; then
   llmctl --version
+  disable_ollama_if_active
+  ensure_llama_server_running
   llmctl doctor || true
+  echo ""
+  echo "Archivos instalados:"
+  echo "  Ejecutable:    $LOCAL_BIN/llmctl"
+  echo "  Configuración: ${XDG_CONFIG_HOME:-$HOME/.config}/llmctl/"
+  echo "  Datos/Motor:   ${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/"
+  echo "  Desinstalar:   llmctl uninstall   (o con --purge-data para borrar todo)"
   echo ""
   echo "Activa el autocompletado de tu shell con:"
   echo "  Bash:       eval \"\$(llmctl completion bash)\""
   echo "  Zsh:        llmctl completion zsh > ~/.zsh/completions/_llmctl"
   echo "  Fish:       llmctl completion fish > ~/.config/fish/completions/llmctl.fish"
 else
-  echo "Añade $LOCAL_BIN a tu PATH (por ejemplo en ~/.bashrc o ~/.zshrc) y ejecuta: llmctl doctor"
+  echo "Añade $LOCAL_BIN a tu PATH (por ejemplo en ~/.bashrc o ~/.zshrc) y ejecuta: llmctl server install && llmctl on"
 fi

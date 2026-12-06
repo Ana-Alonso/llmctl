@@ -884,6 +884,13 @@ def execute_scheduled_task(
         pre_loaded = detect_loaded_router_models(config)
         if pre_loaded and infer_model and infer_model not in pre_loaded and config.models_max <= 1:
             restore_prev_model = sorted(pre_loaded)[0]
+        # Safety-first: if >1 model is loaded and RAM/VRAM spikes, unload idle models first
+        with contextlib.suppress(Exception):
+            from llmctl.web_models import enforce_memory_safety_before_run
+
+            safety = enforce_memory_safety_before_run(config, infer_model)
+            if safety.get("reason"):
+                prefix_note += f"> 🛡️ {safety['reason']}\n\n"
 
     with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute(
