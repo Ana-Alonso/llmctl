@@ -170,7 +170,11 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
-from llmctl.telegram_bot import TelegramAssistantDaemon
+from llmctl.telegram_bot import (
+    TelegramAssistantDaemon,
+    get_active_telegram_status,
+    inspect_telegram_bot,
+)
 from llmctl.tester import list_deep_research_models
 from llmctl.troubleshoot import simplify_error_message
 from llmctl.ui import Console
@@ -1080,7 +1084,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/notifications/config":
                 ns = load_notification_settings(state.config)
-                self._send_json(HTTPStatus.OK, {"notifications": ns.to_public_dict()})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "notifications": ns.to_public_dict(),
+                        "telegram_status": get_active_telegram_status(state.config),
+                    },
+                )
                 return
 
             if path == "/api/notifications/events":
@@ -1829,7 +1839,24 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                self._send_json(HTTPStatus.OK, {"notifications": updated_ns.to_public_dict()})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "notifications": updated_ns.to_public_dict(),
+                        "telegram_status": get_active_telegram_status(state.config),
+                    },
+                )
+                return
+
+            if path == "/api/notifications/telegram/detect":
+                ns = load_notification_settings(state.config)
+                tok = str(body.get("telegram_bot_token") or "").strip() or ns.telegram_bot_token
+                clear_wh = bool(body.get("clear_webhook", True))
+                res = inspect_telegram_bot(tok, clear_webhook=clear_wh)
+                self._send_json(
+                    HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST,
+                    res,
+                )
                 return
 
             if path == "/api/notifications/test":

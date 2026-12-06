@@ -12,14 +12,19 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from llmctl.assistant_tools import (
@@ -50,6 +55,20 @@ _THINK_RE = re.compile(
 )
 _ORPHAN_THINK_RE = re.compile(r"^[\s\S]*?</(?:think|thought|thinking|reasoning)>\s*", re.IGNORECASE)
 _BOT_TOKEN_RE = re.compile(r"^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$")
+
+TELEGRAM_BOT_COMMANDS: list[dict[str, str]] = [
+    {"command": "status", "description": "Ver estado del servidor, reloj y modelo activo"},
+    {"command": "models", "description": "Listar modelos disponibles"},
+    {"command": "load", "description": "Cargar un modelo en VRAM (/load alias)"},
+    {"command": "unload", "description": "Descargar modelos de VRAM"},
+    {"command": "tasks", "description": "Listar tareas programadas"},
+    {"command": "mcps", "description": "Listar conectores MCP"},
+    {"command": "nueva", "description": "Empezar una conversación limpia en Telegram"},
+    {"command": "help", "description": "Mostrar guía de uso y ejemplos"},
+]
+
+_ACTIVE_DAEMON_LOCK = threading.Lock()
+_ACTIVE_DAEMON: TelegramAssistantDaemon | None = None
 
 
 def _strip_think_tags(text: str) -> str:
@@ -137,7 +156,8 @@ def _format_help_reply(info: dict[str, Any]) -> str:
         "• `/load <alias>` — Cargar un modelo en VRAM\n"
         "• `/unload` — Liberar modelos cargados\n"
         "• `/tasks` — Listar tareas programadas\n"
-        "• `/mcps` — Listar conectores MCP"
+        "• `/mcps` — Listar conectores MCP\n"
+        "• `/nueva` — Reiniciar el contexto de la conversación"
     )
 
 
@@ -169,6 +189,7 @@ def handle_telegram_command(
     text: str,
     *,
     default_model: str = "",
+    history: list[dict[str, str]] | None = None,
     requester: Callable[..., Any] = request_json,
     health_checker: Callable[..., tuple[bool, dict[str, Any]]] = check_llmctl_host_active,
 ) -> str:
@@ -188,6 +209,14 @@ def handle_telegram_command(
 
     if cmd in {"/start", "/help", "/ayuda"}:
         return _format_help_reply(info)
+
+    if cmd in {"/nueva", "/nuevo", "/reset", "/clear"}:
+        if history is not None:
+            history.clear()
+        return (
+            f"{_status_header(info)}\n\n"
+            "🧹 Conversación de Telegram reiniciada. ¿En qué te ayudo ahora?"
+        )
 
     if lower in {"ping", "/ping"}:
         return f"{_status_header(info)}\n\nPong — servidor activo y listo."
@@ -264,7 +293,7 @@ def handle_telegram_command(
         if not servers:
             return f"{_status_header(info)}\n\nNo hay conectores MCP configurados todavía."
         lines = [
-            f"• {'🟢' if s.last_status == 'ok' else '⚪'} **{s.name}** "
+            f"• {'🟢' if s.last_status in {'connected', 'ok'} else '⚪'} **{s.name}** "
             f"(`{s.transport}`, {len(s.cached_tools)} herramientas)"
             for s in servers[:20]
         ]
@@ -301,8 +330,14 @@ def handle_telegram_command(
     )
     chat_messages: list[dict[str, Any]] = [
         {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": clean_text},
     ]
+    if history:
+        for turn in history[-10:]:
+            role = str(turn.get("role") or "")
+            content = str(turn.get("content") or "").strip()
+            if role in {"user", "assistant"} and content:
+                chat_messages.append({"role": role, "content": content})
+    chat_messages.append({"role": "user", "content": clean_text})
 
     final_answer = ""
     for _round in range(4):
@@ -390,7 +425,301 @@ def handle_telegram_command(
             )
     if not final_answer:
         final_answer = "Acción completada."
+    if history is not None:
+        history.append({"role": "user", "content": clean_text})
+        history.append({"role": "assistant", "content": final_answer})
+        if len(history) > 12:
+            del history[:-12]
     return f"{_status_header(info)}\n\n{final_answer}"
+
+
+def _telegram_api_call(
+    bot_token: str,
+    method_name: str,
+    *,
+    payload: dict[str, Any] | None = None,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Call a Telegram Bot API method safely over HTTPS using pure stdlib urllib."""
+    base = _telegram_api_base(bot_token)
+    url = f"{base}/{method_name}"
+    if payload is not None:
+        raw_body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=raw_body,
+            headers=default_headers(extra={"Content-Type": "application/json"}),
+            method="POST",
+        )
+    else:
+        req = urllib.request.Request(url, headers=default_headers(), method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    return data if isinstance(data, dict) else {}
+
+
+def register_telegram_commands(bot_token: str, *, timeout: float = 6.0) -> bool:
+    """Register native `/` quick commands menu in Telegram via `setMyCommands`."""
+    try:
+        data = _telegram_api_call(
+            bot_token,
+            "setMyCommands",
+            payload={"commands": TELEGRAM_BOT_COMMANDS},
+            timeout=timeout,
+        )
+        return bool(data.get("ok"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def delete_telegram_webhook(bot_token: str, *, timeout: float = 6.0) -> bool:
+    """Clear any conflicting webhook so long-polling `getUpdates` works cleanly."""
+    try:
+        data = _telegram_api_call(
+            bot_token,
+            "deleteWebhook",
+            payload={"drop_pending_updates": False},
+            timeout=timeout,
+        )
+        return bool(data.get("ok"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def detect_local_stt_backend() -> tuple[str, str]:
+    """Detect an installed local offline speech-to-text CLI (`whisper-cli` / `whisper`).
+
+    Returns `(kind, binary_or_model_info)` or `("", "")` if none is available.
+    """
+    env_cmd = os.environ.get("LLMCTL_WHISPER_CMD", "").strip()
+    if env_cmd:
+        resolved = shutil.which(env_cmd)
+        if resolved:
+            return "custom", resolved
+    for bin_name in ("whisper-cli", "whisper-cpp"):
+        resolved = shutil.which(bin_name)
+        if resolved:
+            model_env = os.environ.get("LLMCTL_WHISPER_MODEL", "").strip()
+            if model_env and Path(model_env).expanduser().is_file():
+                return "whisper-cpp", resolved
+            for folder in (
+                Path.home() / ".local" / "share" / "whisper",
+                Path.home() / ".cache" / "whisper",
+            ):
+                if folder.is_dir() and any(folder.glob("*.bin")):
+                    return "whisper-cpp", resolved
+    whisper_py = shutil.which("whisper")
+    if whisper_py:
+        return "whisper", whisper_py
+    return "", ""
+
+
+def _find_whisper_cpp_model() -> Path | None:
+    model_env = os.environ.get("LLMCTL_WHISPER_MODEL", "").strip()
+    if model_env:
+        cand = Path(model_env).expanduser()
+        if cand.is_file():
+            return cand
+    for folder in (
+        Path.home() / ".local" / "share" / "whisper",
+        Path.home() / ".cache" / "whisper",
+    ):
+        if folder.is_dir():
+            bins = sorted(folder.glob("*.bin"))
+            if bins:
+                return bins[0]
+    return None
+
+
+def transcribe_telegram_voice(
+    bot_token: str,
+    file_id: str,
+    *,
+    timeout: float = 45.0,
+) -> tuple[str, str]:
+    """Download a Telegram voice/audio message and transcribe it locally if STT is installed.
+
+    Returns `(transcript_text, error_detail)`.
+    """
+    stt_kind, stt_bin = detect_local_stt_backend()
+    if not stt_kind or not stt_bin:
+        return "", "no_stt"
+
+    try:
+        info = _telegram_api_call(
+            bot_token,
+            f"getFile?{urllib.parse.urlencode({'file_id': file_id})}",
+            timeout=10.0,
+        )
+        file_path = str((info.get("result") or {}).get("file_path") or "").strip().lstrip("/")
+        if not file_path or ".." in file_path:
+            return "", "No se pudo obtener la ruta del audio desde Telegram."
+
+        tok = bot_token.strip()
+        if not _BOT_TOKEN_RE.match(tok):
+            return "", "Token de Telegram inválido."
+        dl_url = f"https://api.telegram.org/file/bot{tok}/{urllib.parse.quote(file_path, safe='/')}"
+        req = urllib.request.Request(dl_url, headers=default_headers(), method="GET")
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            audio_bytes = resp.read(20 * 1024 * 1024)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        return "", f"No se pudo descargar la nota de voz: {exc}"
+
+    with tempfile.TemporaryDirectory(prefix="llmctl-tg-voice-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        ext = Path(file_path).suffix or ".ogg"
+        in_file = tmp / f"voice{ext}"
+        in_file.write_bytes(audio_bytes)
+        audio_input = in_file
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin and in_file.suffix.lower() != ".wav":
+            wav_file = tmp / "voice.wav"
+            conv = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(in_file),
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    str(wav_file),
+                ],
+                check=False,
+                capture_output=True,
+                timeout=20.0,
+            )
+            if conv.returncode == 0 and wav_file.is_file():
+                audio_input = wav_file
+
+        if stt_kind == "whisper-cpp":
+            model_path = _find_whisper_cpp_model()
+            if model_path is None:
+                return "", "no_stt"
+            cmd = [
+                stt_bin,
+                "-m",
+                str(model_path),
+                "-f",
+                str(audio_input),
+                "-l",
+                "auto",
+                "--no-timestamps",
+            ]
+            proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
+            if proc.returncode != 0:
+                return "", f"Error en {stt_kind}: {(proc.stderr or proc.stdout).strip()[:160]}"
+            return proc.stdout.strip(), ""
+
+        if stt_kind == "whisper":
+            proc = subprocess.run(
+                [
+                    stt_bin,
+                    str(audio_input),
+                    "--output_format",
+                    "txt",
+                    "--output_dir",
+                    str(tmp),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            txt_file = tmp / f"{audio_input.stem}.txt"
+            if proc.returncode == 0 and txt_file.is_file():
+                return txt_file.read_text(encoding="utf-8", errors="replace").strip(), ""
+            return "", f"Error en whisper: {(proc.stderr or proc.stdout).strip()[:160]}"
+
+        proc = subprocess.run(
+            [stt_bin, str(audio_input)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            return "", f"Error en STT local: {(proc.stderr or proc.stdout).strip()[:160]}"
+        return proc.stdout.strip(), ""
+
+
+def inspect_telegram_bot(
+    bot_token: str,
+    *,
+    clear_webhook: bool = False,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Validate token (`getMe`), register `/` menu, check webhook, and auto-detect Chat ID."""
+    tok = bot_token.strip()
+    if not tok:
+        return {"ok": False, "error": "Introduce primero el Bot Token de @BotFather."}
+    try:
+        me_data = _telegram_api_call(tok, "getMe", timeout=timeout)
+    except ValueError:
+        return {
+            "ok": False,
+            "error": "Formato de Bot Token inválido (debe ser del tipo 123456:ABC-DEF...).",
+        }
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "error": f"Telegram rechazó el token (HTTP {exc.code})."}
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "error": f"No se pudo conectar con Telegram: {exc}"}
+
+    raw_me = me_data.get("result")
+    me: dict[str, Any] = raw_me if isinstance(raw_me, dict) else {}
+    if not me_data.get("ok") or not me.get("is_bot"):
+        return {"ok": False, "error": "El token no corresponde a un bot válido de Telegram."}
+
+    username = str(me.get("username") or "").strip()
+    bot_name = str(me.get("first_name") or username or "Telegram Bot").strip()
+    bot_link = f"https://t.me/{username}" if username else ""
+
+    has_webhook = False
+    with contextlib.suppress(Exception):
+        wh_data = _telegram_api_call(tok, "getWebhookInfo", timeout=timeout)
+        raw_wh = wh_data.get("result")
+        wh_res: dict[str, Any] = raw_wh if isinstance(raw_wh, dict) else {}
+        has_webhook = bool(wh_res.get("url"))
+        if has_webhook and clear_webhook and delete_telegram_webhook(tok, timeout=timeout):
+            has_webhook = False
+
+    commands_registered = register_telegram_commands(tok, timeout=timeout)
+
+    detected_chat_id = ""
+    detected_chat_label = ""
+    if not has_webhook:
+        with contextlib.suppress(Exception):
+            updates = fetch_telegram_updates(tok, offset=0, poll_timeout=0)
+            for upd in reversed(updates):
+                msg = upd.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                chat = msg.get("chat")
+                if not isinstance(chat, dict):
+                    continue
+                cid = str(chat.get("id") or "").strip()
+                if cid:
+                    detected_chat_id = cid
+                    detected_chat_label = str(
+                        chat.get("username") or chat.get("first_name") or chat.get("title") or cid
+                    ).strip()
+                    break
+
+    stt_kind, _ = detect_local_stt_backend()
+    return {
+        "ok": True,
+        "bot_username": username,
+        "bot_name": bot_name,
+        "bot_link": bot_link,
+        "has_webhook": has_webhook,
+        "commands_registered": commands_registered,
+        "detected_chat_id": detected_chat_id,
+        "detected_chat_label": detected_chat_label,
+        "stt_available": bool(stt_kind),
+        "stt_backend": stt_kind,
+    }
 
 
 def _send_typing_action(bot_token: str, chat_id: str, *, timeout: float = 4.0) -> None:
@@ -446,8 +775,16 @@ class TelegramAssistantDaemon:
         self._thread: threading.Thread | None = None
         self._offset = 0
         self._bootstrapped_token = ""
+        self._chat_histories: dict[str, list[dict[str, str]]] = {}
+        self._status_lock = threading.Lock()
+        self._bot_username = ""
+        self._last_poll_ok = False
+        self._last_poll_at = 0.0
+        self._last_error = ""
+        self._messages_handled = 0
 
     def start(self) -> None:
+        global _ACTIVE_DAEMON
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_event.clear()
@@ -455,11 +792,42 @@ class TelegramAssistantDaemon:
             target=self._run_loop, name="llmctl-telegram-bot", daemon=True
         )
         self._thread.start()
+        with _ACTIVE_DAEMON_LOCK:
+            _ACTIVE_DAEMON = self
 
     def stop(self) -> None:
+        global _ACTIVE_DAEMON
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
+        with _ACTIVE_DAEMON_LOCK:
+            if _ACTIVE_DAEMON is self:
+                _ACTIVE_DAEMON = None
+
+    def status_snapshot(self) -> dict[str, Any]:
+        """Return thread-safe live status of the Telegram assistant polling daemon."""
+        settings = load_notification_settings(self._config)
+        configured = bool(
+            settings.telegram_enabled
+            and settings.telegram_assistant_enabled
+            and settings.telegram_bot_token.strip()
+            and settings.telegram_chat_id.strip()
+        )
+        stt_kind, _ = detect_local_stt_backend()
+        with self._status_lock:
+            username = self._bot_username
+            return {
+                "running": bool(self._thread is not None and self._thread.is_alive()),
+                "configured": configured,
+                "bot_username": username,
+                "bot_link": f"https://t.me/{username}" if username else "",
+                "last_poll_ok": self._last_poll_ok,
+                "last_poll_at": self._last_poll_at,
+                "last_error": self._last_error,
+                "messages_handled": self._messages_handled,
+                "stt_available": bool(stt_kind),
+                "stt_backend": stt_kind,
+            }
 
     def process_update(
         self,
@@ -469,6 +837,7 @@ class TelegramAssistantDaemon:
         bot_token: str,
         reply_fn: Callable[..., tuple[bool, str]] = send_telegram_reply,
         command_fn: Callable[..., str] = handle_telegram_command,
+        voice_transcriber: Callable[..., tuple[str, str]] = transcribe_telegram_voice,
     ) -> bool:
         """Process one Telegram update if and only if it originates from `allowed_chat_id`."""
         msg = update.get("message")
@@ -482,13 +851,44 @@ class TelegramAssistantDaemon:
             return False
 
         text = str(msg.get("text") or msg.get("caption") or "").strip()
+        voice_prefix = ""
         if not text:
-            return False
+            voice_obj = msg.get("voice") or msg.get("audio")
+            if isinstance(voice_obj, dict) and voice_obj.get("file_id"):
+                _send_typing_action(bot_token, chat_id)
+                transcript, stt_err = voice_transcriber(bot_token, str(voice_obj["file_id"]))
+                if not transcript:
+                    if stt_err == "no_stt":
+                        reply_fn(
+                            bot_token,
+                            chat_id,
+                            "🎙️ He recibido tu nota de voz, pero no hay ningún motor de "
+                            "transcripción local (`whisper-cli` o `whisper`) instalado "
+                            "todavía en el servidor.\n\n"
+                            "💡 **Truco inmediato:** pulsa el icono de micrófono del "
+                            "teclado de tu móvil para dictar el mensaje a texto y enviarlo "
+                            "— funcionará al instante en modo Google Mini.",
+                        )
+                    else:
+                        reply_fn(bot_token, chat_id, f"❌ {stt_err}")
+                    with self._status_lock:
+                        self._messages_handled += 1
+                    return True
+                text = transcript
+                voice_prefix = f"🎙️ _«{transcript}»_\n\n"
+            else:
+                return False
 
         _send_typing_action(bot_token, chat_id)
-        reply = command_fn(self._config, text)
+        if command_fn is handle_telegram_command:
+            hist = self._chat_histories.setdefault(chat_id, [])
+            reply = command_fn(self._config, text, history=hist)
+        else:
+            reply = command_fn(self._config, text)
         if reply:
-            reply_fn(bot_token, chat_id, reply)
+            reply_fn(bot_token, chat_id, f"{voice_prefix}{reply}")
+            with self._status_lock:
+                self._messages_handled += 1
             return True
         return False
 
@@ -504,16 +904,38 @@ class TelegramAssistantDaemon:
                 and token
                 and chat_id
             ):
+                with self._status_lock:
+                    self._last_poll_ok = False
+                    self._last_error = ""
                 self._stop_event.wait(5.0)
                 continue
 
-            # Skip stale backlog on first startup for this token
+            # Bootstrap new token: resolve username, register native `/` menu, skip stale backlog
             if self._bootstrapped_token != token:
                 try:
-                    initial = fetch_telegram_updates(token, offset=0, poll_timeout=0)
+                    with contextlib.suppress(Exception):
+                        me_data = _telegram_api_call(token, "getMe", timeout=6.0)
+                        raw_me = me_data.get("result")
+                        me: dict[str, Any] = raw_me if isinstance(raw_me, dict) else {}
+                        uname = str(me.get("username") or "").strip()
+                        if uname:
+                            with self._status_lock:
+                                self._bot_username = uname
+                    register_telegram_commands(token, timeout=6.0)
+                    try:
+                        initial = fetch_telegram_updates(token, offset=0, poll_timeout=0)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code == 409 and delete_telegram_webhook(token, timeout=6.0):
+                            initial = fetch_telegram_updates(token, offset=0, poll_timeout=0)
+                        else:
+                            raise
                     if initial:
                         self._offset = max(int(u.get("update_id", 0)) for u in initial) + 1
                     self._bootstrapped_token = token
+                    with self._status_lock:
+                        self._last_poll_ok = True
+                        self._last_poll_at = time.time()
+                        self._last_error = ""
                     backoff = 3.0
                 except (
                     urllib.error.URLError,
@@ -521,7 +943,10 @@ class TelegramAssistantDaemon:
                     OSError,
                     ValueError,
                     json.JSONDecodeError,
-                ):
+                ) as exc:
+                    with self._status_lock:
+                        self._last_poll_ok = False
+                        self._last_error = str(exc)[:180]
                     self._stop_event.wait(min(30.0, backoff))
                     backoff = min(30.0, backoff * 1.5)
                     continue
@@ -530,8 +955,21 @@ class TelegramAssistantDaemon:
                 updates = fetch_telegram_updates(
                     token, offset=self._offset, poll_timeout=self._poll_timeout
                 )
+                with self._status_lock:
+                    self._last_poll_ok = True
+                    self._last_poll_at = time.time()
+                    self._last_error = ""
                 backoff = 3.0
-            except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as exc:
+                with self._status_lock:
+                    self._last_poll_ok = False
+                    self._last_error = str(exc)[:180]
                 self._stop_event.wait(min(30.0, backoff))
                 backoff = min(30.0, backoff * 1.5)
                 continue
@@ -542,3 +980,31 @@ class TelegramAssistantDaemon:
                     self._offset = uid + 1
                 with contextlib.suppress(Exception):
                     self.process_update(upd, allowed_chat_id=chat_id, bot_token=token)
+
+
+def get_active_telegram_status(config: AppConfig) -> dict[str, Any]:
+    """Return live status of the running Telegram assistant daemon, or an idle summary."""
+    with _ACTIVE_DAEMON_LOCK:
+        daemon = _ACTIVE_DAEMON
+    if daemon is not None:
+        return daemon.status_snapshot()
+    settings = load_notification_settings(config)
+    configured = bool(
+        settings.telegram_enabled
+        and settings.telegram_assistant_enabled
+        and settings.telegram_bot_token.strip()
+        and settings.telegram_chat_id.strip()
+    )
+    stt_kind, _ = detect_local_stt_backend()
+    return {
+        "running": False,
+        "configured": configured,
+        "bot_username": "",
+        "bot_link": "",
+        "last_poll_ok": False,
+        "last_poll_at": 0.0,
+        "last_error": "",
+        "messages_handled": 0,
+        "stt_available": bool(stt_kind),
+        "stt_backend": stt_kind,
+    }
