@@ -2,6 +2,31 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.17.0] - 2026-12-06
+
+### Added
+- **Light & Dark Theme + Curated Palette + Geometric SVG Logo (`web_spa.py`)**:
+  - Added a persistent light/dark mode toggle (`#themeToggleBtn`) with automatic `prefers-color-scheme` detection, full semantic CSS variables across both themes, a new neural-hexagon geometric `llmctl` logo (`FAVICON_SVG` & sidebar), and smoother continuity animations (`msgIn`, `springPop`, live VRAM loading shimmer, reduced-motion aware).
+- **Cancel Active Queries & Rewind Chat History (`web_spa.py`, `web_ui.py`)**:
+  - Added an animated Stop/Cancel button (`AbortController` + `Esc` shortcut + backend disconnect detection) to cancel in-flight chat or Deep Research requests immediately.
+  - Added **`Volver aquí`** on every user message to rewind the conversation to that turn and restore the prompt for editing, plus **Copiar** and **Regenerar** actions on assistant responses.
+- **Live VRAM Telemetry Endpoint (`GET /api/vram`) & Topbar Indicator (`web_ui.py`, `web_spa.py`)**:
+  - Tracks real GPU VRAM consumption in real time (with live polling while loading a model and per-model VRAM delta measurement) and switches the model button seamlessly from **`Cargar`** to **`Liberar`**.
+- **Configured MCP Server Search (`web_spa.py`)**:
+  - Added an instant search bar (`#mcpSearchInput`) over configured MCP servers filtering by name, `/slug`, transport, command/URL, and exposed tools.
+
+### Fixed
+- **Router Loaded-State Alignment (`tester.py`, `web_spa.py`)**:
+  - Fixed `_fetch_router_models_map` to query router `/models` first and match by both `id` and `aliases`, and added automatic status/VRAM sync on chat start/end and when opening the model picker so running models always show accurately as loaded in VRAM.
+- **Auto-Swap on `model limit reached` (`service/base.py`, `troubleshoot.py`)**:
+  - Automatically unloads previously loaded models and retries when `llama-server` router rejects `/models/load` due to `--models-max 1`.
+- **Accurate Token Counting Before Compaction & Silent Context Handling (`context_budget.py`, `web_ui.py`, `web_spa.py`)**:
+  - Resolves real `ctx-size` across preset -> global `[*]` section -> live router `/models` -> GGUF header and queries `/tokenize` before deciding whether compaction/chunking is needed, preventing unnecessary stalls (bounded chunks + `cancel_check`) and hiding internal mini-prompt progress messages from the user.
+- **Clean, Minimal UI Error Messages (`troubleshoot.py`, `web_ui.py`, `web_spa.py`)**:
+  - Added `simplify_error_message` / `cleanUiError` so UI error boxes and toasts show only a concise, human-readable message without raw JSON envelopes, HTTP codes, or internal URLs.
+- **Clip Button Native File Explorer (`web_spa.py`)**:
+  - Ensured the composer clip button always opens a clean native file picker (`openNativeFilePicker`) without folder/directory bias, and preserved the `@` / `/` chat placeholder across mode toggles.
+
 ## [0.16.0] - 2026-12-06
 
 ### Added

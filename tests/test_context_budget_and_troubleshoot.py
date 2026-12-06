@@ -82,9 +82,10 @@ def test_fit_messages_fast_path_and_auto_chunking_map_reduce(tmp_path: Path) -> 
     assert info_big["chunks"] >= 3
     assert len(calls) >= info_big["chunks"]
     assert len(progress_events) >= info_big["chunks"]
-    # Final synthesis payload must fit safely inside the model's ctx_size
+    # Final synthesis payload must fit safely inside the model's ctx_size without leaking jargon
     assert context_budget.estimate_messages_tokens(fitted_big) <= 1024
-    assert "mini-prompts" in str(fitted_big[-1]["content"])
+    assert "Notas extraídas" in str(fitted_big[-1]["content"])
+    assert "mini-prompts" not in str(fitted_big[-1]["content"])
 
     # 3. Long conversation history gets compacted into a rolling summary
     calls.clear()
@@ -192,8 +193,8 @@ def test_web_ui_chat_emits_chunk_status_sse(
         )
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             sse_out = resp.read().decode("utf-8")
-        assert "event: status" in sse_out
-        assert "mini-prompt" in sse_out
+        assert "mini-prompt" not in sse_out
+        assert "event: token" in sse_out
         assert "Síntesis final lista." in sse_out
     finally:
         srv.shutdown()

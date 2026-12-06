@@ -2,9 +2,81 @@
 
 from __future__ import annotations
 
+import json
 import platform
+import re
 
 from llmctl.i18n import tr
+
+_HTTP_PREFIX_RE = re.compile(r"^HTTP\s+\d{3}\s*:\s*", re.IGNORECASE)
+_ERRNO_RE = re.compile(r"\[Errno\s+\d+\]\s*", re.IGNORECASE)
+_URL_CONN_RE = re.compile(
+    r"^(?:Error de conexión con|Connection error (?:to|with))\s+https?://\S+\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def simplify_error_message(raw: str) -> str:
+    """Extract a short, clean, human-readable error message suitable for UI banners/toasts."""
+    text = str(raw or "").strip()
+    if not text:
+        return tr("Ha ocurrido un error inesperado.", "An unexpected error occurred.")
+
+    # Drop multi-line troubleshooting appendices for clean UI presentation
+    for marker in ("\n\nCómo solucionarlo:", "\n\nHow to fix:"):
+        idx = text.find(marker)
+        if idx > 0:
+            text = text[:idx].strip()
+
+    # Strip HTTP status prefix (e.g. "HTTP 400: {...}")
+    text = _HTTP_PREFIX_RE.sub("", text).strip()
+
+    # Unwrap JSON error envelopes from llama-server / OpenAI-compatible APIs
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                err = obj.get("error")
+                if isinstance(err, dict) and err.get("message"):
+                    text = str(err["message"]).strip()
+                elif isinstance(err, str) and err.strip():
+                    text = err.strip()
+                elif obj.get("message"):
+                    text = str(obj["message"]).strip()
+                elif obj.get("detail"):
+                    text = str(obj["detail"]).strip()
+        except json.JSONDecodeError:
+            pass
+
+    low = text.lower()
+    if "model limit reached" in low:
+        return tr(
+            "Límite de modelos en memoria alcanzado. Libera el modelo actual o espera un momento.",
+            "Loaded model limit reached. Free the current model or try again in a moment.",
+        )
+    if "connection refused" in low or "errno 111" in low or "winerror 10061" in low:
+        return tr(
+            "No se pudo conectar con el servidor. Comprueba que esté iniciado.",
+            "Could not connect to the server. Check that it is running.",
+        )
+    if "timed out" in low or "timeout" in low:
+        return tr(
+            "El servidor tardó demasiado en responder.",
+            "The server took too long to respond.",
+        )
+    if "out of memory" in low or "cuda_error_out_of_memory" in low:
+        return tr(
+            "No hay suficiente memoria VRAM disponible para cargar este modelo.",
+            "Not enough VRAM available to load this model.",
+        )
+
+    # Strip verbose internal URLs / errno tags and keep only the first concise line
+    text = _URL_CONN_RE.sub("", text).strip()
+    text = _ERRNO_RE.sub("", text).strip()
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), text)
+    if len(first_line) > 220:
+        first_line = first_line[:217].rstrip() + "..."
+    return first_line
 
 
 def _install_cmd_for_binary(binary: str) -> str:
@@ -144,6 +216,17 @@ def diagnose_error(message: str, *, context: str = "") -> str:
         return tr(
             "Cómo solucionarlo: revisa tu contraseña/API key o inicia sesión de nuevo.",
             "How to fix: check your password/API key or sign in again.",
+        )
+
+    # Model limit reached (llama-server --models-max)
+    if "model limit reached" in low:
+        return tr(
+            "Cómo solucionarlo: llama-server tiene configurado un máximo de modelos simultáneos "
+            "en VRAM (por defecto models_max=1). Libera el modelo actual con 'llmctl unload --all' "
+            "o aumenta el límite con 'llmctl config set models_max 2' y 'llmctl restart'.",
+            "How to fix: llama-server enforces a local simultaneous loaded-model cap "
+            "(default models_max=1). Free the current model with 'llmctl unload --all' "
+            "or raise the limit via 'llmctl config set models_max 2' and 'llmctl restart'.",
         )
 
     # Context window overflow

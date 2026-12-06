@@ -13,11 +13,11 @@ from llmctl.gguf import GgufError, parse_gguf_header, resolve_preset_gguf
 from llmctl.history import get_conversation_summary, save_conversation_summary
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
-from llmctl.presets import list_presets
+from llmctl.presets import list_presets, parse_sections
 
 DEFAULT_CTX_SIZE = 8192
-CHARS_PER_TOKEN = 3.2
-MAX_AUTO_CHUNKS = 24
+CHARS_PER_TOKEN = 3.6
+MAX_AUTO_CHUNKS = 8
 
 
 @dataclass(frozen=True)
@@ -56,8 +56,74 @@ def compute_context_budget(ctx_size: int) -> ContextBudget:
     )
 
 
-def resolve_model_ctx_size(config: AppConfig, alias: str) -> int:
-    """Resolve `ctx-size` for *alias* from `models.ini`, falling back to GGUF header or 8192."""
+def _global_ini_ctx_size(config: AppConfig) -> int | None:
+    """Read optional `ctx-size` from the global `[*]` section of `models.ini`."""
+    if not config.models_ini.is_file():
+        return None
+    with contextlib.suppress(OSError):
+        text = config.models_ini.read_text(encoding="utf-8", errors="replace")
+        for name, lines in parse_sections(text):
+            if name != "*":
+                continue
+            for line in lines[1:]:
+                stripped = line.strip()
+                if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+                    continue
+                k, v = stripped.split("=", 1)
+                if k.strip() in {"ctx-size", "ctx_size", "c"}:
+                    with contextlib.suppress(ValueError):
+                        val = int(v.strip())
+                        if val >= 512:
+                            return val
+    return None
+
+
+def _live_router_ctx_size(
+    config: AppConfig,
+    alias: str,
+    *,
+    requester: Callable[..., Any] = request_json,
+) -> int | None:
+    """Query live llama-server `/models` for *alias*'s actual configured `--ctx-size`."""
+    target = alias.strip().lower()
+    if not target or not config.api_root:
+        return None
+    try:
+        data = requester(config.router_models_url, token=config.api_key, timeout=1.5)
+    except (HttpError, OSError, ValueError, KeyError, AttributeError):
+        return None
+    entries = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return None
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip().lower()
+        aliases = [str(a).strip().lower() for a in (item.get("aliases") or []) if a]
+        if mid != target and target not in aliases:
+            continue
+        status_obj = item.get("status")
+        if isinstance(status_obj, dict):
+            args_list = status_obj.get("args")
+            if isinstance(args_list, list):
+                for idx, tok in enumerate(args_list):
+                    if tok in {"--ctx-size", "-c"} and idx + 1 < len(args_list):
+                        nxt = str(args_list[idx + 1]).strip()
+                        if nxt.isdigit() and int(nxt) >= 512:
+                            return int(nxt)
+        raw_ctx = item.get("context_length")
+        if isinstance(raw_ctx, int) and raw_ctx >= 512:
+            return min(131072, raw_ctx)
+    return None
+
+
+def resolve_model_ctx_size(
+    config: AppConfig,
+    alias: str,
+    *,
+    requester: Callable[..., Any] | None = None,
+) -> int:
+    """Resolve real `ctx-size` from preset -> global `[*]` -> live router -> GGUF -> 8192."""
     target = alias.strip()
     if target and config.models_ini.is_file():
         for preset in list_presets(config.models_ini):
@@ -71,13 +137,27 @@ def resolve_model_ctx_size(config: AppConfig, alias: str) -> int:
                                 return val
                         except ValueError:
                             pass
+                global_ctx = _global_ini_ctx_size(config)
+                if global_ctx is not None:
+                    return global_ctx
+                if requester is not None:
+                    live_ctx = _live_router_ctx_size(config, target, requester=requester)
+                    if live_ctx is not None:
+                        return live_ctx
                 gguf_path = resolve_preset_gguf(preset, config.hf_cache)
                 if gguf_path is not None:
                     with contextlib.suppress(GgufError, OSError):
                         info = parse_gguf_header(gguf_path)
                         if info.context_length >= 512:
-                            return min(32768, info.context_length)
+                            return min(65536, info.context_length)
                 break
+    global_ctx = _global_ini_ctx_size(config)
+    if global_ctx is not None:
+        return global_ctx
+    if target and requester is not None:
+        live_ctx = _live_router_ctx_size(config, target, requester=requester)
+        if live_ctx is not None:
+            return live_ctx
     return DEFAULT_CTX_SIZE
 
 
@@ -125,6 +205,44 @@ def estimate_messages_tokens(
         except (TypeError, ValueError):
             total += 400 * len(tools)
     return total
+
+
+def count_messages_tokens(
+    config: AppConfig,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    requester: Callable[..., Any] = request_json,
+) -> tuple[int, str]:
+    """Calculate exact token count via llama-server `/tokenize` when available, else heuristic.
+
+    Always runs *before* deciding whether history compaction or chunking is needed, preventing
+    unnecessary mini-prompts when the real token count already fits inside the context window.
+    """
+    est = estimate_messages_tokens(messages, tools=tools)
+    # Fast-path: tiny conversations don't even need a network round-trip to /tokenize
+    if est < 1024 or not config.api_root:
+        return est, "heuristic"
+    joined = "\n".join(_extract_message_text(m) for m in messages)
+    if tools:
+        with contextlib.suppress(TypeError, ValueError):
+            joined += "\n" + json.dumps(tools, ensure_ascii=False)
+    try:
+        resp = requester(
+            f"{config.api_root}/tokenize",
+            method="POST",
+            payload={"content": joined, "model": model, "add_special": True},
+            token=config.api_key,
+            timeout=2.5,
+        )
+        tokens = resp.get("tokens") if isinstance(resp, dict) else None
+        if isinstance(tokens, list) and tokens:
+            img_allowance = sum(256 * len(_extract_message_images(m)) for m in messages)
+            return len(tokens) + (6 * len(messages)) + img_allowance, "tokenize"
+    except (HttpError, OSError, ValueError, KeyError, AttributeError):
+        pass
+    return est, "heuristic"
 
 
 def split_text_into_chunks(
@@ -209,7 +327,7 @@ def _ask_mini_prompt(
                 "stream": False,
             },
             token=config.api_key,
-            timeout=180.0,
+            timeout=45.0,
         )
     except (HttpError, OSError, ValueError):
         return ""
@@ -242,33 +360,41 @@ def fit_messages_to_context(
     ctx_size: int | None = None,
     conv_id: str = "",
     on_progress: Callable[[int, int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
     requester: Callable[..., Any] = request_json,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Ensure *messages* fit inside the model's dynamic budget with rolling SQLite summaries.
 
-    - Fast-path (zero extra calls): when the estimated tokens fit within `budget.max_input_tokens`,
+    - First calculates the real token count (via `/tokenize` when available, else heuristic)
+      against the model's actual `ctx_size` (preset -> `[*]` -> live router -> GGUF).
+    - Fast-path (zero extra calls): when the token count fits within `budget.max_input_tokens`,
       returns the original messages untouched.
-    - Overflow path:
-      1. Compacts older conversation turns incrementally into a persistent rolling summary stored
-         in SQLite (`conversation_summaries` when *conv_id* is given) so history stays within 45%.
-      2. Splits an oversized user prompt/document into clean chunks, runs bounded Map mini-prompts
-         (with optional hierarchical Reduce), and returns a synthesis-ready message list that fits
-         comfortably inside `ctx_size`.
+    - Overflow path: compacts older turns and splits only when strictly over budget, honoring
+      `cancel_check()` at every step so cancelled requests never stall the server.
     """
     eff_ctx = (
-        int(ctx_size) if (ctx_size and ctx_size >= 512) else resolve_model_ctx_size(config, model)
+        int(ctx_size)
+        if (ctx_size and ctx_size >= 512)
+        else resolve_model_ctx_size(config, model, requester=requester)
     )
     budget = compute_context_budget(eff_ctx)
     reserve_output = budget.response_tokens
     max_input_tokens = budget.max_input_tokens
 
+    # First check heuristic; if near/above threshold, verify with exact /tokenize before triggering
     initial_est = estimate_messages_tokens(messages, tools=tools)
+    count_source = "heuristic"
+    if initial_est > max_input_tokens and messages:
+        initial_est, count_source = count_messages_tokens(
+            config, model=model, messages=messages, tools=tools, requester=requester
+        )
     if initial_est <= max_input_tokens or not messages:
         return messages, {
             "chunked": False,
             "ctx_size": eff_ctx,
             "budget": budget.to_dict(),
             "estimated_tokens": initial_est,
+            "token_source": count_source,
             "chunks": 0,
             "summarized_turns": 0,
             "rolling_summary_saved": False,
@@ -319,17 +445,16 @@ def fit_messages_to_context(
                 on_progress(
                     1,
                     2,
-                    tr(
-                        f"Compactando {len(to_summarize)} mensajes para caber en ctx ({eff_ctx})...",  # noqa: E501
-                        f"Compacting {len(to_summarize)} older messages to fit ctx ({eff_ctx})...",
-                    ),
+                    tr("Preparando contexto...", "Preparing context..."),
                 )
             hist_chunks = split_text_into_chunks(
                 older_blob,
                 max_chunk_tokens=max(400, int(max_input_tokens * 0.55)),
                 overlap_tokens=40,
-            )[:8]
+            )[:4]
             for idx, hc in enumerate(hist_chunks, 1):
+                if cancel_check and cancel_check():
+                    break
                 prompt = (
                     (f"Resumen previo:\n{rolling}\n\n" if rolling else "")
                     + f"Bloque {idx}/{len(hist_chunks)} de la conversación:\n{hc}\n\n"
@@ -401,14 +526,13 @@ def fit_messages_to_context(
     )
 
     for idx, chunk in enumerate(chunks, 1):
+        if cancel_check and cancel_check():
+            break
         if on_progress:
             on_progress(
                 idx,
                 total_steps,
-                tr(
-                    f"Prompt > ctx ({eff_ctx}): procesando mini-prompt {idx}/{total_steps}...",
-                    f"Prompt > ctx ({eff_ctx}): processing mini-prompt {idx}/{total_steps}...",
-                ),
+                tr("Analizando contenido extenso...", "Analyzing long content..."),
             )
         mini_user = (
             f"Petición del usuario:\n{instruction}\n\n"
@@ -427,7 +551,7 @@ def fit_messages_to_context(
         if note:
             partial_notes.append(f"### Parte {idx}/{total_steps}\n{note}")
         else:
-            # Deterministic fallback if the mini-prompt returned empty
+            # Deterministic fallback if the step returned empty
             partial_notes.append(f"### Parte {idx}/{total_steps}\n{chunk[:600]}")
 
     combined_notes = "\n\n".join(partial_notes)
@@ -435,23 +559,22 @@ def fit_messages_to_context(
     # Optional hierarchical reduce pass if combined notes still exceed final input budget
     overhead = estimate_messages_tokens([*sys_msgs, *prior_msgs], tools=tools)
     final_budget = max(450, max_input_tokens - overhead - estimate_tokens(instruction) - 120)
-    if estimate_tokens(combined_notes) > final_budget:
+    if estimate_tokens(combined_notes) > final_budget and not (cancel_check and cancel_check()):
         if on_progress:
             on_progress(
                 total_steps,
                 total_steps,
-                tr(
-                    "Consolidando resultados de los mini-prompts...",
-                    "Consolidating mini-prompt results...",
-                ),
+                tr("Sintetizando contexto...", "Synthesizing context..."),
             )
         reduce_chunks = split_text_into_chunks(
             combined_notes,
             max_chunk_tokens=max(400, int(max_input_tokens * 0.55)),
             overlap_tokens=30,
-        )
+        )[:4]
         reduced_parts: list[str] = []
         for r_idx, rc in enumerate(reduce_chunks, 1):
+            if cancel_check and cancel_check():
+                break
             red = _ask_mini_prompt(
                 config,
                 model=model,
@@ -479,10 +602,9 @@ def fit_messages_to_context(
 
     synthesis_text = (
         f"Petición original del usuario:\n{instruction}\n\n"
-        f"El contenido completo superaba el límite de contexto ({eff_ctx} tokens) y ha sido "
-        f"procesado automáticamente en {total_steps} mini-prompts. Aquí tienes las notas "
-        f"extraídas de todas las partes:\n\n{combined_notes}\n\n"
-        "Ahora redacta la respuesta final completa, coherente y bien estructurada para el usuario."
+        f"Notas extraídas del contenido completo ({total_steps} bloques):\n\n{combined_notes}\n\n"
+        "Ahora redacta la respuesta final completa, coherente y bien estructurada para el usuario. "
+        "No menciones divisiones internas ni bloques al usuario."
     )
 
     new_last: dict[str, Any] = {"role": "user"}
