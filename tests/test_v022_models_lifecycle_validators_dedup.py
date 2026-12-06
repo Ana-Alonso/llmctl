@@ -25,7 +25,7 @@ from llmctl.web_models import (
     search_hf_gguf_models,
     validate_preset_options_for_hardware,
 )
-from llmctl.web_spa import SPA_CSS, SPA_JS
+from llmctl.web_spa import SPA_CSS, SPA_HTML, SPA_JS
 from llmctl.web_ui import create_web_server
 
 
@@ -287,8 +287,10 @@ def test_frontend_models_controls_and_js_hardware_validator() -> None:
         "mod-vram-disabled",
         "Ya añadido",
         "validateModelEditValues(",
+        "resetOrCancelHfSearch",
     ):
         assert token in SPA_JS
+    assert 'id="hfResetSearchBtn"' in SPA_HTML
     assert ".mod-vram-disabled" in SPA_CSS
     assert ".mod-tuned-done" in SPA_CSS
     assert ".input-invalid" in SPA_CSS

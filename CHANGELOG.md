@@ -2,6 +2,12 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.22.1] - 2026-12-06
+
+### Added
+- **Reset / Cancel Button in Models Hugging Face Search (`static/index.html`, `static/app.js`)**:
+  - Added `#hfResetSearchBtn` next to the Hugging Face search button to cancel an in-flight search (`AbortController`, displaying **Cancelar**) or reset the query and clear results (**Limpiar**, also triggered via `Escape`).
+
 ## [0.22.0] - 2026-12-06
 
 ### Added
