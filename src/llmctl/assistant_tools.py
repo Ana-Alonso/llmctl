@@ -1,0 +1,374 @@
+"""Built-in conversational assistant tools to create/list scheduled tasks and MCPs via chat."""
+
+from __future__ import annotations
+
+import json
+import shlex
+from typing import Any
+
+from llmctl.config import AppConfig
+from llmctl.mcp_client import (
+    McpDuplicateError,
+    McpServerConfig,
+    load_mcp_servers,
+    save_mcp_server,
+    test_and_discover_mcp,
+)
+from llmctl.notifications import get_notification_bus
+from llmctl.scheduler import (
+    build_schedule_expr,
+    create_scheduled_task,
+    list_scheduled_tasks,
+)
+
+CREATE_TASK_FN = "llmctl__create_scheduled_task"
+LIST_TASKS_FN = "llmctl__list_scheduled_tasks"
+CREATE_MCP_FN = "llmctl__create_mcp_server"
+LIST_MCPS_FN = "llmctl__list_mcp_servers"
+
+BUILTIN_ASSISTANT_FN_NAMES = frozenset({CREATE_TASK_FN, LIST_TASKS_FN, CREATE_MCP_FN, LIST_MCPS_FN})
+
+_SCHEDULE_HINTS = (
+    "program",
+    "tarea",
+    "recordatorio",
+    "recuérd",
+    "recuerd",
+    "cron",
+    "alarma",
+    "todos los días",
+    "todos los dias",
+    "cada día",
+    "cada dia",
+    "cada hora",
+    "cada semana",
+    "cada lunes",
+    "cada martes",
+    "cada miércoles",
+    "cada miercoles",
+    "cada jueves",
+    "cada viernes",
+    "mañana a las",
+    "schedule",
+    "reminder",
+    "daily",
+    "weekly",
+)
+
+_MCP_HINTS = (
+    "mcp",
+    "conector",
+    "conectar",
+    "añadir servidor",
+    "crear servidor",
+    "nextcloud",
+    "obsidian",
+    "filesystem",
+    "home assistant",
+    "github mcp",
+    "uvx",
+    "npx",
+    "stdio",
+)
+
+
+def should_enable_assistant_tools(messages: list[dict[str, Any]], *, force: bool = False) -> bool:
+    """Return True when recent messages discuss creating/managing scheduled tasks or MCPs."""
+    if force:
+        return True
+    recent_text = " ".join(
+        str(m.get("content") or "")
+        for m in messages[-4:]
+        if isinstance(m, dict) and isinstance(m.get("content"), str)
+    ).lower()
+    if not recent_text:
+        return False
+    return any(h in recent_text for h in (*_SCHEDULE_HINTS, *_MCP_HINTS))
+
+
+def build_builtin_assistant_tools() -> list[dict[str, Any]]:
+    """Return OpenAI tool schemas for conversational creation of scheduled tasks and MCPs."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": CREATE_TASK_FN,
+                "description": (
+                    "Crea una tarea programada en llmctl después de haber definido con el usuario "
+                    "qué debe hacer y cuándo ejecutarse (una vez en fecha/hora exacta, diario, "
+                    "semanal, cada hora o cron personalizado)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "Título corto de la tarea."},
+                        "prompt": {
+                            "type": "string",
+                            "description": "Instrucción completa que ejecutará el modelo.",
+                        },
+                        "preset": {
+                            "type": "string",
+                            "enum": ["once", "daily", "weekly", "hourly", "custom"],
+                            "description": (
+                                "Frecuencia: once (fecha y hora), daily, weekly, hourly o custom."
+                            ),
+                        },
+                        "run_date": {
+                            "type": "string",
+                            "description": "Fecha YYYY-MM-DD (obligatoria si preset='once').",
+                        },
+                        "time": {
+                            "type": "string",
+                            "description": "Hora HH:MM en formato 24h (ej: '09:00', '18:30').",
+                        },
+                        "weekday": {
+                            "type": "integer",
+                            "description": "Día de semana para weekly (0=Dom, 1=Lun .. 6=Sáb).",
+                        },
+                        "custom_cron": {
+                            "type": "string",
+                            "description": "Expresión cron de 5 campos si preset='custom'.",
+                        },
+                        "model": {
+                            "type": "string",
+                            "description": "Alias del modelo (vacío usa el modelo actual).",
+                        },
+                    },
+                    "required": ["title", "prompt", "preset"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": LIST_TASKS_FN,
+                "description": "Lista las tareas programadas actualmente guardadas en llmctl.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": CREATE_MCP_FN,
+                "description": (
+                    "Crea y conecta un nuevo conector MCP (Stdio local o HTTP) en llmctl "
+                    "a petición del usuario."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Nombre del conector MCP."},
+                        "transport": {
+                            "type": "string",
+                            "enum": ["stdio", "http"],
+                            "description": "Tipo de transporte: stdio o http.",
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "Comando ejecutable para stdio (ej: uvx, npx, python3).",
+                        },
+                        "args": {
+                            "type": "string",
+                            "description": "Argumentos para stdio separados por espacios.",
+                        },
+                        "url": {
+                            "type": "string",
+                            "description": "URL completa para transporte http.",
+                        },
+                        "env": {
+                            "type": "object",
+                            "description": "Variables de entorno opcionales para stdio.",
+                        },
+                        "headers": {
+                            "type": "object",
+                            "description": "Cabeceras HTTP opcionales (ej: Authorization).",
+                        },
+                        "auto_connect": {
+                            "type": "boolean",
+                            "description": "Conectar y descubrir herramientas al guardar (true).",
+                        },
+                    },
+                    "required": ["name", "transport"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": LIST_MCPS_FN,
+                "description": "Lista los conectores MCP configurados y su estado de conexión.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+    ]
+
+
+def assistant_tools_system_hint() -> str:
+    """Guidance telling the LLM to clarify missing details before creating tasks/MCPs."""
+    return (
+        "Tienes herramientas integradas de llmctl para crear y consultar tareas programadas "
+        "(`llmctl__create_scheduled_task`, `llmctl__list_scheduled_tasks`) y conectores MCP "
+        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`). "
+        "Cuando el usuario quiera crear una tarea programada o un MCP, conversa brevemente si "
+        "falta algún dato esencial (qué hacer, fecha/hora o URL/comando); en cuanto esté claro, "
+        "llama a la herramienta para crearlo y confirma con un resumen claro."
+    )
+
+
+def execute_builtin_assistant_tool(
+    config: AppConfig,
+    fn_name: str,
+    args: dict[str, Any],
+    *,
+    default_model: str = "",
+    allow_stdio_mcp: bool = True,
+) -> str:
+    """Execute one built-in llmctl assistant tool and return a compact JSON result string."""
+    if fn_name == LIST_TASKS_FN:
+        tasks = [
+            {
+                "id": t.id,
+                "title": t.title,
+                "schedule": t.schedule_label,
+                "expr": t.schedule_expr,
+                "model": t.model,
+                "enabled": t.enabled,
+                "last_status": t.last_status,
+            }
+            for t in list_scheduled_tasks(config)
+        ]
+        return json.dumps({"ok": True, "tasks": tasks}, ensure_ascii=False)
+
+    if fn_name == CREATE_TASK_FN:
+        title = str(args.get("title") or "").strip()
+        prompt = str(args.get("prompt") or "").strip()
+        preset = str(args.get("preset") or "daily").strip().lower()
+        time_hhmm = str(args.get("time") or "09:00").strip()
+        run_date = str(args.get("run_date") or "").strip()
+        custom_cron = str(args.get("custom_cron") or "").strip()
+        try:
+            weekday = int(args.get("weekday", 1))
+        except (TypeError, ValueError):
+            weekday = 1
+        model = str(args.get("model") or default_model).strip()
+        try:
+            expr, label = build_schedule_expr(
+                preset,
+                time_hhmm=time_hhmm,
+                weekday=weekday,
+                custom_cron=custom_cron,
+                run_date=run_date,
+            )
+            task = create_scheduled_task(
+                config,
+                title=title,
+                prompt=prompt,
+                schedule_expr=expr,
+                schedule_label=label,
+                mode="chat",
+                model=model,
+            )
+        except (ValueError, TypeError) as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        get_notification_bus().publish({"event": "schedule_updated", "task_id": task.id})
+        return json.dumps(
+            {
+                "ok": True,
+                "task": {
+                    "id": task.id,
+                    "title": task.title,
+                    "schedule": task.schedule_label,
+                    "expr": task.schedule_expr,
+                    "model": task.model,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    if fn_name == LIST_MCPS_FN:
+        servers = [
+            {
+                "id": s.id,
+                "name": s.name,
+                "slug": s.to_public_dict().get("slug", ""),
+                "transport": s.transport,
+                "enabled": s.enabled,
+                "status": s.last_status,
+                "tool_count": len(s.cached_tools),
+            }
+            for s in load_mcp_servers(config)
+        ]
+        return json.dumps({"ok": True, "servers": servers}, ensure_ascii=False)
+
+    if fn_name == CREATE_MCP_FN:
+        name = str(args.get("name") or "").strip()
+        transport = str(args.get("transport") or "stdio").strip().lower()
+        if transport not in {"stdio", "http"}:
+            return json.dumps({"ok": False, "error": "Transporte inválido (usa stdio o http)."})
+        if transport == "stdio" and not allow_stdio_mcp:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": (
+                        "Crear MCPs Stdio desde clientes remotos está desactivado en modo Homelab."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+        raw_args = args.get("args") or ""
+        if isinstance(raw_args, list):
+            parsed_args = [str(a) for a in raw_args if str(a).strip()]
+        else:
+            try:
+                parsed_args = shlex.split(str(raw_args))
+            except ValueError:
+                parsed_args = str(raw_args).split()
+        raw_env = args.get("env")
+        env_map = (
+            {str(k): str(v) for k, v in raw_env.items() if str(k).strip()}
+            if isinstance(raw_env, dict)
+            else {}
+        )
+        raw_hdrs = args.get("headers")
+        hdr_map = (
+            {str(k): str(v) for k, v in raw_hdrs.items() if str(k).strip()}
+            if isinstance(raw_hdrs, dict)
+            else {}
+        )
+        srv = McpServerConfig.from_dict(
+            {
+                "name": name,
+                "transport": transport,
+                "command": str(args.get("command") or "").strip() if transport == "stdio" else "",
+                "args": parsed_args if transport == "stdio" else [],
+                "env": env_map if transport == "stdio" else {},
+                "url": str(args.get("url") or "").strip() if transport == "http" else "",
+                "headers": hdr_map if transport == "http" else {},
+                "enabled": True,
+            }
+        )
+        try:
+            saved = save_mcp_server(config, srv)
+            if args.get("auto_connect", True):
+                saved = test_and_discover_mcp(config, saved.id)
+        except (McpDuplicateError, ValueError, KeyError) as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        get_notification_bus().publish({"event": "mcp_updated", "server_id": saved.id})
+        pub = saved.to_public_dict()
+        return json.dumps(
+            {
+                "ok": True,
+                "server": {
+                    "id": saved.id,
+                    "name": saved.name,
+                    "slug": pub.get("slug", ""),
+                    "transport": saved.transport,
+                    "status": saved.last_status,
+                    "tool_count": len(saved.cached_tools),
+                    "last_error": saved.last_error,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    return json.dumps({"ok": False, "error": f"Unknown tool: {fn_name}"})

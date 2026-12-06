@@ -147,7 +147,7 @@
           <div class="collapsible-filter" id="convFilterWrap">
             <div class="search-wrap" style="margin-bottom:0;">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input class="search-box" id="convFilter" placeholder="Buscar conversación..." />
+              <input class="search-box" id="convFilter" placeholder="Buscar por nombre o contenido (RAG)..." />
             </div>
           </div>
           <div class="history-list" id="convList"></div>
@@ -395,19 +395,47 @@
           </div>
         </div>
 
+        <div class="card" id="schedClockCard">
+          <div class="card-title">
+            <span>Reloj y zona horaria del servidor</span>
+            <span class="tag-soft on" id="schedClockDisplay">--:--</span>
+          </div>
+          <div class="form-grid" style="margin-top:4px;">
+            <div class="field">
+              <label for="schedTzSelect">Zona horaria (IANA)</label>
+              <select class="clean-select" id="schedTzSelect">
+                <option value="local">Hora local del sistema</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="schedClockTarget">Ajuste manual de fecha y hora (opcional)</label>
+              <input class="clean-input" type="datetime-local" id="schedClockTarget" />
+            </div>
+          </div>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="syncBrowserClockBtn">Sincronizar con mi dispositivo</button>
+            <button type="button" class="btn btn-sm btn-primary" id="saveClockBtn">Guardar fecha y hora</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-title"><span>Nueva tarea programada</span></div>
           <input class="clean-input" id="schedTitle" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
-          <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea..." style="width:100%;"></textarea>
+          <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea... (también puedes crearla hablando en el chat o por Telegram)" style="width:100%;"></textarea>
           <div class="form-grid">
             <div class="field">
               <label>Frecuencia</label>
               <select class="clean-select" id="schedPreset">
                 <option value="daily">Diario</option>
+                <option value="once">Una vez (fecha y hora exacta)</option>
                 <option value="hourly">Cada hora</option>
                 <option value="weekly">Semanal</option>
                 <option value="custom">Cron personalizado</option>
               </select>
+            </div>
+            <div class="field" id="schedDateField" style="display:none">
+              <label>Fecha</label>
+              <input class="clean-input" type="date" id="schedDate" />
             </div>
             <div class="field" id="schedTimeField">
               <label>Hora</label>
@@ -475,6 +503,10 @@
                   <input class="clean-input" id="notifTgChatId" placeholder="ej: 987654321" />
                 </div>
               </div>
+              <label class="chk-label" style="margin-top:10px;">
+                <input type="checkbox" id="notifTgAssistantChk" checked />
+                <span>Activar comandos por Telegram (modo asistente: /status, /models, crear tareas y MCPs; verifica si el servidor está activo)</span>
+              </label>
             </div>
 
             <div style="padding-top:12px;border-top:1px solid var(--border);">
