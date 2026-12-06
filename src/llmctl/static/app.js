@@ -1328,6 +1328,67 @@ function renderUserMsgNode(msgText, msgIndex, attachSuffix = '', msgAttachments 
   return wrap;
 }
 
+function showUiModal({ title = 'Confirmar', message = '', mode = 'confirm', defaultValue = '', placeholder = '', confirmLabel = 'Aceptar', danger = false } = {}) {
+  const overlay = $('uiModalOverlay');
+  if (!overlay) {
+    return Promise.resolve(mode === 'prompt' ? defaultValue : true);
+  }
+  const titleEl = $('uiModalTitle');
+  const bodyEl = $('uiModalBody');
+  const inputEl = $('uiModalInput');
+  const cancelBtn = $('uiModalCancel');
+  const confirmBtn = $('uiModalConfirm');
+  titleEl.textContent = title;
+  bodyEl.textContent = message;
+  bodyEl.style.display = message ? 'block' : 'none';
+  inputEl.style.display = mode === 'prompt' ? 'block' : 'none';
+  inputEl.value = defaultValue || '';
+  inputEl.placeholder = placeholder || '';
+  confirmBtn.textContent = confirmLabel;
+  confirmBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  overlay.classList.add('open');
+
+  return new Promise((resolve) => {
+    const cleanup = (val) => {
+      overlay.classList.remove('open');
+      cancelBtn.onclick = null;
+      confirmBtn.onclick = null;
+      overlay.onclick = null;
+      document.removeEventListener('keydown', onKey);
+      resolve(val);
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        cleanup(mode === 'prompt' ? null : false);
+      } else if (ev.key === 'Enter' && mode === 'prompt') {
+        ev.preventDefault();
+        cleanup(inputEl.value);
+      }
+    };
+    cancelBtn.onclick = () => cleanup(mode === 'prompt' ? null : false);
+    confirmBtn.onclick = () => cleanup(mode === 'prompt' ? inputEl.value : true);
+    overlay.onclick = (ev) => {
+      if (ev.target === overlay) cleanup(mode === 'prompt' ? null : false);
+    };
+    document.addEventListener('keydown', onKey);
+    setTimeout(() => {
+      if (mode === 'prompt') {
+        inputEl.focus();
+        inputEl.select();
+      } else {
+        confirmBtn.focus();
+      }
+    }, 20);
+  });
+}
+function uiConfirm(message, opts = {}) {
+  return showUiModal({ mode: 'confirm', title: opts.title || 'Confirmar acción', message, confirmLabel: opts.confirmLabel || 'Confirmar', danger: Boolean(opts.danger) });
+}
+function uiPrompt(message, defaultValue = '', opts = {}) {
+  return showUiModal({ mode: 'prompt', title: opts.title || 'Editar', message, defaultValue, placeholder: opts.placeholder || '', confirmLabel: opts.confirmLabel || 'Guardar' });
+}
+
 function renderAssistantMsgNode(m, msgIndex, isLast) {
   const aDiv = document.createElement('div');
   aDiv.className = 'msg assistant';
@@ -1349,11 +1410,11 @@ function renderAssistantMsgNode(m, msgIndex, isLast) {
     showToast('Respuesta copiada');
   };
   actions.appendChild(copyBtn);
-  if (isLast && msgIndex > 0 && state.messages[msgIndex - 1]?.role === 'user') {
+  if (msgIndex > 0 && state.messages[msgIndex - 1]?.role === 'user') {
     const regenBtn = document.createElement('button');
     regenBtn.type = 'button';
     regenBtn.className = 'msg-act-btn';
-    regenBtn.title = 'Volver a generar esta respuesta';
+    regenBtn.title = isLast ? 'Volver a generar esta respuesta con el modelo activo' : 'Regenerar desde aquí con el modelo activo';
     regenBtn.innerHTML = `${ICONS.refresh}<span>Regenerar</span>`;
     regenBtn.onclick = () => regenerateLastTurn(msgIndex - 1);
     actions.appendChild(regenBtn);
@@ -1688,7 +1749,7 @@ async function persistCurrentConversation(model) {
 }
 
 async function renameConversation(convId, currentTitle, projectId = '') {
-  const nextTitle = prompt('Nuevo nombre de la conversación:', currentTitle || '');
+  const nextTitle = await uiPrompt('Nuevo nombre de la conversación:', currentTitle || '', { title: 'Renombrar conversación', placeholder: 'Título de la conversación' });
   if (nextTitle === null) return;
   const clean = nextTitle.trim();
   if (!clean || clean === (currentTitle || '').trim()) return;
@@ -2111,6 +2172,11 @@ function renderNotificationBadges() {
       tgLink.style.display = 'none';
     }
   }
+  const tgNav = $('tgNavStatus');
+  if (tgNav) {
+    tgNav.textContent = tgOk && tgSt.running && tgSt.last_poll_ok ? 'ON' : (tgOk ? 'OK' : 'OFF');
+    tgNav.classList.toggle('ok', Boolean(tgOk && !tgSt.last_error));
+  }
   const dcOk = Boolean(n.discord_enabled && n.discord_has_webhook);
   const dcB = $('notifDcBadge');
   if (dcB) {
@@ -2347,7 +2413,18 @@ function renderMcpCatalog() {
   const grid = $('mcpCatalogGrid');
   if (!grid) return;
   grid.innerHTML = '';
-  const items = state.mcpCatalog.filter(c => state.mcpCatFilter === 'all' || c.category === state.mcpCatFilter);
+  const q = ($('mcpCatalogSearch')?.value || '').trim().toLowerCase();
+  const items = state.mcpCatalog.filter(c => {
+    const catOk = state.mcpCatFilter === 'all'
+      || (state.mcpCatFilter === 'zero' ? !c.requires_input : c.category === state.mcpCatFilter);
+    if (!catOk) return false;
+    if (!q) return true;
+    return `${c.name || ''} ${c.description || ''} ${c.category || ''} ${c.id || ''}`.toLowerCase().includes(q);
+  });
+  if (!items.length) {
+    grid.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Ningún conector coincide con ese filtro.</div>';
+    return;
+  }
   for (const item of items) {
     const matches = findExistingMcps(item);
     const existing = matches[0] || null;
@@ -2360,6 +2437,7 @@ function renderMcpCatalog() {
     const rtBadge = item.runtime_available
       ? `<span class="tag-soft ok">${escHtml(rtLabel)}</span>`
       : `<span class="tag-soft warn" title="Instala ${escHtml(rtLabel)} en tu sistema">${escHtml(rtLabel)}</span>`;
+    const zeroBadge = !item.requires_input ? '<span class="tag-soft on">1 clic</span>' : '';
     const fields = Array.isArray(item.fields) && item.fields.length ? item.fields : null;
     const showForm = allowMultiple || !existing;
     const isMultiField = Boolean(fields && fields.length > 1 && showForm);
@@ -2389,7 +2467,8 @@ function renderMcpCatalog() {
     card.innerHTML = `
       <div class="mcp-cat-head">
         <strong style="font-size:13.5px;">${escHtml(item.name)}</strong>
-        <span style="display:flex;gap:4px;align-items:center;">
+        <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+          ${zeroBadge}
           <span class="tag-soft">${escHtml(item.category)}</span>
           ${rtBadge}
         </span>
@@ -2662,7 +2741,7 @@ function renderMcps() {
     const addPathBtn = card.querySelector('.mcp-add-path');
     if (addPathBtn) {
       addPathBtn.onclick = async () => {
-        const raw = prompt(`Añadir nueva(s) ruta(s) a «${s.name}» (separadas por coma):`, '/home/usuario/carpeta');
+        const raw = await uiPrompt(`Añadir nueva(s) ruta(s) a «${s.name}» (separadas por coma):`, '/home/usuario/carpeta', { title: 'Añadir ruta MCP', confirmLabel: 'Añadir' });
         if (!raw || !raw.trim()) return;
         const r = await fetch(`/api/mcps/${s.id}/paths`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3401,7 +3480,7 @@ function renderPrivacyView(inv) {
         </div>
         <button type="button" class="btn btn-sm btn-danger priv-purge-btn">${ICONS.trash}<span>Borrar de BBDD</span></button>`;
       row.querySelector('.priv-purge-btn').onclick = async () => {
-        if (!window.confirm(`¿Borrar definitivamente «${sc.label}» de las bases de datos y contextos? Esta acción no se puede deshacer.`)) return;
+        if (!await uiConfirm(`¿Borrar definitivamente «${sc.label}» de las bases de datos y contextos? Esta acción no se puede deshacer.`, { title: 'Borrar datos', confirmLabel: 'Borrar', danger: true })) return;
         const r = await fetch('/api/privacy/purge', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ scopes: [sc.id] }),
@@ -3560,7 +3639,7 @@ function renderNodes() {
       }
     };
     row.querySelector('.node-del-btn').onclick = async () => {
-      if (!confirm(`¿Eliminar el nodo híbrido «${n.name}»?`)) return;
+      if (!await uiConfirm(`¿Eliminar el nodo híbrido «${n.name}»?`, { title: 'Eliminar nodo', confirmLabel: 'Eliminar', danger: true })) return;
       await fetch(`/api/nodes/${n.id}`, { method: 'DELETE' });
       showToast('Nodo eliminado');
       await loadNodes();
@@ -3576,6 +3655,37 @@ for (const navBtn of document.querySelectorAll('.nav-btn[data-view]')) {
     const view = navBtn.dataset.view;
     if (view === 'chat') resetToEmptyState({ keepProject: false });
     else if (view) switchView(view);
+  };
+}
+if ($('navTelegram')) {
+  $('navTelegram').onclick = async () => {
+    switchView('scheduled');
+    await loadNotifications();
+    const box = $('notifFormBody');
+    if (box) box.style.display = 'block';
+    if ($('toggleNotifFormBtn')) $('toggleNotifFormBtn').textContent = 'Ocultar';
+    setTimeout(() => $('notifCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  };
+}
+if ($('mcpCatalogSearch')) {
+  $('mcpCatalogSearch').addEventListener('input', () => renderMcpCatalog());
+}
+if ($('modelsMaxSelect')) {
+  $('modelsMaxSelect').onchange = async (e) => {
+    const val = Number(e.target.value || 1);
+    const r = await fetch('/api/models/parallel-limit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ models_max: val }),
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      showToast(d.error || 'No se pudo actualizar models_max', 'err');
+      return loadManagedModels();
+    }
+    state.modelsMax = Number(d.models_max || val);
+    showToast(`Modelos en paralelo actualizado a ${state.modelsMax}`, 'ok');
+    renderManagedModels();
   };
 }
 
@@ -3642,7 +3752,7 @@ $('importDataInput').onchange = async (e) => {
   refreshAllDataViews();
 };
 $('purgeAllDataBtn').onclick = async () => {
-  if (!window.confirm('¿Borrar ABSOLUTAMENTE TODOS tus datos locales (conversaciones, proyectos, memoria, informes, tareas programadas y MCPs) de forma física e irreversible?')) return;
+  if (!await uiConfirm('¿Borrar ABSOLUTAMENTE TODOS tus datos locales (conversaciones, proyectos, memoria, informes, tareas programadas y MCPs) de forma física e irreversible?', { title: 'Borrado total irreversible', confirmLabel: 'Borrar todo', danger: true })) return;
   const r = await fetch('/api/privacy/purge', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ scopes: ['all'] }),
@@ -4549,6 +4659,7 @@ function renderManagedModels() {
     return;
   }
   const modelsMax = Math.max(1, Number(state.modelsMax || state.cfg?.models_max || 1));
+  if ($('modelsMaxSelect')) $('modelsMaxSelect').value = String(modelsMax);
   const loadedCount = state.managedPresets.filter(x => x.router_status === 'loaded').length;
   const slotsFull = loadedCount >= modelsMax;
   const lim = state.hardwareLimits || {};
@@ -4631,8 +4742,9 @@ function renderManagedModels() {
         <div class="mod-ed-fit" style="display:none;"></div>
         <div class="mod-ed-warn" style="display:none;"></div>
         <div class="mod-ed-errors" style="display:none;"></div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-sm mod-ed-cancel">Cancelar</button>
+          ${isLoaded ? '<button type="button" class="btn btn-sm mod-ed-save-reload" title="Guarda en models.ini y recarga el modelo en VRAM al instante">Guardar y recargar</button>' : ''}
           <button type="button" class="btn btn-sm btn-primary mod-ed-save">Guardar en models.ini</button>
         </div>
       </div>`;
@@ -4670,6 +4782,7 @@ function renderManagedModels() {
     const warnBox = card.querySelector('.mod-ed-warn');
     const errBox = card.querySelector('.mod-ed-errors');
     const saveBtn = card.querySelector('.mod-ed-save');
+    const saveReloadBtn = card.querySelector('.mod-ed-save-reload');
     const runLiveValidation = () => {
       const res = evaluateModelEdit({
         ctx: inCtx.value.trim(),
@@ -4695,6 +4808,7 @@ function renderManagedModels() {
       errBox.style.display = res.errors.length ? 'block' : 'none';
       errBox.textContent = res.errors.join(' · ');
       saveBtn.disabled = res.errors.length > 0;
+      if (saveReloadBtn) saveReloadBtn.disabled = res.errors.length > 0;
       return res.errors.length === 0;
     };
     for (const inp of [inCtx, inNgl, inTemp, inThr, inKv]) {
@@ -4707,7 +4821,7 @@ function renderManagedModels() {
       if (open) runLiveValidation();
     };
     card.querySelector('.mod-ed-cancel').onclick = () => { panel.style.display = 'none'; };
-    saveBtn.onclick = async () => {
+    const submitModelEdit = async (reloadModel = false) => {
       if (!runLiveValidation()) return;
       const kv = inKv.value.trim();
       const options = {
@@ -4718,12 +4832,24 @@ function renderManagedModels() {
         'cache-type-k': kv,
         'cache-type-v': kv,
       };
+      if (reloadModel && saveReloadBtn) {
+        saveReloadBtn.disabled = true;
+        saveReloadBtn.innerHTML = `${ICONS.loader}<span>Recargando...</span>`;
+      }
       const r = await fetch(`/api/models/${encodeURIComponent(m.alias)}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ options }),
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ options, reload: reloadModel }),
       });
       const d = await r.json();
+      if (reloadModel && saveReloadBtn) {
+        saveReloadBtn.disabled = false;
+        saveReloadBtn.textContent = 'Guardar y recargar';
+      }
       if (!r.ok) return showToast(d.error || 'Error guardando preset', 'err');
-      if (Array.isArray(d.warnings) && d.warnings.length) {
+      if (reloadModel && d.reloaded) {
+        showToast(`${m.alias} actualizado y recargado en VRAM`, 'ok');
+      } else if (Array.isArray(d.warnings) && d.warnings.length) {
         showToast(`Guardado con aviso: ${d.warnings[0]}`);
       } else {
         showToast(`Parámetros de ${m.alias} actualizados`);
@@ -4731,8 +4857,10 @@ function renderManagedModels() {
       loadManagedModels();
       refreshConfigOnly();
     };
+    saveBtn.onclick = () => submitModelEdit(false);
+    if (saveReloadBtn) saveReloadBtn.onclick = () => submitModelEdit(true);
     card.querySelector('.mod-del').onclick = async () => {
-      if (!confirm(`¿Eliminar el preset «${m.alias}» de models.ini?`)) return;
+      if (!await uiConfirm(`¿Eliminar el preset «${m.alias}» de models.ini?`, { title: 'Eliminar preset', confirmLabel: 'Eliminar', danger: true })) return;
       card.style.opacity = '0.45';
       const r = await fetch(`/api/models/${encodeURIComponent(m.alias)}`, { method: 'DELETE' });
       const d = await r.json();

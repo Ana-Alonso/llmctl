@@ -2,6 +2,23 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.27.0] - 2026-12-06
+
+### Added
+- **Systemd `journalctl` Logs Fallback (`web_models.py`)**:
+  - Automatically falls back to `journalctl --user -u llama-server` in *Diagnóstico y logs* when running under `systemd` without flat `.log` files in `log_dir`.
+- **Custom Theme-Aware Modals & UX Polish (`static/index.html`, `static/styles.css`, `static/app.js`)**:
+  - Replaced all native browser `prompt()` and `confirm()` dialogs with a unified, theme-aware modal (`uiPrompt` / `uiConfirm`) supporting Escape/Enter keyboard controls.
+  - Added **Guardar y recargar** in the inline model editor (`PUT /api/models/<alias>` with `reload: true`) and a live **En paralelo (`models_max`)** selector (`POST /api/models/parallel-limit`, persisted to `config.toml`).
+  - Enabled **Regenerar** on any assistant turn in the chat feed using the currently active model.
+  - Added instant search (`#mcpCatalogSearch`), `1 clic` badges, and a `1 clic` zero-config filter to the MCP catalog.
+  - Added a dedicated **Telegram Bot** quick-status shortcut in the sidebar (`#navTelegram`) showing live `ON`/`OFF` polling state.
+- **Persistent Telegram History Synced to Web UI & RAG (`telegram_bot.py`)**:
+  - Persisted Telegram conversations into `history.py` (`Telegram · ...`) across restarts and broadcasted `conversations_updated` SSE events so Telegram chats appear live in the Web UI sidebar and RAG search; `/nueva` starts a fresh thread while archiving the previous one.
+- **Installable PWA & Homelab Auth Hardening (`web_sessions.py`, `web_ui.py`)**:
+  - Added `GET /manifest.webmanifest` and PWA `<meta>` tags so `llmctl` can be installed on desktop and mobile.
+  - Added sliding-window per-IP login rate limiting (`429 Too Many Requests` + `Retry-After`) and active session management endpoints (`GET /api/auth/sessions`, `POST /api/auth/sessions/revoke-others`).
+
 ## [0.26.0] - 2026-12-06
 
 ### Added

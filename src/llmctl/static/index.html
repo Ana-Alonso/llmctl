@@ -4,7 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>llmctl</title>
+<meta name="theme-color" content="#0c0e11" />
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="manifest" href="/manifest.webmanifest" />
 <script>
 (function(){
   try {
@@ -75,6 +77,13 @@
           <span class="notif-dot" id="schedNotifDot" title="Nueva ejecución completada"></span>
           <span class="count-pill" id="schedCount">0</span>
         </span>
+      </button>
+      <button class="nav-btn" id="navTelegram" type="button" title="Abrir configuración y estado del Asistente de Telegram">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>
+          <span>Telegram Bot</span>
+        </span>
+        <span class="count-pill" id="tgNavStatus">OFF</span>
       </button>
       <button class="nav-btn" id="navMcps" data-view="mcps">
         <span class="nav-btn-left">
@@ -555,6 +564,7 @@
           </div>
           <div class="seg-mini" id="mcpCatFilterSeg">
             <button type="button" data-cat="all" class="active">Todos</button>
+            <button type="button" data-cat="zero">1 clic</button>
             <button type="button" data-cat="Homelab">Homelab</button>
             <button type="button" data-cat="Web">Web</button>
             <button type="button" data-cat="Notas">Notas</button>
@@ -563,7 +573,10 @@
           </div>
         </div>
 
-        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Conexiones directas (MCPs populares)</span></div>
+        <div class="mcp-cat-toolbar">
+          <div class="sb-section-title" style="padding:0;margin:0;"><span>Conexiones directas (MCPs populares)</span></div>
+          <input class="clean-input mcp-cat-search" id="mcpCatalogSearch" type="search" placeholder="Filtrar conectores (ej: docker, wikipedia, zotero, n8n)..." />
+        </div>
         <div class="mcp-catalog-grid" id="mcpCatalogGrid"></div>
 
         <div class="card">
@@ -860,7 +873,20 @@
             <h1>Modelos locales</h1>
             <p>Busca modelos GGUF en Hugging Face, añádelos con ajuste automático a tu hardware, optimiza presets existentes o edita sus parámetros de <code>models.ini</code>.</p>
           </div>
-          <button type="button" class="btn" id="refreshModelsViewBtn">Actualizar</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label class="models-max-ctrl" title="Máximo de modelos cargados simultáneamente en VRAM/RAM">
+              <span>En paralelo</span>
+              <select class="clean-select" id="modelsMaxSelect">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="6">6</option>
+                <option value="8">8</option>
+              </select>
+            </label>
+            <button type="button" class="btn" id="refreshModelsViewBtn">Actualizar</button>
+          </div>
         </div>
 
         <div class="card">
@@ -930,6 +956,18 @@
       </div>
     </section>
   </main>
+
+  <div class="ui-modal-overlay" id="uiModalOverlay" role="dialog" aria-modal="true" aria-labelledby="uiModalTitle">
+    <div class="ui-modal-card">
+      <h3 id="uiModalTitle">Confirmar</h3>
+      <p id="uiModalBody"></p>
+      <input class="clean-input" id="uiModalInput" style="display:none;" />
+      <div class="ui-modal-actions">
+        <button type="button" class="btn" id="uiModalCancel">Cancelar</button>
+        <button type="button" class="btn btn-primary" id="uiModalConfirm">Aceptar</button>
+      </div>
+    </div>
+  </div>
 
   <div class="toast-stack" id="toastStack"></div>
 

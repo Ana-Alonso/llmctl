@@ -6,12 +6,15 @@ import contextlib
 import hashlib
 import json
 import os
+import shutil
+import subprocess
+import sys
 import urllib.parse
 from collections import deque
 from pathlib import Path
 from typing import Any
 
-from llmctl.config import AppConfig
+from llmctl.config import AppConfig, set_config_models_max
 from llmctl.context_paths import default_allowed_roots
 from llmctl.doctor import collect_diagnostics
 from llmctl.gguf import (
@@ -39,6 +42,7 @@ from llmctl.presets import (
     set_preset_options,
 )
 from llmctl.rag import get_rag_stats
+from llmctl.service.base import load_model_via_api, unload_model_via_api
 from llmctl.tester import list_deep_research_models
 from llmctl.top import fetch_server_slots
 from llmctl.troubleshoot import simplify_error_message
@@ -601,7 +605,11 @@ def tune_preset_from_web(
 
 
 def update_preset_options_from_web(
-    config: AppConfig, alias: str, raw_updates: dict[str, Any]
+    config: AppConfig,
+    alias: str,
+    raw_updates: dict[str, Any],
+    *,
+    reload_model: bool = False,
 ) -> dict[str, Any]:
     """Validate (against host hardware) and apply allowed models.ini option edits for *alias*."""
     clean_alias = alias.strip()
@@ -633,11 +641,26 @@ def update_preset_options_from_web(
     if validation_errors:
         raise ValueError(" · ".join(validation_errors))
     preset = set_preset_options(config.models_ini, clean_alias, updates)
+    reloaded = False
+    reload_detail = ""
+    if reload_model:
+        unload_model_via_api(config, clean_alias)
+        ok_load, reload_detail = load_model_via_api(config, clean_alias)
+        reloaded = bool(ok_load)
     return {
         "preset": preset.to_dict(),
         "updated_keys": sorted(updates),
         "warnings": validation_warnings,
+        "reloaded": reloaded,
+        "reload_detail": reload_detail,
     }
+
+
+def update_models_max_from_web(config: AppConfig, models_max: int) -> dict[str, Any]:
+    """Persist and apply the parallel loaded models limit (`models_max`, 1..8)."""
+    saved = set_config_models_max(config.config_file, models_max)
+    config.models_max = saved
+    return {"models_max": saved}
 
 
 def remove_preset_from_web(config: AppConfig, alias: str) -> dict[str, Any]:
@@ -651,7 +674,8 @@ def remove_preset_from_web(config: AppConfig, alias: str) -> dict[str, Any]:
 
 
 def _read_recent_logs(config: AppConfig, max_lines: int = 80) -> tuple[str, list[str]]:
-    """Read tail lines from the active llmctl / llama-server log file if present."""
+    """Read tail lines from active llmctl log files, falling back to systemd journalctl."""
+    limit = max(10, min(250, max_lines))
     candidates = [
         config.log_dir / "llama-server.log",
         config.log_dir / "server.log",
@@ -661,10 +685,27 @@ def _read_recent_logs(config: AppConfig, max_lines: int = 80) -> tuple[str, list
         if path.is_file():
             try:
                 with path.open("r", encoding="utf-8", errors="replace") as fh:
-                    tail = list(deque(fh, maxlen=max(10, min(250, max_lines))))
+                    tail = list(deque(fh, maxlen=limit))
                 return str(path), [ln.rstrip("\r\n") for ln in tail]
             except OSError:
                 continue
+
+    if sys.platform.startswith("linux"):
+        jctl = shutil.which("journalctl")
+        if jctl:
+            try:
+                proc = subprocess.run(
+                    [jctl, "--user", "-u", "llama-server", "-n", str(limit), "--no-pager"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    lines = [ln.rstrip("\r\n") for ln in proc.stdout.splitlines() if ln.strip()]
+                    return "journalctl --user -u llama-server", lines[-limit:]
+            except (OSError, subprocess.SubprocessError):
+                pass
     return "", []
 
 

@@ -34,6 +34,7 @@ from llmctl.assistant_tools import (
     execute_builtin_assistant_tool,
 )
 from llmctl.config import AppConfig
+from llmctl.history import get_web_conversation, save_web_conversation
 from llmctl.http_client import HttpError, check_json_endpoint, default_headers, request_json
 from llmctl.mcp_client import (
     SEARCH_TOOLS_FN_NAME,
@@ -69,6 +70,82 @@ TELEGRAM_BOT_COMMANDS: list[dict[str, str]] = [
 
 _ACTIVE_DAEMON_LOCK = threading.Lock()
 _ACTIVE_DAEMON: TelegramAssistantDaemon | None = None
+
+
+def _telegram_thread_path(config: AppConfig) -> Path:
+    return config.state_dir / "telegram_thread.json"
+
+
+def _load_active_telegram_conv_id(config: AppConfig) -> str:
+    path = _telegram_thread_path(config)
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return str(data.get("conv_id") or "").strip() if isinstance(data, dict) else ""
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+
+def _save_active_telegram_conv_id(config: AppConfig, conv_id: str) -> None:
+    path = _telegram_thread_path(config)
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"conv_id": conv_id.strip()}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+
+def reset_telegram_conversation(config: AppConfig) -> None:
+    """Detach the active Telegram thread so the next message starts a fresh synced conversation."""
+    path = _telegram_thread_path(config)
+    with contextlib.suppress(OSError):
+        if path.is_file():
+            path.unlink()
+
+
+def load_telegram_conversation_history(config: AppConfig) -> tuple[str, list[dict[str, str]]]:
+    """Load the persisted Telegram conversation turns from history.py (up to last 12 turns)."""
+    conv_id = _load_active_telegram_conv_id(config)
+    if not conv_id:
+        return "", []
+    conv = get_web_conversation(config, conv_id)
+    if conv is None:
+        return "", []
+    turns: list[dict[str, str]] = []
+    for msg in conv.messages[-12:]:
+        role = str(msg.get("role") or "")
+        content = str(msg.get("content") or "").strip()
+        if role in {"user", "assistant"} and content:
+            turns.append({"role": role, "content": content})
+    return conv.id, turns
+
+
+def append_telegram_conversation_turn(
+    config: AppConfig,
+    *,
+    model: str,
+    user_text: str,
+    assistant_text: str,
+) -> str:
+    """Persist one Telegram Q&A exchange to history.py and broadcast live sync to Web UI."""
+    conv_id = _load_active_telegram_conv_id(config)
+    existing = get_web_conversation(config, conv_id) if conv_id else None
+    msgs: list[dict[str, Any]] = list(existing.messages) if existing is not None else []
+    msgs.append({"role": "user", "content": user_text})
+    msgs.append({"role": "assistant", "content": assistant_text, "model": model})
+    title = existing.title if existing is not None else f"Telegram · {user_text[:48]}"
+    saved = save_web_conversation(
+        config,
+        conv_id=existing.id if existing is not None else None,
+        title=title,
+        model=model,
+        messages=msgs,
+    )
+    _save_active_telegram_conv_id(config, saved.id)
+    publish_live_event("conversations_updated", source="telegram", conv_id=saved.id)
+    return saved.id
 
 
 def _strip_think_tags(text: str) -> str:
@@ -190,6 +267,7 @@ def handle_telegram_command(
     *,
     default_model: str = "",
     history: list[dict[str, str]] | None = None,
+    persist_history: bool = False,
     requester: Callable[..., Any] = request_json,
     health_checker: Callable[..., tuple[bool, dict[str, Any]]] = check_llmctl_host_active,
 ) -> str:
@@ -213,6 +291,8 @@ def handle_telegram_command(
     if cmd in {"/nueva", "/nuevo", "/reset", "/clear"}:
         if history is not None:
             history.clear()
+        if persist_history:
+            reset_telegram_conversation(config)
         return (
             f"{_status_header(info)}\n\n"
             "🧹 Conversación de Telegram reiniciada. ¿En qué te ayudo ahora?"
@@ -331,8 +411,11 @@ def handle_telegram_command(
     chat_messages: list[dict[str, Any]] = [
         {"role": "system", "content": sys_prompt},
     ]
-    if history:
-        for turn in history[-10:]:
+    effective_history = history
+    if effective_history is None and persist_history:
+        _, effective_history = load_telegram_conversation_history(config)
+    if effective_history:
+        for turn in effective_history[-10:]:
             role = str(turn.get("role") or "")
             content = str(turn.get("content") or "").strip()
             if role in {"user", "assistant"} and content:
@@ -430,6 +513,14 @@ def handle_telegram_command(
         history.append({"role": "assistant", "content": final_answer})
         if len(history) > 12:
             del history[:-12]
+    if persist_history:
+        with contextlib.suppress(Exception):
+            append_telegram_conversation_turn(
+                config,
+                model=model_alias,
+                user_text=clean_text,
+                assistant_text=final_answer,
+            )
     return f"{_status_header(info)}\n\n{final_answer}"
 
 
@@ -881,8 +972,12 @@ class TelegramAssistantDaemon:
 
         _send_typing_action(bot_token, chat_id)
         if command_fn is handle_telegram_command:
-            hist = self._chat_histories.setdefault(chat_id, [])
-            reply = command_fn(self._config, text, history=hist)
+            hist = self._chat_histories.get(chat_id)
+            if hist is None:
+                _, loaded_turns = load_telegram_conversation_history(self._config)
+                hist = list(loaded_turns)
+                self._chat_histories[chat_id] = hist
+            reply = command_fn(self._config, text, history=hist, persist_history=True)
         else:
             reply = command_fn(self._config, text)
         if reply:
