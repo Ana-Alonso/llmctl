@@ -39,7 +39,11 @@ from llmctl.config import (
     parse_rigor_level,
     verify_web_password,
 )
-from llmctl.context_budget import fit_messages_to_context
+from llmctl.context_budget import (
+    compute_context_budget,
+    fit_messages_to_context,
+    resolve_model_ctx_size,
+)
 from llmctl.context_paths import (
     browse_filesystem_entries,
     build_folder_attachment_from_uploads,
@@ -76,6 +80,7 @@ from llmctl.http_client import (
 )
 from llmctl.i18n import tr
 from llmctl.mcp_client import (
+    SEARCH_TOOLS_FN_NAME,
     McpDuplicateError,
     McpError,
     McpServerConfig,
@@ -83,9 +88,11 @@ from llmctl.mcp_client import (
     build_openai_tools_from_mcps,
     call_mcp_tool,
     delete_mcp_server,
+    execute_search_tools_call,
     list_popular_mcp_catalog,
     load_mcp_servers,
     parse_slash_mcp_command,
+    route_mcp_tools,
     save_mcp_server,
     test_and_discover_mcp,
     toggle_mcp_server,
@@ -741,6 +748,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, mem.to_dict())
                 return
 
+            if path == "/api/rag/stats":
+                from llmctl.rag import get_rag_stats
+
+                self._send_json(HTTPStatus.OK, get_rag_stats(state.config))
+                return
+
             if path == "/api/projects":
                 projects = list_projects(state.config)
                 self._send_json(
@@ -1244,6 +1257,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, store.to_dict())
                 return
 
+            if path == "/api/rag/reindex":
+                from llmctl.rag import reindex_workspace_rag
+
+                stats = reindex_workspace_rag(
+                    state.config, compute_embeddings=bool(body.get("embeddings", False))
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, **stats})
+                return
+
             if path == "/api/memory/facts":
                 fact_txt = str(body.get("text") or "").strip()
                 fact_cat = str(body.get("category") or "contexto").strip()
@@ -1578,16 +1600,28 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._write_sse("done", {"ok": True})
                 return
 
-            # Inject isolated project context and/or learned user memory (skipped in temp chats)
+            # Dynamic Context Budget Manager: allocate 15% system/memory, 25% project RAG,
+            # 45% history, 15% reply headroom based on the active model's real ctx-size.
+            ctx_budget = compute_context_budget(resolve_model_ctx_size(infer_cfg, infer_model))
+
+            # Inject isolated project RAG context and/or learned user memory (skipped in temp chats)
             sys_blocks: list[str] = []
             if project_id:
                 proj_ctx = build_project_context_prompt(
-                    state.config, project_id, exclude_conv_id=conv_id
+                    state.config,
+                    project_id,
+                    exclude_conv_id=conv_id,
+                    query=last_user_plain,
+                    max_tokens=ctx_budget.rag_tokens,
                 )
                 if proj_ctx:
                     sys_blocks.append(proj_ctx)
             if not ephemeral:
-                user_ctx = build_user_context_prompt(state.config)
+                user_ctx = build_user_context_prompt(
+                    state.config,
+                    query=last_user_plain,
+                    max_tokens=ctx_budget.system_tokens,
+                )
                 if user_ctx:
                     sys_blocks.append(user_ctx)
             if sys_blocks:
@@ -1637,6 +1671,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             slash_srv, slash_tool, slash_rest = parse_slash_mcp_command(
                 last_user_plain, mcp_servers
             )
+            all_mcp_tools_by_name: dict[str, dict[str, Any]] = {}
             if slash_srv is not None:
                 # Strip `/mcp-slug` from the last user message and scope MCP tools to that target
                 for m in reversed(messages):
@@ -1646,8 +1681,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         break
                 last_user_plain = slash_rest or last_user_plain
                 scoped_servers = [slash_srv]
-                mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(scoped_servers)
                 if slash_tool is not None:
+                    mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(scoped_servers)
                     mcp_tools = [
                         t
                         for t in mcp_tools
@@ -1656,23 +1691,36 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         )[1]
                         == slash_tool
                     ]
+                    catalog_hint = ""
+                else:
+                    mcp_tools, mcp_dispatch, all_mcp_tools_by_name, catalog_hint = route_mcp_tools(
+                        scoped_servers, last_user_plain, direct_limit=16, top_k=10
+                    )
                 slash_hint = (
                     f"El usuario invocó el conector MCP «{slash_srv.name}»"
                     + (f" (herramienta «{slash_tool}»)" if slash_tool else "")
                     + ". Tienes acceso a las herramientas disponibles de este conector: "
                     "decide cuáles necesitas llamar para responder con datos reales."
+                    + (f"\n\n{catalog_hint}" if catalog_hint else "")
                 )
                 if messages and messages[0].get("role") == "system":
                     messages[0]["content"] = f"{messages[0]['content']}\n\n{slash_hint}"
                 else:
                     messages.insert(0, {"role": "system", "content": slash_hint})
             else:
-                mcp_tools, mcp_dispatch = build_openai_tools_from_mcps(mcp_servers)
+                mcp_tools, mcp_dispatch, all_mcp_tools_by_name, catalog_hint = route_mcp_tools(
+                    mcp_servers, last_user_plain
+                )
+                if catalog_hint:
+                    if messages and messages[0].get("role") == "system":
+                        messages[0]["content"] = f"{messages[0]['content']}\n\n{catalog_hint}"
+                    else:
+                        messages.insert(0, {"role": "system", "content": catalog_hint})
 
             self._send_sse_headers()
 
             try:
-                # Auto-chunk into mini-prompts if total prompt/history exceeds model ctx_size
+                # Auto-chunk / rolling SQLite summary if prompt/history exceeds model ctx_size
                 def _on_ctx_progress(step: int, total: int, label: str) -> None:
                     self._write_sse("status", {"step": step, "total": total, "message": label})
 
@@ -1681,6 +1729,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     model=infer_model,
                     messages=messages,
                     tools=mcp_tools or None,
+                    conv_id="" if ephemeral else conv_id,
                     on_progress=_on_ctx_progress,
                     requester=request_json,
                 )
@@ -1739,6 +1788,38 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 )
                             except json.JSONDecodeError:
                                 parsed_args = {}
+                            if fn_name == SEARCH_TOOLS_FN_NAME:
+                                q_val = str(parsed_args.get("query") or "")
+                                lim_val = int(parsed_args.get("limit") or 8)
+                                self._write_sse(
+                                    "tool",
+                                    {
+                                        "server": "llmctl",
+                                        "tool": "search_tools",
+                                        "status": "running",
+                                    },
+                                )
+                                tool_out = execute_search_tools_call(
+                                    q_val, all_mcp_tools_by_name, mcp_tools, limit=lim_val
+                                )
+                                self._write_sse(
+                                    "tool",
+                                    {
+                                        "server": "llmctl",
+                                        "tool": "search_tools",
+                                        "status": "done",
+                                        "preview": tool_out[:160],
+                                    },
+                                )
+                                messages.append(
+                                    {
+                                        "role": "tool",
+                                        "tool_call_id": tc_id,
+                                        "name": fn_name,
+                                        "content": tool_out[:10_000],
+                                    }
+                                )
+                                continue
                             target = mcp_dispatch.get(fn_name)
                             if target is None:
                                 tool_out = json.dumps({"error": f"Unknown MCP tool: {fn_name}"})
@@ -1848,6 +1929,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     model=str(body.get("model") or state.default_model),
                     rigor_level=3,
                     depth="quick",
+                    max_runs=int(body.get("max_runs") or 50),
                 )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from llmctl.config import AppConfig
+from llmctl.gguf import GgufError, parse_gguf_header, resolve_preset_gguf
+from llmctl.history import get_conversation_summary, save_conversation_summary
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
 from llmctl.presets import list_presets
@@ -16,8 +20,44 @@ CHARS_PER_TOKEN = 3.2
 MAX_AUTO_CHUNKS = 24
 
 
+@dataclass(frozen=True)
+class ContextBudget:
+    """Dynamic per-model token budget split across system, RAG, history, and response."""
+
+    ctx_size: int
+    system_tokens: int
+    rag_tokens: int
+    history_tokens: int
+    response_tokens: int
+
+    @property
+    def max_input_tokens(self) -> int:
+        return max(512, self.ctx_size - self.response_tokens)
+
+    def to_dict(self) -> dict[str, int]:
+        data = asdict(self)
+        data["max_input_tokens"] = self.max_input_tokens
+        return data
+
+
+def compute_context_budget(ctx_size: int) -> ContextBudget:
+    """Allocate model context dynamically: 15% system/memory, 25% RAG, 45% history, 15% reply."""
+    eff = max(1024, int(ctx_size))
+    system_t = max(160, int(eff * 0.15))
+    rag_t = max(256, int(eff * 0.25))
+    history_t = max(384, int(eff * 0.45))
+    response_t = max(256, eff - system_t - rag_t - history_t)
+    return ContextBudget(
+        ctx_size=eff,
+        system_tokens=system_t,
+        rag_tokens=rag_t,
+        history_tokens=history_t,
+        response_tokens=response_t,
+    )
+
+
 def resolve_model_ctx_size(config: AppConfig, alias: str) -> int:
-    """Resolve the configured `ctx-size` for *alias* from `models.ini` (fallback: 8192)."""
+    """Resolve `ctx-size` for *alias* from `models.ini`, falling back to GGUF header or 8192."""
     target = alias.strip()
     if target and config.models_ini.is_file():
         for preset in list_presets(config.models_ini):
@@ -31,6 +71,12 @@ def resolve_model_ctx_size(config: AppConfig, alias: str) -> int:
                                 return val
                         except ValueError:
                             pass
+                gguf_path = resolve_preset_gguf(preset, config.hf_cache)
+                if gguf_path is not None:
+                    with contextlib.suppress(GgufError, OSError):
+                        info = parse_gguf_header(gguf_path)
+                        if info.context_length >= 512:
+                            return min(32768, info.context_length)
                 break
     return DEFAULT_CTX_SIZE
 
@@ -194,15 +240,17 @@ def fit_messages_to_context(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     ctx_size: int | None = None,
+    conv_id: str = "",
     on_progress: Callable[[int, int, str], None] | None = None,
     requester: Callable[..., Any] = request_json,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Ensure *messages* fit inside the model's `ctx_size` by chunking into mini-prompts if needed.
+    """Ensure *messages* fit inside the model's dynamic budget with rolling SQLite summaries.
 
-    - Fast-path (zero extra calls): when the estimated tokens fit within `ctx_size - reserve`,
+    - Fast-path (zero extra calls): when the estimated tokens fit within `budget.max_input_tokens`,
       returns the original messages untouched.
     - Overflow path:
-      1. Compacts older conversation turns into a progressive summary if history is long.
+      1. Compacts older conversation turns incrementally into a persistent rolling summary stored
+         in SQLite (`conversation_summaries` when *conv_id* is given) so history stays within 45%.
       2. Splits an oversized user prompt/document into clean chunks, runs bounded Map mini-prompts
          (with optional hierarchical Reduce), and returns a synthesis-ready message list that fits
          comfortably inside `ctx_size`.
@@ -210,17 +258,20 @@ def fit_messages_to_context(
     eff_ctx = (
         int(ctx_size) if (ctx_size and ctx_size >= 512) else resolve_model_ctx_size(config, model)
     )
-    reserve_output = min(2048, max(512, int(eff_ctx * 0.25)))
-    max_input_tokens = max(768, eff_ctx - reserve_output)
+    budget = compute_context_budget(eff_ctx)
+    reserve_output = budget.response_tokens
+    max_input_tokens = budget.max_input_tokens
 
     initial_est = estimate_messages_tokens(messages, tools=tools)
     if initial_est <= max_input_tokens or not messages:
         return messages, {
             "chunked": False,
             "ctx_size": eff_ctx,
+            "budget": budget.to_dict(),
             "estimated_tokens": initial_est,
             "chunks": 0,
             "summarized_turns": 0,
+            "rolling_summary_saved": False,
         }
 
     # Separate system messages, prior history, and the final user turn
@@ -230,30 +281,47 @@ def fit_messages_to_context(
         return messages, {
             "chunked": False,
             "ctx_size": eff_ctx,
+            "budget": budget.to_dict(),
             "estimated_tokens": initial_est,
             "chunks": 0,
             "summarized_turns": 0,
+            "rolling_summary_saved": False,
         }
 
     last_msg = non_sys[-1]
     prior_msgs = non_sys[:-1]
     summarized_turns = 0
+    rolling_saved = False
 
-    # Step 1: Compact older history if prior messages are consuming significant budget
-    if len(prior_msgs) > 2:
+    # Step 1: Compact older history into an incremental SQLite rolling summary if over budget
+    prior_tokens = estimate_messages_tokens(prior_msgs)
+    if len(prior_msgs) > 2 and (
+        prior_tokens > budget.history_tokens or prior_tokens > max(256, max_input_tokens // 6)
+    ):
         keep_tail = prior_msgs[-2:]
         older = prior_msgs[:-2]
-        older_blob = "\n\n".join(
-            f"{m.get('role', 'user').upper()}: {_extract_message_text(m)}" for m in older
+        prev_count, prev_summary = (
+            get_conversation_summary(config, conv_id) if conv_id.strip() else (0, "")
         )
-        if estimate_tokens(older_blob) > max(256, max_input_tokens // 6):
+        # Only summarize newly evicted turns when we already have a persisted rolling summary
+        if prev_summary and 0 < prev_count <= len(older):
+            to_summarize = older[prev_count:]
+            rolling = prev_summary
+        else:
+            to_summarize = older
+            rolling = ""
+
+        if to_summarize:
+            older_blob = "\n\n".join(
+                f"{m.get('role', 'user').upper()}: {_extract_message_text(m)}" for m in to_summarize
+            )
             if on_progress:
                 on_progress(
                     1,
                     2,
                     tr(
-                        f"Compactando {len(older)} mensajes para caber en ctx ({eff_ctx})...",
-                        f"Compacting {len(older)} older messages to fit ctx ({eff_ctx})...",
+                        f"Compactando {len(to_summarize)} mensajes para caber en ctx ({eff_ctx})...",  # noqa: E501
+                        f"Compacting {len(to_summarize)} older messages to fit ctx ({eff_ctx})...",
                     ),
                 )
             hist_chunks = split_text_into_chunks(
@@ -261,7 +329,6 @@ def fit_messages_to_context(
                 max_chunk_tokens=max(400, int(max_input_tokens * 0.55)),
                 overlap_tokens=40,
             )[:8]
-            rolling = ""
             for idx, hc in enumerate(hist_chunks, 1):
                 prompt = (
                     (f"Resumen previo:\n{rolling}\n\n" if rolling else "")
@@ -281,26 +348,34 @@ def fit_messages_to_context(
                 )
                 if part_sum:
                     rolling = part_sum
-            if rolling:
-                summarized_turns = len(older)
-                prior_msgs = [
-                    {
-                        "role": "system",
-                        "content": f"Resumen del historial previo de esta conversación:\n{rolling}",
-                    },
-                    *keep_tail,
-                ]
-            else:
-                prior_msgs = keep_tail
+        if rolling:
+            summarized_turns = len(older)
+            if conv_id.strip():
+                with contextlib.suppress(Exception):
+                    save_conversation_summary(config, conv_id, len(older), rolling)
+                    rolling_saved = True
+            prior_msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"Resumen rodante del historial previo de esta conversación:\n{rolling}"
+                    ),
+                },
+                *keep_tail,
+            ]
+        else:
+            prior_msgs = keep_tail
 
     candidate = [*sys_msgs, *prior_msgs, last_msg]
     if estimate_messages_tokens(candidate, tools=tools) <= max_input_tokens:
         return candidate, {
             "chunked": True,
             "ctx_size": eff_ctx,
+            "budget": budget.to_dict(),
             "estimated_tokens": initial_est,
             "chunks": 0,
             "summarized_turns": summarized_turns,
+            "rolling_summary_saved": rolling_saved,
         }
 
     # Step 2: The final user prompt/attachment itself exceeds the remaining context window.
@@ -420,7 +495,9 @@ def fit_messages_to_context(
     return fitted, {
         "chunked": True,
         "ctx_size": eff_ctx,
+        "budget": budget.to_dict(),
         "estimated_tokens": initial_est,
         "chunks": total_steps,
         "summarized_turns": summarized_turns,
+        "rolling_summary_saved": rolling_saved,
     }

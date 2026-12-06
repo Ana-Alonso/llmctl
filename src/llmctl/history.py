@@ -76,6 +76,13 @@ CREATE TABLE IF NOT EXISTS projects (
     instructions TEXT NOT NULL DEFAULT '',
     color TEXT NOT NULL DEFAULT '#6ea8fe'
 );
+
+CREATE TABLE IF NOT EXISTS conversation_summaries (
+    conv_id TEXT PRIMARY KEY,
+    updated_at TEXT NOT NULL,
+    compacted_count INTEGER NOT NULL DEFAULT 0,
+    summary_text TEXT NOT NULL DEFAULT ''
+);
 """
 
 CONVERSATION_RETENTION_DAYS = 90
@@ -568,6 +575,24 @@ def save_web_conversation(
             conn.execute(
                 "UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso, effective_pid)
             )
+    if effective_pid and clean_msgs:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import index_document
+
+            conv_text = "\n\n".join(
+                f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
+                for m in clean_msgs
+                if str(m.get("content") or "").strip()
+            )
+            if conv_text:
+                index_document(
+                    config,
+                    project_id=effective_pid,
+                    source_type="conversation",
+                    source_id=cid,
+                    title=clean_title,
+                    text=conv_text,
+                )
     return WebConversation(
         id=cid,
         created_at=created_at,
@@ -707,6 +732,19 @@ def create_project(
                 clean_color,
             ),
         )
+    body_parts = [p for p in (description.strip()[:300], instructions.strip()[:4000]) if p]
+    if body_parts:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import index_document
+
+            index_document(
+                config,
+                project_id=pid,
+                source_type="project_instructions",
+                source_id=pid,
+                title=f"Instrucciones · {clean_name}",
+                text="\n\n".join(body_parts),
+            )
     return Project(
         id=pid,
         created_at=now,
@@ -747,6 +785,21 @@ def update_project(
             "instructions = ?, color = ? WHERE id = ?",
             (now, new_name, new_desc, new_inst, new_color, existing.id),
         )
+    with contextlib.suppress(Exception):
+        from llmctl.rag import delete_source_chunks, index_document
+
+        body_parts = [p for p in (new_desc, new_inst) if p.strip()]
+        if body_parts:
+            index_document(
+                config,
+                project_id=existing.id,
+                source_type="project_instructions",
+                source_id=existing.id,
+                title=f"Instrucciones · {new_name}",
+                text="\n\n".join(body_parts),
+            )
+        else:
+            delete_source_chunks(config, source_type="project_instructions", source_id=existing.id)
     return get_project(config, existing.id)
 
 
@@ -831,6 +884,8 @@ def delete_project(
                 ).fetchall()
                 conv_ids = [str(r[0]) for r in rows]
                 conn.execute("DELETE FROM web_conversations WHERE project_id = ?", (pid,))
+                for cid in conv_ids:
+                    conn.execute("DELETE FROM conversation_summaries WHERE conv_id = ?", (cid,))
             else:
                 conn.execute(
                     "UPDATE web_conversations SET project_id = '' WHERE project_id = ?", (pid,)
@@ -839,6 +894,11 @@ def delete_project(
             deleted = cur.rowcount > 0
     except (sqlite3.Error, OSError):
         return False
+    if deleted:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_project_chunks
+
+            delete_project_chunks(config, pid)
     if deleted and conv_ids:
         from llmctl.user_context import delete_user_facts_by_conv_ids
 
@@ -846,32 +906,104 @@ def delete_project(
     return deleted
 
 
+def get_conversation_summary(config: AppConfig, conv_id: str) -> tuple[int, str]:
+    """Return `(compacted_msg_count, rolling_summary_text)` stored for *conv_id*."""
+    db_path = history_db_path(config)
+    cid = conv_id.strip()
+    if not cid or not db_path.is_file():
+        return 0, ""
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT compacted_count, summary_text FROM conversation_summaries WHERE conv_id = ?",  # noqa: E501
+                (cid,),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return 0, ""
+    if not row:
+        return 0, ""
+    return max(0, int(row[0] or 0)), str(row[1] or "").strip()
+
+
+def save_conversation_summary(
+    config: AppConfig, conv_id: str, compacted_count: int, summary_text: str
+) -> None:
+    """Persist or update the rolling compacted summary for *conv_id* in SQLite."""
+    cid = conv_id.strip()
+    if not cid or not summary_text.strip():
+        return
+    now_iso = _utc_now()
+    with _connect(history_db_path(config)) as conn:
+        conn.execute(
+            "INSERT INTO conversation_summaries (conv_id, updated_at, compacted_count, summary_text) "  # noqa: E501
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(conv_id) DO UPDATE SET "
+            "updated_at = excluded.updated_at, "
+            "compacted_count = excluded.compacted_count, "
+            "summary_text = excluded.summary_text",
+            (cid, now_iso, max(0, int(compacted_count)), summary_text.strip()),
+        )
+
+
 def build_project_context_prompt(
     config: AppConfig,
     project_id: str,
     *,
     exclude_conv_id: str | None = None,
+    query: str = "",
     max_chars: int = 3200,
+    max_tokens: int | None = None,
 ) -> str:
-    """Build an isolated system prompt with project instructions + sibling chats of THIS project."""
+    """Build an isolated system prompt with project instructions + RAG/sibling chats."""
     project = get_project(config, project_id)
     if project is None:
         return ""
 
+    effective_max_chars = int(max_tokens * 3.2) if (max_tokens and max_tokens > 0) else max_chars
     parts: list[str] = [
         f"Estás trabajando dentro del proyecto aislado «{project.name}».",
-        "Mantén el contexto estrictamente centrado en este proyecto y usa el conocimiento de sus "
-        "otras conversaciones cuando sea útil.",
+        "Mantén el contexto estrictamente centrado en este proyecto y usa el conocimiento "
+        "recuperado de sus conversaciones e instrucciones cuando sea útil.",
     ]
     if project.description:
         parts.append(f"Descripción del proyecto: {project.description}")
     if project.instructions:
-        parts.append(f"Instrucciones específicas del proyecto:\n{project.instructions}")
+        inst_cap = max(600, effective_max_chars // 2)
+        inst_txt = project.instructions[:inst_cap]
+        parts.append(f"Instrucciones específicas del proyecto:\n{inst_txt}")
 
-    siblings = list_web_conversations(config, limit=8, project_id=project.id)
     ex_id = (exclude_conv_id or "").strip()
-    sibling_lines: list[str] = []
     used_chars = sum(len(p) for p in parts)
+    rem_tokens = max(0, int((effective_max_chars - used_chars) / 3.2))
+
+    # Hybrid local RAG (FTS5 BM25 + optional embeddings RRF) strictly isolated by project_id
+    rag_block = ""
+    if query.strip() and rem_tokens > 80:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import format_rag_hits_within_budget, search_rag
+
+            hits = search_rag(
+                config,
+                query,
+                project_id=project.id,
+                source_types=("conversation", "project_file", "project_instructions"),
+                exclude_source_id=ex_id,
+                top_k=6,
+            )
+            if hits:
+                rag_block = format_rag_hits_within_budget(
+                    hits,
+                    max_tokens=rem_tokens,
+                    header="Fragmentos más relevantes recuperados de este proyecto (RAG local):",
+                )
+
+    if rag_block:
+        parts.append(rag_block)
+        return "\n\n".join(parts)
+
+    # Fallback when no query or RAG index is empty: recent sibling snippets
+    siblings = list_web_conversations(config, limit=8, project_id=project.id)
+    sibling_lines: list[str] = []
     for conv in siblings:
         if ex_id and conv.id == ex_id:
             continue
@@ -884,7 +1016,7 @@ def build_project_context_prompt(
         if not snippets:
             continue
         block = f"Conversación «{conv.title}»:\n" + "\n".join(snippets)
-        if used_chars + len(block) > max_chars:
+        if used_chars + len(block) > effective_max_chars:
             break
         sibling_lines.append(block)
         used_chars += len(block)
@@ -898,18 +1030,25 @@ def build_project_context_prompt(
 
 
 def delete_web_conversation(config: AppConfig, conv_id: str) -> bool:
-    """Delete one persistent Web UI conversation and any user memory facts learned from it."""
+    """Delete one persistent Web UI conversation, its rolling summary, RAG chunks,
+    and memory facts.
+    """
     db_path = history_db_path(config)
     cid = conv_id.strip()
     if not cid or not db_path.is_file():
         return False
     try:
         with _connect(db_path) as conn:
+            conn.execute("DELETE FROM conversation_summaries WHERE conv_id = ?", (cid,))
             cur = conn.execute("DELETE FROM web_conversations WHERE id = ?", (cid,))
             deleted = cur.rowcount > 0
     except (sqlite3.Error, OSError):
         return False
     if deleted:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_source_chunks
+
+            delete_source_chunks(config, source_type="conversation", source_id=cid)
         from llmctl.user_context import delete_user_facts_by_conv_ids
 
         delete_user_facts_by_conv_ids(config, [cid])
@@ -946,14 +1085,22 @@ def clear_web_conversations(config: AppConfig, *, only_general: bool = False) ->
                 ).fetchall()
                 conv_ids = [str(r[0]) for r in rows]
                 cur = conn.execute("DELETE FROM web_conversations WHERE project_id = ''")
+                for cid in conv_ids:
+                    conn.execute("DELETE FROM conversation_summaries WHERE conv_id = ?", (cid,))
             else:
                 rows = conn.execute("SELECT id FROM web_conversations").fetchall()
                 conv_ids = [str(r[0]) for r in rows]
                 cur = conn.execute("DELETE FROM web_conversations")
+                conn.execute("DELETE FROM conversation_summaries")
             deleted = max(0, int(cur.rowcount))
     except (sqlite3.Error, OSError):
         return 0
     if conv_ids:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_source_chunks
+
+            for cid in conv_ids:
+                delete_source_chunks(config, source_type="conversation", source_id=cid)
         from llmctl.user_context import delete_user_facts_by_conv_ids
 
         delete_user_facts_by_conv_ids(config, conv_ids)
@@ -962,23 +1109,35 @@ def clear_web_conversations(config: AppConfig, *, only_general: bool = False) ->
 
 
 def clear_projects(config: AppConfig) -> tuple[int, int]:
-    """Physically delete all projects, their conversations, and derived memory facts."""
+    """Physically delete all projects, their conversations, summaries, RAG chunks,
+    and memory facts.
+    """
     db_path = history_db_path(config)
     if not db_path.is_file():
         return 0, 0
     conv_ids: list[str] = []
+    proj_ids: list[str] = []
     try:
         with _connect(db_path) as conn:
+            proj_ids = [str(r[0]) for r in conn.execute("SELECT id FROM projects").fetchall()]
             rows = conn.execute(
                 "SELECT id FROM web_conversations WHERE project_id != ''"
             ).fetchall()
             conv_ids = [str(r[0]) for r in rows]
+            for cid in conv_ids:
+                conn.execute("DELETE FROM conversation_summaries WHERE conv_id = ?", (cid,))
             c_cur = conn.execute("DELETE FROM web_conversations WHERE project_id != ''")
             p_cur = conn.execute("DELETE FROM projects")
             p_del = max(0, int(p_cur.rowcount))
             c_del = max(0, int(c_cur.rowcount))
     except (sqlite3.Error, OSError):
         return 0, 0
+    if proj_ids:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_project_chunks
+
+            for pid in proj_ids:
+                delete_project_chunks(config, pid)
     if conv_ids:
         from llmctl.user_context import delete_user_facts_by_conv_ids
 

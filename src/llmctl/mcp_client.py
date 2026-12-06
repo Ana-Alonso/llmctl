@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -876,3 +877,193 @@ def parse_slash_mcp_command(
             return srv, None, rest
         return srv, None, rest
     return None, None, text
+
+
+SEARCH_TOOLS_FN_NAME = "llmctl__search_tools"
+DIRECT_MCP_TOOL_LIMIT = 10
+ROUTED_MCP_TOP_K = 8
+_MCP_TOKEN_RE = re.compile(r"[A-Za-z0-9À-ÿ_]{2,}")
+
+_SEARCH_TOOLS_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": SEARCH_TOOLS_FN_NAME,
+        "description": (
+            "Busca herramientas MCP adicionales disponibles por palabras clave (ej: calendario, "
+            "notas, tareas, archivos, correo) y las activa para usarlas en el siguiente paso."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Palabras clave de la acción o recurso que necesitas.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Máximo de herramientas a devolver (default: 8).",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+
+def _tool_searchable_tokens(tool_def: dict[str, Any]) -> list[str]:
+    fn = tool_def.get("function") or {}
+    name = str(fn.get("name") or "").replace("_", " ")
+    desc = str(fn.get("description") or "")
+    raw_params = fn.get("parameters")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+    raw_props = params.get("properties")
+    props: dict[str, Any] = raw_props if isinstance(raw_props, dict) else {}
+    prop_names = " ".join(str(k).replace("_", " ") for k in props)
+    # Weight name tokens slightly higher by repeating once
+    blob = f"{name} {name} {desc} {prop_names}".lower()
+    return _MCP_TOKEN_RE.findall(blob)
+
+
+def bm25_rank_openai_tools(
+    tool_defs: Sequence[dict[str, Any]],
+    query: str,
+    *,
+    top_k: int = ROUTED_MCP_TOP_K,
+) -> list[dict[str, Any]]:
+    """Rank OpenAI tool definitions against *query* using pure-Python BM25 lexical similarity."""
+    if not tool_defs:
+        return []
+    k = max(1, min(len(tool_defs), int(top_k)))
+    q_terms = list(dict.fromkeys(_MCP_TOKEN_RE.findall(query.lower())))
+    if not q_terms:
+        return list(tool_defs[:k])
+
+    docs = [_tool_searchable_tokens(t) for t in tool_defs]
+    n_docs = len(docs)
+    avgdl = sum(len(d) for d in docs) / max(1, n_docs)
+
+    df: dict[str, int] = {}
+    for d in docs:
+        for term in set(d):
+            df[term] = df.get(term, 0) + 1
+
+    k1 = 1.5
+    b = 0.75
+    scored: list[tuple[float, int]] = []
+    for idx, doc in enumerate(docs):
+        if not doc:
+            scored.append((0.0, idx))
+            continue
+        tf_map: dict[str, int] = {}
+        for tok in doc:
+            tf_map[tok] = tf_map.get(tok, 0) + 1
+        dl = len(doc)
+        score = 0.0
+        for term in q_terms:
+            tf = tf_map.get(term, 0)
+            if tf <= 0:
+                # Partial prefix/substring boost for Spanish/English stems (e.g. calend -> calendar)
+                if len(term) >= 4:
+                    for tok, cnt in tf_map.items():
+                        if tok.startswith(term[:4]) or term.startswith(tok[:4]):
+                            tf += cnt
+                            break
+                if tf <= 0:
+                    continue
+            doc_freq = df.get(term, 1)
+            idf = math.log(((n_docs - doc_freq + 0.5) / (doc_freq + 0.5)) + 1.0)
+            denom = tf + k1 * (1.0 - b + b * (dl / max(1.0, avgdl)))
+            score += idf * ((tf * (k1 + 1.0)) / max(1e-6, denom))
+        scored.append((score, idx))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    positive = [tool_defs[idx] for sc, idx in scored if sc > 0.0][:k]
+    if len(positive) >= k:
+        return positive
+    # Fill remaining slots deterministically without duplicates
+    seen_names = {str((t.get("function") or {}).get("name") or "") for t in positive}
+    for _, idx in scored:
+        cand = tool_defs[idx]
+        cname = str((cand.get("function") or {}).get("name") or "")
+        if cname not in seen_names:
+            positive.append(cand)
+            seen_names.add(cname)
+        if len(positive) >= k:
+            break
+    return positive
+
+
+def route_mcp_tools(
+    servers: Sequence[McpServerConfig],
+    user_query: str,
+    *,
+    direct_limit: int = DIRECT_MCP_TOOL_LIMIT,
+    top_k: int = ROUTED_MCP_TOP_K,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, tuple[McpServerConfig, str]],
+    dict[str, dict[str, Any]],
+    str,
+]:
+    """Route MCP tools lazily when total tools exceed *direct_limit* to save context tokens.
+
+    - When total tools <= *direct_limit*: passes all tool schemas directly (0 overhead).
+    - When total tools > *direct_limit*: selects top-*top_k* tools by BM25 similarity to
+      *user_query* and appends the `llmctl__search_tools` meta-tool for on-demand discovery.
+
+    Returns `(active_tools, full_dispatch, all_tools_by_name, catalog_system_hint)`.
+    """
+    all_tools, dispatch = build_openai_tools_from_mcps(servers)
+    all_by_name = {
+        str((t.get("function") or {}).get("name") or ""): t
+        for t in all_tools
+        if str((t.get("function") or {}).get("name") or "")
+    }
+    if len(all_tools) <= max(1, int(direct_limit)):
+        return all_tools, dispatch, all_by_name, ""
+
+    selected = bm25_rank_openai_tools(all_tools, user_query, top_k=top_k)
+    active = [*selected, _SEARCH_TOOLS_SCHEMA]
+    srv_summary = ", ".join(
+        f"{s.name} ({len(s.cached_tools)})" for s in servers if s.enabled and s.cached_tools
+    )
+    hint = (
+        f"Conectores MCP activos ({len(all_tools)} herramientas totales: {srv_summary}). "
+        f"Para ahorrar contexto se han precargado las {len(selected)} más relevantes para esta "
+        f"consulta. Si necesitas otra herramienta, invoca `{SEARCH_TOOLS_FN_NAME}(query=...)`."
+    )
+    return active, dispatch, all_by_name, hint
+
+
+def execute_search_tools_call(
+    query: str,
+    all_tools_by_name: dict[str, dict[str, Any]],
+    active_tools: list[dict[str, Any]],
+    *,
+    limit: int = ROUTED_MCP_TOP_K,
+) -> str:
+    """Resolve a `llmctl__search_tools` call and dynamically inject matched schemas."""
+    matches = bm25_rank_openai_tools(
+        list(all_tools_by_name.values()),
+        query,
+        top_k=max(1, min(12, int(limit))),
+    )
+    active_names = {str((t.get("function") or {}).get("name") or "") for t in active_tools}
+    found_summary: list[dict[str, str]] = []
+    for tool_def in matches:
+        fn = tool_def.get("function") or {}
+        name = str(fn.get("name") or "")
+        desc = str(fn.get("description") or "")
+        if name and name not in active_names:
+            active_tools.insert(max(0, len(active_tools) - 1), tool_def)
+            active_names.add(name)
+        found_summary.append({"name": name, "description": desc})
+    return json.dumps(
+        {
+            "ok": True,
+            "query": query,
+            "activated_tools": found_summary,
+            "note": "Las herramientas devueltas ya están activas y listas para invocarlas.",
+        },
+        ensure_ascii=False,
+    )

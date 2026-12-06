@@ -33,6 +33,7 @@ from llmctl.history import (
 )
 from llmctl.mcp_client import clear_mcp_servers, load_mcp_servers, mcp_config_path
 from llmctl.notifications import load_notification_settings, notifications_config_path
+from llmctl.rag import clear_rag_index, rag_db_path
 from llmctl.scheduler import (
     clear_all_schedules,
     create_scheduled_task,
@@ -93,6 +94,7 @@ def _count_sql_table(db_path: Path, table: str) -> int:
 def get_data_inventory(config: AppConfig) -> dict[str, Any]:
     """Return exact local file paths, sizes in bytes, and record counts for all user data."""
     hist_db = history_db_path(config)
+    rag_db = rag_db_path(config)
     sched_db = schedules_db_path(config)
     mem_file = user_memory_path(config)
     mcp_file = mcp_config_path(config)
@@ -118,6 +120,13 @@ def get_data_inventory(config: AppConfig) -> dict[str, Any]:
             "path": str(hist_db),
             "exists": hist_db.is_file(),
             "size_bytes": _file_size(hist_db),
+        },
+        {
+            "id": "rag_db",
+            "label": "Índice RAG híbrido local (SQLite FTS5 / Embeddings)",
+            "path": str(rag_db),
+            "exists": rag_db.is_file(),
+            "size_bytes": _file_size(rag_db),
         },
         {
             "id": "schedules_db",
@@ -375,6 +384,10 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
             notif_path.unlink(missing_ok=True)
             notif_removed = True
         hist_removed = clear_history(config)
+        clear_rag_index(config)
+        rag_path = rag_db_path(config)
+        if rag_path.is_file():
+            rag_path.unlink(missing_ok=True)
         return {
             "scope": "all",
             "history_db_removed": hist_removed,

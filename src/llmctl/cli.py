@@ -425,6 +425,13 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     ),
                 ),
                 (
+                    "rag [acción]",
+                    tr(
+                        "RAG híbrido local: stats, reindex (--embed), search",
+                        "Local hybrid RAG: stats, reindex (--embed), search",
+                    ),
+                ),
+                (
                     "project [acción]",
                     tr(
                         "Gestionar proyectos aislados (ls, create, show, edit, rm)",
@@ -1516,6 +1523,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cron", default="", help="Expresión cron de 5 campos (si --preset custom)"
     )
     p_sch_add.add_argument("-m", "--model", default="", help="Alias de modelo")
+    p_sch_add.add_argument(
+        "--max-runs",
+        type=int,
+        default=50,
+        help="Retención: últimas N ejecuciones a conservar por tarea (default: 50)",
+    )
     p_sch_run = sch_sub.add_parser("run", parents=[shared], help="Ejecutar tarea ahora")
     p_sch_run.add_argument("task_id", type=int, help="ID numérico de la tarea")
     p_sch_run.add_argument("--no-notify", action="store_true", help="No enviar avisos externos")
@@ -1553,6 +1566,32 @@ def _build_parser() -> argparse.ArgumentParser:
     p_not_set.add_argument("--discord-webhook", help="URL del Webhook de Discord")
     p_not_tst = not_sub.add_parser("test", parents=[shared], help="Enviar aviso de prueba")
     p_not_tst.add_argument("channel", choices=["telegram", "discord"])
+
+    # rag (local hybrid FTS5 + optional embeddings RRF)
+    p_rag = sub.add_parser(
+        "rag",
+        parents=[shared],
+        help="RAG híbrido local SQLite FTS5 + Embeddings opcionales (stats, reindex, search)",
+    )
+    rag_sub = p_rag.add_subparsers(dest="rag_cmd", metavar="<acción>")
+    rag_sub.add_parser("stats", parents=[shared], help="Ver estado y tamaño del índice RAG local")
+    p_rag_re = rag_sub.add_parser(
+        "reindex", parents=[shared], help="Reconstruir el índice RAG de proyectos, chats y memoria"
+    )
+    p_rag_re.add_argument(
+        "--embed",
+        action="store_true",
+        help="Calcular embeddings (Nivel 2) si hay un modelo embed en models.ini",
+    )
+    p_rag_sr = rag_sub.add_parser("search", parents=[shared], help="Buscar fragmentos en el RAG")
+    p_rag_sr.add_argument("query", nargs="+", help="Consulta de búsqueda")
+    p_rag_sr.add_argument(
+        "-p", "--project", dest="rag_project", default="", help="Filtrar por proyecto (nombre o ID)"
+    )
+    p_rag_sr.add_argument("-n", "--limit", type=int, default=6, help="Máximo de fragmentos")
+    p_rag_sr.add_argument(
+        "--no-embed", action="store_true", help="Usar solo FTS5 BM25 (sin embeddings)"
+    )
 
     # node (hybrid local + remote inference)
     p_node = sub.add_parser(
@@ -4166,6 +4205,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             from llmctl.cli_workspace import run_notify_cmd
 
             return run_notify_cmd(config, console, args)
+
+        if cmd == "rag":
+            from llmctl.cli_workspace import run_rag_cmd
+
+            return run_rag_cmd(config, console, args)
 
         if cmd == "node":
             from llmctl.cli_workspace import run_node_cmd

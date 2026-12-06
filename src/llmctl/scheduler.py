@@ -7,7 +7,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,8 +17,12 @@ from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.history import history_db_path
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
+from llmctl.nodes import resolve_inference_target
 from llmctl.notifications import dispatch_task_notifications
 from llmctl.research import CapabilityGateError, run_deep_research, strip_thinking_tags
+
+DEFAULT_MAX_RUNS_PER_TASK = 50
+DEFAULT_SCHEDULER_CONCURRENCY = 1
 
 _SCHED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -35,7 +39,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     enabled INTEGER NOT NULL DEFAULT 1,
     last_run_at TEXT NOT NULL DEFAULT '',
     last_status TEXT NOT NULL DEFAULT 'idle',
-    last_error TEXT NOT NULL DEFAULT ''
+    last_error TEXT NOT NULL DEFAULT '',
+    max_runs INTEGER NOT NULL DEFAULT 50
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_runs (
@@ -120,6 +125,7 @@ class ScheduledTask:
     last_run_at: str
     last_status: str
     last_error: str
+    max_runs: int = DEFAULT_MAX_RUNS_PER_TASK
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -199,6 +205,12 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     try:
         conn.execute("PRAGMA secure_delete = ON")
         conn.executescript(_SCHED_SCHEMA)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(scheduled_tasks)").fetchall()}
+        if "max_runs" not in cols:
+            conn.execute(
+                f"ALTER TABLE scheduled_tasks ADD COLUMN max_runs INTEGER NOT NULL "
+                f"DEFAULT {DEFAULT_MAX_RUNS_PER_TASK}"
+            )
         if not existed and os.name != "nt":
             with contextlib.suppress(OSError):
                 os.chmod(db_path, 0o600)
@@ -318,6 +330,12 @@ def build_schedule_expr(
     return f"{mm} {hh} * * *", tr(f"Diario · {hh:02d}:{mm:02d}", f"Daily · {hh:02d}:{mm:02d}")
 
 
+_TASK_SELECT_COLS = (
+    "id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
+    "rigor_level, depth, enabled, last_run_at, last_status, last_error, max_runs"
+)
+
+
 def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
     return ScheduledTask(
         id=int(row[0]),
@@ -334,6 +352,11 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
         last_run_at=str(row[11]),
         last_status=str(row[12]),
         last_error=str(row[13]),
+        max_runs=(
+            max(1, int(row[14]))
+            if len(row) > 14 and row[14] is not None
+            else DEFAULT_MAX_RUNS_PER_TASK
+        ),
     )
 
 
@@ -349,6 +372,7 @@ def create_scheduled_task(
     rigor_level: int = 3,
     depth: str = "quick",
     enabled: bool = True,
+    max_runs: int = DEFAULT_MAX_RUNS_PER_TASK,
 ) -> ScheduledTask:
     clean_prompt = prompt.strip()
     if not clean_prompt:
@@ -358,13 +382,14 @@ def create_scheduled_task(
     clean_mode = "research" if mode.strip().lower() == "research" else "chat"
     clean_depth = depth.strip().lower() if depth in {"quick", "standard", "deep"} else "quick"
     clean_rigor = parse_rigor_level(rigor_level, default=3)
+    clean_max_runs = max(1, min(500, int(max_runs or DEFAULT_MAX_RUNS_PER_TASK)))
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with _connect(_ensure_schedules_db(config)) as conn:
         cur = conn.execute(
             "INSERT INTO scheduled_tasks "
             "(created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "rigor_level, depth, enabled, max_runs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now_iso,
                 clean_title,
@@ -376,13 +401,12 @@ def create_scheduled_task(
                 clean_rigor,
                 clean_depth,
                 1 if enabled else 0,
+                clean_max_runs,
             ),
         )
         tid = int(cur.lastrowid or 0)
         row = conn.execute(
-            "SELECT id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, last_run_at, last_status, last_error "
-            "FROM scheduled_tasks WHERE id = ?",
+            f"SELECT {_TASK_SELECT_COLS} FROM scheduled_tasks WHERE id = ?",  # noqa: S608
             (tid,),
         ).fetchone()
     return _row_to_task(row)
@@ -394,9 +418,7 @@ def list_scheduled_tasks(config: AppConfig) -> list[ScheduledTask]:
         return []
     with _connect(db) as conn:
         rows = conn.execute(
-            "SELECT id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, last_run_at, last_status, last_error "
-            "FROM scheduled_tasks ORDER BY id DESC"
+            f"SELECT {_TASK_SELECT_COLS} FROM scheduled_tasks ORDER BY id DESC"  # noqa: S608
         ).fetchall()
     return [_row_to_task(r) for r in rows]
 
@@ -407,9 +429,7 @@ def get_scheduled_task(config: AppConfig, task_id: int) -> ScheduledTask | None:
         return None
     with _connect(db) as conn:
         row = conn.execute(
-            "SELECT id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, last_run_at, last_status, last_error "
-            "FROM scheduled_tasks WHERE id = ?",
+            f"SELECT {_TASK_SELECT_COLS} FROM scheduled_tasks WHERE id = ?",  # noqa: S608
             (int(task_id),),
         ).fetchone()
     return _row_to_task(row) if row else None
@@ -424,9 +444,7 @@ def toggle_scheduled_task(config: AppConfig, task_id: int, enabled: bool) -> Sch
         if cur.rowcount == 0:
             return None
         row = conn.execute(
-            "SELECT id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, last_run_at, last_status, last_error "
-            "FROM scheduled_tasks WHERE id = ?",
+            f"SELECT {_TASK_SELECT_COLS} FROM scheduled_tasks WHERE id = ?",  # noqa: S608
             (int(task_id),),
         ).fetchone()
     return _row_to_task(row) if row else None
@@ -511,28 +529,30 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
     status = "ok"
     output_md = ""
     err_msg = ""
+    infer_cfg, infer_model, infer_node = resolve_inference_target(config, task.model)
     try:
         if task.mode == "research":
             report = run_deep_research(
-                task.model,
+                infer_model,
                 task.prompt,
-                config,
+                infer_cfg,
                 depth=task.depth,
                 rigor_level=task.rigor_level,
                 stream=False,
                 check_hf=False,
+                ignore_capabilities=infer_node is not None,
             )
             output_md = report.markdown
         else:
             data = request_json(
-                config.chat_completions_url,
+                infer_cfg.chat_completions_url,
                 method="POST",
                 payload={
-                    "model": task.model,
+                    "model": infer_model,
                     "messages": [{"role": "user", "content": task.prompt}],
                     "stream": False,
                 },
-                token=config.api_key,
+                token=infer_cfg.api_key,
                 timeout=300.0,
             )
             choices = data.get("choices") if isinstance(data, dict) else None
@@ -545,6 +565,7 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
         output_md = f"**Error ejecutando tarea:** {err_msg}"
 
     elapsed = round(max(0.01, time.monotonic() - t0), 2)
+    keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
     with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
@@ -557,6 +578,12 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
             (task.id, ran_at, status, output_md, elapsed),
         )
         run_id = int(cur.lastrowid or 0)
+        conn.execute(
+            "DELETE FROM scheduled_runs WHERE task_id = ? AND id NOT IN ("
+            "SELECT id FROM scheduled_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?"
+            ")",
+            (task.id, task.id, keep_runs),
+        )
     run_obj = ScheduledRun(
         id=run_id,
         task_id=task.id,
@@ -578,15 +605,74 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
     return run_obj
 
 
-class TaskSchedulerDaemon:
-    """Lightweight background scheduler thread started inside `llmctl web`."""
+def detect_loaded_router_models(config: AppConfig, *, timeout: float = 1.2) -> set[str]:
+    """Return aliases currently loaded in llama-server VRAM (best-effort, never raises)."""
+    try:
+        data = request_json(config.router_models_url, token=config.api_key, timeout=timeout)
+    except (HttpError, OSError, ValueError):
+        return set()
+    items = data.get("data", []) if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        return set()
+    loaded: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        status_obj = item.get("status")
+        st_val = (
+            str(status_obj.get("value") or "").lower()
+            if isinstance(status_obj, dict)
+            else str(status_obj or "").lower()
+        )
+        if mid and st_val == "loaded":
+            loaded.add(mid)
+    return loaded
 
-    def __init__(self, config: AppConfig, *, poll_interval_s: float = 30.0) -> None:
+
+def order_tasks_by_model(
+    tasks: Sequence[ScheduledTask],
+    *,
+    loaded_models: Iterable[str] = (),
+) -> list[ScheduledTask]:
+    """Group due tasks by `model` (VRAM-loaded models first) to avoid redundant VRAM swaps."""
+    loaded_set = {m.strip() for m in loaded_models if m and m.strip()}
+    groups: dict[str, list[ScheduledTask]] = {}
+    for task in tasks:
+        key = task.model.strip()
+        groups.setdefault(key, []).append(task)
+    for bucket in groups.values():
+        bucket.sort(key=lambda t: t.id)
+    ordered_keys = sorted(
+        groups.keys(),
+        key=lambda m: (0 if m in loaded_set else 1, -len(groups[m]), m.lower()),
+    )
+    ordered: list[ScheduledTask] = []
+    for key in ordered_keys:
+        ordered.extend(groups[key])
+    return ordered
+
+
+class TaskSchedulerDaemon:
+    """Model-ordered, concurrency-bounded background scheduler started inside `llmctl web`."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        poll_interval_s: float = 30.0,
+        max_concurrent: int = DEFAULT_SCHEDULER_CONCURRENCY,
+    ) -> None:
         self.config = config
         self.poll_interval_s = poll_interval_s
+        self.max_concurrent = max(1, int(max_concurrent))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._ran_keys: set[tuple[int, str]] = set()
+        self._sem = threading.Semaphore(self.max_concurrent)
+        self._queue_lock = threading.Lock()
+        self._pending_ids: list[int] = []
+        self._drain_thread: threading.Thread | None = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -599,10 +685,10 @@ class TaskSchedulerDaemon:
         self._stop.set()
 
     def tick(self, now: datetime | None = None) -> list[int]:
-        """Evaluate due tasks for *now* and launch them in worker threads."""
+        """Collect due tasks for *now*, group by model (loaded first), and enqueue execution."""
         current = now or datetime.now()
         minute_key = current.strftime("%Y-%m-%d %H:%M")
-        triggered: list[int] = []
+        due_tasks: list[ScheduledTask] = []
         for task in list_scheduled_tasks(self.config):
             if not task.enabled or not task.model:
                 continue
@@ -613,16 +699,49 @@ class TaskSchedulerDaemon:
                 continue
             if cron_matches(task.schedule_expr, current):
                 self._ran_keys.add(sig)
-                triggered.append(task.id)
-                threading.Thread(
-                    target=self._safe_run,
-                    args=(task.id,),
-                    daemon=True,
-                ).start()
+                due_tasks.append(task)
+
+        if not due_tasks:
+            return []
+
+        loaded = detect_loaded_router_models(self.config) if len(due_tasks) > 1 else set()
+        ordered = order_tasks_by_model(due_tasks, loaded_models=loaded)
+        triggered = [t.id for t in ordered]
+
+        with self._queue_lock:
+            self._pending_ids.extend(triggered)
+            if self._drain_thread is None or not self._drain_thread.is_alive():
+                self._drain_thread = threading.Thread(
+                    target=self._drain_queue, name="llmctl-sched-queue", daemon=True
+                )
+                self._drain_thread.start()
+
         # Keep memory bounded
         if len(self._ran_keys) > 200:
             self._ran_keys = {k for k in self._ran_keys if k[1] == minute_key}
         return triggered
+
+    def _drain_queue(self) -> None:
+        while not self._stop.is_set():
+            with self._queue_lock:
+                if not self._pending_ids:
+                    return
+                task_id = self._pending_ids.pop(0)
+            if self.max_concurrent == 1:
+                self._safe_run(task_id)
+            else:
+                self._sem.acquire()
+                threading.Thread(
+                    target=self._run_and_release,
+                    args=(task_id,),
+                    daemon=True,
+                ).start()
+
+    def _run_and_release(self, task_id: int) -> None:
+        try:
+            self._safe_run(task_id)
+        finally:
+            self._sem.release()
 
     def _safe_run(self, task_id: int) -> None:
         with contextlib.suppress(Exception):
