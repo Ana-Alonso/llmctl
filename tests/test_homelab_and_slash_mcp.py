@@ -389,19 +389,10 @@ def test_web_ui_homelab_login_slash_mcp_duplicates_and_project_file(
 
         captured_tool_payloads: list[dict[str, Any]] = []
 
-        def _fake_req_json(_url: str, *, payload: dict[str, Any] | None = None, **_k: Any) -> Any:
-            if payload is not None:
-                captured_tool_payloads.append(payload)
-            return {
-                "choices": [
-                    {"message": {"role": "assistant", "content": "Luz del salón encendida."}}
-                ]
-            }
-
         def _fake_stream(_url: str, *, payload: dict[str, Any], **_k: Any) -> Any:
+            captured_tool_payloads.append(payload)
             return iter([{"choices": [{"delta": {"content": "Luz del salón encendida."}}]}])
 
-        monkeypatch.setattr(web_ui, "request_json", _fake_req_json)
         monkeypatch.setattr(web_ui, "stream_sse_json", _fake_stream)
 
         chat_req = urllib.request.Request(

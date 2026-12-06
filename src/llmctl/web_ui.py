@@ -608,8 +608,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
         def do_PUT(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
-            if state.proxy_enabled and is_llama_proxy_path(parsed.path):
+            path = parsed.path
+            if state.proxy_enabled and is_llama_proxy_path(path):
                 self._proxy_to_upstream("PUT")
+                return
+            if not self._require_auth(path):
+                return
+            body = self._read_json_body()
+            if body is None:
+                return
+            m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", path)
+            if m_mcp:
+                self._handle_mcp_update(m_mcp.group(1), body)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
@@ -1868,118 +1878,134 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if client_disconnected:
                     return
 
-                if mcp_tools:
-                    for _ in range(4):
-                        probe = request_json(
-                            infer_cfg.chat_completions_url,
-                            method="POST",
-                            payload={
-                                "model": infer_model,
-                                "messages": messages,
-                                "tools": mcp_tools,
-                                "tool_choice": "auto",
-                                "stream": False,
-                            },
-                            token=infer_cfg.api_key,
-                            timeout=300.0,
-                        )
-                        choices = probe.get("choices") if isinstance(probe, dict) else None
-                        msg_obj = (
-                            choices[0].get("message", {})
-                            if isinstance(choices, list) and choices
-                            else {}
-                        )
-                        tcalls = msg_obj.get("tool_calls") or []
-                        if not isinstance(tcalls, list) or not tcalls:
-                            r_txt = str(msg_obj.get("reasoning_content") or "")
-                            c_txt = str(msg_obj.get("content") or "")
-                            if r_txt and not self._write_sse("thinking", {"text": r_txt}):
-                                return
-                            if c_txt and not self._write_sse("token", {"text": c_txt}):
-                                return
-                            self._write_sse("done", {"ok": True})
-                            return
+                full_reply_parts: list[str] = []
+                max_rounds = 5 if mcp_tools else 1
+                for round_idx in range(max_rounds):
+                    if client_disconnected:
+                        return
+                    req_payload: dict[str, Any] = {
+                        "model": infer_model,
+                        "messages": messages,
+                        "stream": True,
+                    }
+                    # On the last round after tool loops, omit tools to force final answer
+                    if mcp_tools and round_idx < max_rounds - 1:
+                        req_payload["tools"] = mcp_tools
+                        req_payload["tool_choice"] = "auto"
 
-                        messages.append(
-                            {
-                                "role": "assistant",
-                                "content": str(msg_obj.get("content") or ""),
-                                "tool_calls": tcalls,
-                            }
-                        )
-                        for idx_tc, tc in enumerate(tcalls):
-                            if not isinstance(tc, dict):
-                                continue
-                            tc_id = str(tc.get("id") or f"mcp_{idx_tc}")
-                            fn = tc.get("function") or {}
-                            fn_name = str(fn.get("name") or "")
-                            raw_args = fn.get("arguments")
-                            try:
-                                parsed_args = (
-                                    json.loads(raw_args)
-                                    if isinstance(raw_args, str)
-                                    else (raw_args if isinstance(raw_args, dict) else {})
-                                )
-                            except json.JSONDecodeError:
-                                parsed_args = {}
-                            if fn_name == SEARCH_TOOLS_FN_NAME:
-                                q_val = str(parsed_args.get("query") or "")
-                                lim_val = int(parsed_args.get("limit") or 8)
-                                self._write_sse(
-                                    "tool",
+                    round_content_parts: list[str] = []
+                    tool_calls_acc: dict[int, dict[str, Any]] = {}
+
+                    for chunk in stream_sse_json(
+                        infer_cfg.chat_completions_url,
+                        payload=req_payload,
+                        token=infer_cfg.api_key,
+                        timeout=300.0,
+                        cancel_check=_is_client_gone,
+                    ):
+                        choices = chunk.get("choices")
+                        if not isinstance(choices, list) or not choices:
+                            continue
+                        choice0 = choices[0] if isinstance(choices[0], dict) else {}
+                        delta = choice0.get("delta") or choice0.get("message")
+                        if not isinstance(delta, dict):
+                            continue
+                        r_tok = delta.get("reasoning_content")
+                        if (
+                            isinstance(r_tok, str)
+                            and r_tok
+                            and not self._write_sse("thinking", {"text": r_tok})
+                        ):
+                            return
+                        tc_deltas = delta.get("tool_calls")
+                        if isinstance(tc_deltas, list):
+                            for tc_d in tc_deltas:
+                                if not isinstance(tc_d, dict):
+                                    continue
+                                raw_idx = tc_d.get("index")
+                                tc_idx = int(raw_idx) if isinstance(raw_idx, int) else 0
+                                slot = tool_calls_acc.setdefault(
+                                    tc_idx,
                                     {
-                                        "server": "llmctl",
-                                        "tool": "search_tools",
-                                        "status": "running",
+                                        "id": "",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": ""},
                                     },
                                 )
-                                tool_out = execute_search_tools_call(
-                                    q_val, all_mcp_tools_by_name, mcp_tools, limit=lim_val
-                                )
-                                self._write_sse(
-                                    "tool",
-                                    {
-                                        "server": "llmctl",
-                                        "tool": "search_tools",
-                                        "status": "done",
-                                        "preview": tool_out[:160],
-                                    },
-                                )
-                                messages.append(
-                                    {
-                                        "role": "tool",
-                                        "tool_call_id": tc_id,
-                                        "name": fn_name,
-                                        "content": tool_out[:10_000],
-                                    }
-                                )
-                                continue
-                            target = mcp_dispatch.get(fn_name)
-                            if target is None:
-                                tool_out = json.dumps({"error": f"Unknown MCP tool: {fn_name}"})
-                            else:
-                                srv_obj, real_name = target
-                                self._write_sse(
-                                    "tool",
-                                    {
-                                        "server": srv_obj.name,
-                                        "tool": real_name,
-                                        "status": "running",
-                                    },
-                                )
-                                try:
-                                    tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
-                                except McpError as mexc:
-                                    tool_out = json.dumps({"error": str(mexc)})
-                                self._write_sse(
-                                    "tool",
-                                    {
-                                        "server": srv_obj.name,
-                                        "tool": real_name,
-                                        "status": "done",
-                                        "preview": tool_out[:160],
-                                    },
-                                )
+                                if tc_d.get("id"):
+                                    slot["id"] = str(tc_d["id"])
+                                if tc_d.get("type"):
+                                    slot["type"] = str(tc_d["type"])
+                                fn_d = tc_d.get("function")
+                                if isinstance(fn_d, dict):
+                                    if fn_d.get("name"):
+                                        slot["function"]["name"] += str(fn_d["name"])
+                                    if fn_d.get("arguments"):
+                                        slot["function"]["arguments"] += str(fn_d["arguments"])
+                        c_tok = delta.get("content")
+                        if isinstance(c_tok, str) and c_tok:
+                            round_content_parts.append(c_tok)
+                            if not tool_calls_acc:
+                                full_reply_parts.append(c_tok)
+                                if not self._write_sse("token", {"text": c_tok}):
+                                    return
+
+                    if client_disconnected:
+                        return
+
+                    tcalls = [
+                        tool_calls_acc[k]
+                        for k in sorted(tool_calls_acc)
+                        if tool_calls_acc[k]["function"]["name"]
+                    ]
+                    if not tcalls:
+                        break
+
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": "".join(round_content_parts),
+                            "tool_calls": tcalls,
+                        }
+                    )
+                    for idx_tc, tc in enumerate(tcalls):
+                        if client_disconnected:
+                            return
+                        tc_id = str(tc.get("id") or f"mcp_{idx_tc}")
+                        fn = tc.get("function") or {}
+                        fn_name = str(fn.get("name") or "")
+                        raw_args = fn.get("arguments")
+                        try:
+                            parsed_args = (
+                                json.loads(raw_args)
+                                if isinstance(raw_args, str) and raw_args.strip()
+                                else (raw_args if isinstance(raw_args, dict) else {})
+                            )
+                        except json.JSONDecodeError:
+                            parsed_args = {}
+                        if fn_name == SEARCH_TOOLS_FN_NAME:
+                            q_val = str(parsed_args.get("query") or "")
+                            lim_val = int(parsed_args.get("limit") or 8)
+                            self._write_sse(
+                                "tool",
+                                {
+                                    "server": "llmctl",
+                                    "tool": "search_tools",
+                                    "status": "running",
+                                },
+                            )
+                            tool_out = execute_search_tools_call(
+                                q_val, all_mcp_tools_by_name, mcp_tools, limit=lim_val
+                            )
+                            self._write_sse(
+                                "tool",
+                                {
+                                    "server": "llmctl",
+                                    "tool": "search_tools",
+                                    "status": "done",
+                                    "preview": tool_out[:160],
+                                },
+                            )
                             messages.append(
                                 {
                                     "role": "tool",
@@ -1988,32 +2014,42 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                     "content": tool_out[:10_000],
                                 }
                             )
+                            continue
+                        target = mcp_dispatch.get(fn_name)
+                        if target is None:
+                            tool_out = json.dumps({"error": f"Unknown MCP tool: {fn_name}"})
+                        else:
+                            srv_obj, real_name = target
+                            self._write_sse(
+                                "tool",
+                                {
+                                    "server": srv_obj.name,
+                                    "tool": real_name,
+                                    "status": "running",
+                                },
+                            )
+                            try:
+                                tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
+                            except McpError as mexc:
+                                tool_out = json.dumps({"error": str(mexc)})
+                            self._write_sse(
+                                "tool",
+                                {
+                                    "server": srv_obj.name,
+                                    "tool": real_name,
+                                    "status": "done",
+                                    "preview": tool_out[:160],
+                                },
+                            )
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "name": fn_name,
+                                "content": tool_out[:10_000],
+                            }
+                        )
 
-                full_reply_parts: list[str] = []
-                for chunk in stream_sse_json(
-                    infer_cfg.chat_completions_url,
-                    payload={"model": infer_model, "messages": messages, "stream": True},
-                    token=infer_cfg.api_key,
-                    timeout=300.0,
-                ):
-                    choices = chunk.get("choices")
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    delta = choices[0].get("delta")
-                    if not isinstance(delta, dict):
-                        continue
-                    r_tok = delta.get("reasoning_content")
-                    if (
-                        isinstance(r_tok, str)
-                        and r_tok
-                        and not self._write_sse("thinking", {"text": r_tok})
-                    ):
-                        return
-                    c_tok = delta.get("content")
-                    if isinstance(c_tok, str) and c_tok:
-                        full_reply_parts.append(c_tok)
-                        if not self._write_sse("token", {"text": c_tok}):
-                            return
                 self._write_sse("done", {"ok": True})
                 if not ephemeral and last_user_plain.strip():
                     reply_text = "".join(full_reply_parts)
@@ -2135,6 +2171,99 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self._send_json(HTTPStatus.CREATED, {"server": saved.to_public_dict()})
+
+        def _handle_mcp_update(self, server_id: str, body: dict[str, Any]) -> None:
+            servers = load_mcp_servers(state.config)
+            existing = next((s for s in servers if s.id == server_id), None)
+            if existing is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Servidor MCP no encontrado."})
+                return
+
+            transport = str(body.get("transport") or existing.transport).strip().lower()
+            if transport not in {"stdio", "http"}:
+                transport = existing.transport
+
+            if (
+                transport == "stdio"
+                and state.config.homelab_enabled
+                and not state.config.homelab_allow_remote_stdio_mcp
+                and not self._client_is_loopback()
+            ):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {
+                        "error": (
+                            "Por seguridad, editar conectores MCP Stdio desde clientes remotos "
+                            "está desactivado en modo Homelab."
+                        )
+                    },
+                )
+                return
+
+            raw_args = body.get("args", existing.args)
+            if isinstance(raw_args, str):
+                try:
+                    parsed_args = shlex.split(raw_args)
+                except ValueError:
+                    parsed_args = raw_args.split()
+            elif isinstance(raw_args, list):
+                parsed_args = [str(a) for a in raw_args if str(a).strip()]
+            else:
+                parsed_args = list(existing.args)
+
+            new_env = dict(existing.env)
+            raw_env = body.get("env")
+            if isinstance(raw_env, dict):
+                if body.get("replace_env"):
+                    new_env = {str(k): str(v) for k, v in raw_env.items() if str(k).strip()}
+                else:
+                    for k, v in raw_env.items():
+                        ks = str(k).strip()
+                        if ks:
+                            new_env[ks] = str(v)
+
+            new_hdrs = dict(existing.headers)
+            raw_hdrs = body.get("headers")
+            if isinstance(raw_hdrs, dict):
+                if body.get("replace_headers"):
+                    new_hdrs = {str(k): str(v) for k, v in raw_hdrs.items() if str(k).strip()}
+                else:
+                    for k, v in raw_hdrs.items():
+                        ks = str(k).strip()
+                        if ks:
+                            new_hdrs[ks] = str(v)
+
+            updated = McpServerConfig.from_dict(
+                {
+                    "id": existing.id,
+                    "name": str(body.get("name") or existing.name).strip(),
+                    "transport": transport,
+                    "command": str(body.get("command", existing.command)).strip()
+                    if transport == "stdio"
+                    else "",
+                    "args": parsed_args if transport == "stdio" else [],
+                    "env": new_env if transport == "stdio" else {},
+                    "url": str(body.get("url", existing.url)).strip()
+                    if transport == "http"
+                    else "",
+                    "headers": new_hdrs if transport == "http" else {},
+                    "enabled": bool(body.get("enabled", existing.enabled)),
+                    "cached_tools": list(existing.cached_tools),
+                    "last_status": existing.last_status,
+                    "last_error": existing.last_error,
+                }
+            )
+            try:
+                saved = save_mcp_server(state.config, updated)
+                if body.get("auto_connect", True):
+                    saved = test_and_discover_mcp(state.config, saved.id)
+            except McpDuplicateError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            except (ValueError, KeyError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"server": saved.to_public_dict()})
 
         def _handle_research_plan(self, body: dict[str, Any]) -> None:
             model = str(body.get("model") or state.default_model).strip()

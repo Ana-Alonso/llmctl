@@ -2,6 +2,21 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.18.0] - 2026-12-06
+
+### Added
+- **Real SSE Streaming with MCP Tools (`web_ui.py`)**:
+  - Replaced blocking `stream: False` tool-calling turns with live streaming (`stream_sse_json` + incremental `delta.tool_calls` assembly), so replies stream from token 1 even when MCP connectors are active and seamlessly continue streaming after tool execution.
+- **Deep Upstream Cancellation (`http_client.py`, `web_ui.py`)**:
+  - Added `cancel_check` to `stream_sse_json` so client disconnects close the upstream `llama-server` HTTP stream immediately and free the active slot.
+- **Rich Markdown Rendering & Smart Streaming Scroll (`web_spa.py`)**:
+  - Added language-labeled code blocks with 1-click **Copiar** button, ordered lists (`1.`), blockquotes (`>`), horizontal rules (`---`), strikethrough (`~~`), `requestAnimationFrame` stream coalescing, and smart auto-scroll that respects manual scroll position.
+- **Edit Configured MCP Servers (`PUT /api/mcps/<id>`, `web_ui.py`, `web_spa.py`)**:
+  - Added inline MCP editor on configured connector cards to update name, transport, command/args, URL, and env/headers while preserving existing credentials when left blank.
+
+### Removed
+- Removed disabled `"Fase 2"` placeholder items (*Aprendizaje guiado* and *Canvas*) from the chat composer `+` menu.
+
 ## [0.17.0] - 2026-12-06
 
 ### Added
