@@ -555,6 +555,35 @@ def test_ssh_sessions_parse_classify_protect_and_cli_close(
         listed = list_ssh_connections()
     assert len(listed) == 4
 
+    # Windows discovery & close paths (mocked so they run on all CI OSes)
+    win_json = json.dumps(
+        [
+            {
+                "ProcessId": 401,
+                "ParentProcessId": 10,
+                "CommandLine": "ssh.exe -N -R 127.0.0.1:18081:127.0.0.1:8080 demo@central",
+            },
+            {
+                "ProcessId": 402,
+                "ParentProcessId": 10,
+                "CommandLine": "ssh.exe -N -L 127.0.0.1:8080:127.0.0.1:8080 demo@central",
+            },
+        ]
+    )
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "win32"),
+        patch(
+            "llmctl.ssh_sessions.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout=win_json, stderr=""),
+        ),
+    ):
+        win_conns = list_ssh_connections(tunnels_only=True)
+        assert [c.pid for c in win_conns] == [401, 402]
+        assert win_conns[0].kind == "bridge"
+        assert win_conns[1].kind == "tunnel"
+        res_win = close_ssh_connection(401, force=True, connections=win_conns)
+        assert res_win["ok"] is True
+
     # CLI: `llmctl --json ssh ls`, empty list, human list, close PID, unmatched, and `--all`
     cfg = _make_cfg(tmp_path, "sshcli")
     with (
@@ -585,6 +614,24 @@ def test_ssh_sessions_parse_classify_protect_and_cli_close(
         rc_miss = cli_main(["--json", "ssh", "close", "no-existe"])
         assert rc_miss == 1
         assert json.loads(capsys.readouterr().out)["unmatched"] == ["no-existe"]
+
+        # Non-TTY close with no args prints usage error cleanly
+        with patch("llmctl.cli_workspace.sys.stdin.isatty", return_value=False):
+            rc_noarg = cli_main(["ssh", "close"])
+            assert rc_noarg == 1
+            capsys.readouterr()
+
+        # Non-force timeout when process stays alive returns clear error
+        mono_vals2 = iter([0.0, 2.0])
+        with (
+            patch("llmctl.ssh_sessions.sys.platform", "linux"),
+            patch("llmctl.ssh_sessions.os.kill", return_value=None),
+            patch("llmctl.ssh_sessions._is_pid_alive", return_value=True),
+            patch("llmctl.ssh_sessions.time.monotonic", side_effect=lambda: next(mono_vals2, 5.0)),
+        ):
+            res_stuck = close_ssh_connection(301, force=False, connections=conns)
+            assert res_stuck["ok"] is False
+            assert "--force" in res_stuck["error"]
 
         with patch(
             "llmctl.ssh_sessions.close_ssh_connection",

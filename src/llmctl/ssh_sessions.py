@@ -470,8 +470,9 @@ def close_ssh_connection(
 
     if _is_pid_alive(target.pid):
         if force:
+            kill_sig = getattr(signal, "SIGKILL", signal.SIGTERM)
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(target.pid, signal.SIGKILL)
+                os.kill(target.pid, kill_sig)
         else:
             return {
                 "ok": False,
