@@ -52,7 +52,8 @@ def test_static_spa_assets_loaded_and_served_cleanly(tmp_path: Path) -> None:
             assert "function renderMarkdown" in r.read().decode("utf-8")
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/favicon.svg", timeout=5) as r:
             assert "image/svg+xml" in (r.headers.get("Content-Type") or "")
-            assert "<polygon" in r.read().decode("utf-8")
+            svg_body = r.read().decode("utf-8")
+            assert "llmctl-sig" in svg_body and "<circle" in svg_body
     finally:
         srv.shutdown()
         srv.server_close()

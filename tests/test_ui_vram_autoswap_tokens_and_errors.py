@@ -273,7 +273,9 @@ def test_web_api_vram_and_load_tracks_real_usage(tmp_path: Path, monkeypatch: An
 
 
 def test_spa_contains_theme_logo_cancel_rewind_search_and_no_miniprompt() -> None:
-    assert "<polygon" in FAVICON_SVG
+    assert "llmctl-sig" in FAVICON_SVG and "#2DD4BF" in FAVICON_SVG
+    assert "IBM Plex Sans" in SPA_HTML and "--cta-fg" in SPA_HTML
+    assert "brand-ctl" in SPA_HTML
     assert 'html[data-theme="light"]' in SPA_HTML
     assert 'id="themeToggleBtn"' in SPA_HTML
     assert 'id="vramLivePill"' in SPA_HTML
