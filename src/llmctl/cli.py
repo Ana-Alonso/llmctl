@@ -494,8 +494,8 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "server",
                     tr(
-                        "Instalar/actualizar llama.cpp (vía llama.app o GitHub Releases)",
-                        "Install/update llama.cpp (via llama.app or GitHub Releases)",
+                        "Instalar/actualizar binario oficial llama-server (ggml-org/llama.cpp)",
+                        "Install/update official llama-server binary (ggml-org/llama.cpp)",
                     ),
                 ),
                 (

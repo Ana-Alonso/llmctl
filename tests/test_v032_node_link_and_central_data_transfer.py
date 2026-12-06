@@ -288,12 +288,10 @@ def test_spa_assets_expose_node_role_badge_and_transfer_controls() -> None:
         assert token in SPA_JS
 
 
-def test_cli_banner_updated_help_and_llama_app_installer(tmp_path: Path) -> None:
+def test_cli_banner_updated_help_and_single_llama_server_installer() -> None:
     import io
-    import subprocess
 
     from llmctl.cli import render_grouped_help
-    from llmctl.server_installer import install_llama_server
     from llmctl.ui import Console
 
     # 1. Banner + complete grouped help
@@ -304,23 +302,12 @@ def test_cli_banner_updated_help_and_llama_app_installer(tmp_path: Path) -> None
     for token in ("llmctl", "chat | code", "slash", "transfer-data", "update", "uninstall"):
         assert token in help_out
 
-    # 2. install.sh / install.ps1 reference official llama.app installers
+    # 2. install.sh / install.ps1 use direct `llmctl server install` (no duplicate llama.app binary)
     root = Path(__file__).resolve().parents[1]
-    assert "https://llama.app/install.sh" in (root / "install.sh").read_text(encoding="utf-8")
-    assert "https://llama.app/install.ps1" in (root / "install.ps1").read_text(encoding="utf-8")
-
-    # 3. install_llama_server prefers llama.app installer on default install
-    cfg = _make_cfg(tmp_path, "srv_app")
-    fake_bin = tmp_path / "llama-server"
-    fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
-    ok_proc = subprocess.CompletedProcess(args=["sh"], returncode=0, stdout="ok", stderr="")
-    with (
-        patch("llmctl.server_installer.subprocess.run", return_value=ok_proc),
-        patch(
-            "llmctl.server_installer._locate_llama_server_after_installer",
-            return_value=fake_bin,
-        ),
-    ):
-        rc = install_llama_server(cfg, con)
-    assert rc == 0
-    assert cfg.server_binary == fake_bin
+    sh_src = (root / "install.sh").read_text(encoding="utf-8")
+    ps_src = (root / "install.ps1").read_text(encoding="utf-8")
+    assert "llama.app/install.sh" not in sh_src
+    assert "llama.app/install.ps1" not in ps_src
+    assert "llmctl server install" in sh_src
+    assert "XDG_STATE_HOME" in sh_src
+    assert "llmctl server install" in ps_src

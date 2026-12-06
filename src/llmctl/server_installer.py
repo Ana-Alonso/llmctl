@@ -8,7 +8,6 @@ import os
 import platform
 import shutil
 import stat
-import subprocess
 import tarfile
 import zipfile
 from dataclasses import asdict, dataclass
@@ -22,8 +21,6 @@ from llmctl.http_client import HttpError, download_bytes, request_json
 from llmctl.ui import Console
 
 LLAMA_CPP_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
-LLAMA_APP_INSTALL_SH = "https://llama.app/install.sh"
-LLAMA_APP_INSTALL_PS1 = "https://llama.app/install.ps1"
 
 
 @dataclass
@@ -237,53 +234,6 @@ def fetch_release_info(*, tag: str | None = None) -> dict[str, Any]:
     raise HttpError("Respuesta inesperada de GitHub Releases.", url=latest_url)
 
 
-def _locate_llama_server_after_installer(sys_platform: str) -> Path | None:
-    """Locate `llama-server` installed by llama.app in PATH or standard user bin folders."""
-    exe = "llama-server.exe" if sys_platform == "win32" else "llama-server"
-    found = shutil.which(exe)
-    if found:
-        return Path(found)
-    home = Path.home()
-    candidates = [
-        home / ".local" / "bin" / exe,
-        home / ".llama.app" / "bin" / exe,
-        home / ".cargo" / "bin" / exe,
-        Path("/usr/local/bin") / exe,
-    ]
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
-
-
-def install_via_llama_app(config: AppConfig, console: Console) -> Path | None:
-    """Install llama.cpp via official llama.app installer, returning binary path or None."""
-    is_win = config.sys_platform == "win32"
-    if is_win:
-        ps_bin = shutil.which("pwsh") or shutil.which("powershell")
-        if not ps_bin:
-            return None
-        cmd = [ps_bin, "-NoProfile", "-Command", f"irm {LLAMA_APP_INSTALL_PS1} | iex"]
-        label = LLAMA_APP_INSTALL_PS1
-    else:
-        curl_bin = shutil.which("curl")
-        sh_bin = shutil.which("sh")
-        if not curl_bin or not sh_bin:
-            return None
-        cmd = [sh_bin, "-c", f"curl -LsSf {LLAMA_APP_INSTALL_SH} | sh"]
-        label = LLAMA_APP_INSTALL_SH
-
-    if not console.json_mode:
-        console.info(f"Instalando llama.cpp con instalador oficial ({label})...")
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300.0, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return _locate_llama_server_after_installer(config.sys_platform)
-
-
 def install_llama_server(
     config: AppConfig,
     console: Console,
@@ -294,35 +244,10 @@ def install_llama_server(
     dry_run: bool = False,
     update_only_if_newer: bool = False,
 ) -> int:
-    """Install official llama-server (via llama.app installer or GitHub Releases) into config."""
+    """Download and install an official llama-server binary and persist its path in config.toml."""
     hw = detect_hardware(sys_platform=config.sys_platform, arch=platform.machine())
     accel = infer_accel_backend(hw, backend_pref)
     base_dir = install_dir if install_dir is not None else (config.state_dir / "bin" / "llama.cpp")
-
-    # Prefer official llama.app one-line installer for standard default installs
-    if (
-        tag is None
-        and install_dir is None
-        and backend_pref == "auto"
-        and not dry_run
-        and not update_only_if_newer
-    ):
-        via_app = install_via_llama_app(config, console)
-        if via_app is not None and via_app.is_file():
-            set_config_server_binary(config.config_file, via_app)
-            config.server_binary = via_app
-            if console.json_mode:
-                console.emit_json(
-                    {
-                        "ok": True,
-                        "source": "llama.app",
-                        "binary": str(via_app),
-                    }
-                )
-            else:
-                console.ok(f"llama-server instalado vía llama.app en {via_app}.")
-                console.ok(f"Ruta guardada en {config.config_file} ([server].binary).")
-            return 0
 
     try:
         release = fetch_release_info(tag=tag)

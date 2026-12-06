@@ -200,14 +200,10 @@ ensure_llama_server_running() {
   fi
   echo ""
   echo "Comprobando binario de llama-server..."
-  if ! command -v llama-server >/dev/null 2>&1 && [[ ! -x "${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/bin/llama.cpp/llama-server" ]]; then
-    echo "Instalando llama.cpp mediante instalador oficial (https://llama.app/install.sh)..."
-    if command -v curl >/dev/null 2>&1; then
-      curl -LsSf https://llama.app/install.sh | sh || llmctl server install || echo "⚠️ No se pudo instalar llama-server automáticamente; reintenta con: llmctl server install"
-    else
-      llmctl server install || echo "⚠️ No se pudo instalar llama-server automáticamente; reintenta con: llmctl server install"
-    fi
-    export PATH="$LOCAL_BIN:$HOME/.llama.app/bin:$HOME/.cargo/bin:$PATH"
+  local state_bin="${XDG_STATE_HOME:-$HOME/.local/state}/llmctl/bin/llama.cpp/current/llama-server"
+  if ! command -v llama-server >/dev/null 2>&1 && [[ ! -x "$state_bin" ]]; then
+    echo "Instalando binario oficial de llama-server (ggml-org/llama.cpp) adaptado a tu hardware..."
+    llmctl server install || echo "⚠️ No se pudo instalar llama-server automáticamente; reintenta con: llmctl server install"
   fi
   echo "Configurando e iniciando servicio llama-server..."
   llmctl service install >/dev/null 2>&1 || true
@@ -225,7 +221,7 @@ if command -v llmctl >/dev/null 2>&1; then
   echo "Archivos instalados:"
   echo "  Ejecutable:    $LOCAL_BIN/llmctl"
   echo "  Configuración: ${XDG_CONFIG_HOME:-$HOME/.config}/llmctl/"
-  echo "  Datos/Motor:   ${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/"
+  echo "  Datos/Motor:   ${XDG_STATE_HOME:-$HOME/.local/state}/llmctl/"
   echo "  Desinstalar:   llmctl uninstall   (o con --purge-data para borrar todo)"
   echo ""
   echo "Activa el autocompletado de tu shell con:"
