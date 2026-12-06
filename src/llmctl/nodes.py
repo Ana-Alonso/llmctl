@@ -138,7 +138,12 @@ def find_node(config: AppConfig, node_ref: str) -> InferenceNode | None:
     return None
 
 
-def save_node(config: AppConfig, node: InferenceNode) -> InferenceNode:
+def save_node(
+    config: AppConfig,
+    node: InferenceNode,
+    *,
+    allow_empty_key: bool = False,
+) -> InferenceNode:
     """Insert or update a hybrid inference node atomically."""
     if not node.name.strip():
         raise ValueError(tr("El nombre del nodo es obligatorio.", "Node name is required."))
@@ -163,7 +168,7 @@ def save_node(config: AppConfig, node: InferenceNode) -> InferenceNode:
     updated = False
     for idx, existing in enumerate(nodes):
         if existing.id == node.id:
-            if not node.api_key and existing.api_key:
+            if not allow_empty_key and not node.api_key and existing.api_key:
                 node.api_key = existing.api_key
             nodes[idx] = node
             updated = True
@@ -196,6 +201,39 @@ def toggle_node(config: AppConfig, node_ref: str, enabled: bool) -> InferenceNod
             _save_all_nodes(config, nodes)
             return node
     return None
+
+
+def update_node(
+    config: AppConfig,
+    node_ref: str,
+    *,
+    name: str | None = None,
+    api_url: str | None = None,
+    api_key: str | None = None,
+    clear_api_key: bool = False,
+    ssh_target: str | None = None,
+    ssh_port: int | None = None,
+) -> tuple[InferenceNode, str, str]:
+    """Update a registered node and return `(node, old_slug, new_slug)`."""
+    target = find_node(config, node_ref)
+    if target is None:
+        raise KeyError(tr("Nodo '{ref}' no encontrado.", "Node '{ref}' not found.", ref=node_ref))
+
+    old_slug = target.slug
+    updated = InferenceNode(
+        id=target.id,
+        name=name.strip() if name is not None and name.strip() else target.name,
+        api_url=api_url.strip() if api_url is not None and api_url.strip() else target.api_url,
+        api_key="" if clear_api_key else (api_key.strip() if api_key else target.api_key),
+        enabled=target.enabled,
+        ssh_target=ssh_target.strip() if ssh_target is not None else target.ssh_target,
+        ssh_port=(max(1, min(65535, int(ssh_port))) if ssh_port is not None else target.ssh_port),
+        last_status=target.last_status,
+        last_error=target.last_error,
+        cached_models=list(target.cached_models),
+    )
+    saved = save_node(config, updated, allow_empty_key=clear_api_key)
+    return saved, old_slug, saved.slug
 
 
 def _extract_model_ids(payload: Any) -> list[str]:

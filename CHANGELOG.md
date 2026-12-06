@@ -2,6 +2,19 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.29.0] - 2026-12-06
+
+### Added
+- **Guaranteed Visible Chat Replies & F5 Interruption Recovery (`web_ui.py`, `static/app.js`)**:
+  - Added an automatic recovery pass in `/api/chat` when a reasoning model finishes with only internal reasoning tokens (`reasoning_content` / `<think>`) and zero visible text (e.g. after MCP tool calls), plus a guaranteed visible fallback notice if the model still returns empty text so chat responses are never blank.
+  - Added `beforeunload` keepalive persistence and incomplete-stream detection in `app.js` so refreshing (`F5`) or losing connection mid-generation saves and renders `"Se ha interrumpido la ejecución."` clearly instead of leaving a blank bubble.
+- **Editable & Always-Visible Hybrid Nodes (`nodes.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added `update_node` and `PUT /api/nodes/<id>` with an inline **Editar** panel to rename a node's alias (`@slug`), update URL/SSH/API key (or clear the API key), and automatically migrate scheduled tasks referencing `@old_slug` to `@new_slug`.
+  - Exposed registered hybrid nodes and their models inside *Modelos locales* (`GET /api/models/presets` + `#modelsNodesSection`) and clarified that node API keys are optional (`solo si el nodo usa --api-key`).
+- **Chat-Safe, VRAM-Smart & Offline-Node-Resilient Scheduler (`scheduler.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added `Auto (modelo ya cargado en VRAM)` scheduling mode, active-chat slot waiting (`fetch_server_slots` `is_processing`) so scheduled jobs never interrupt an active user turn, and automatic VRAM restoration of the user's previously loaded model when `models_max <= 1` causes an eviction.
+  - Added per-task `offline_policy` (`fallback` [default], `defer`, `skip`) and `fallback_model` for scheduled tasks targeting hybrid nodes (`modelo@nodo`), including automatic `waiting_node` resumption in `TaskSchedulerDaemon.tick()` once the node comes back online.
+
 ## [0.28.0] - 2026-12-06
 
 ### Added

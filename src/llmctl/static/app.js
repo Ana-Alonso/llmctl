@@ -736,12 +736,41 @@ function renderModelsUI() {
   updateVramLivePill();
   updateCtxUsagePill();
 
-  // Populate Scheduled model selector
+  // Populate Scheduled model selector (Auto + local server models + online/cached node models)
   const schedSel = $('schedModel');
   const prevS = schedSel.value;
-  schedSel.innerHTML = models.map(m => `<option value="${escHtml(m.alias)}">${escHtml(m.alias)}</option>`).join('');
-  if (prevS && models.some(m => m.alias === prevS)) schedSel.value = prevS;
-  else if (current) schedSel.value = current.alias;
+  const localModels = models.filter(m => !m.is_hybrid_node);
+  const seenSched = new Set();
+  const schedOpts = ['<option value="auto">Auto (modelo ya cargado en VRAM)</option>'];
+  for (const m of models) {
+    if (seenSched.has(m.alias)) continue;
+    seenSched.add(m.alias);
+    const lbl = m.is_hybrid_node ? `${m.alias} (nodo online)` : m.alias;
+    schedOpts.push(`<option value="${escHtml(m.alias)}">${escHtml(lbl)}</option>`);
+  }
+  for (const n of (state.nodes || [])) {
+    if (!n.enabled) continue;
+    for (const nm of (n.models || [])) {
+      const ref = `${nm}@${n.slug}`;
+      if (seenSched.has(ref)) continue;
+      seenSched.add(ref);
+      const st = n.last_status === 'online' ? 'nodo online' : 'nodo offline';
+      schedOpts.push(`<option value="${escHtml(ref)}">${escHtml(ref)} (${st})</option>`);
+    }
+  }
+  schedSel.innerHTML = schedOpts.join('');
+  if (prevS && (prevS === 'auto' || seenSched.has(prevS))) schedSel.value = prevS;
+  else schedSel.value = 'auto';
+
+  const fbSel = $('schedFallbackModel');
+  if (fbSel) {
+    const prevFb = fbSel.value;
+    const fbOpts = ['<option value="">Auto (modelo cargado en servidor)</option>']
+      .concat(localModels.map(m => `<option value="${escHtml(m.alias)}">${escHtml(m.alias)}</option>`));
+    fbSel.innerHTML = fbOpts.join('');
+    if (prevFb && localModels.some(m => m.alias === prevFb)) fbSel.value = prevFb;
+  }
+  syncSchedOfflineFields();
 
   const pop = $('modelsMenu');
   pop.innerHTML = '';
@@ -1400,7 +1429,10 @@ function renderAssistantMsgNode(m, msgIndex, isLast) {
   const thHtml = effThinking
     ? `<details class="thinking"><summary><span class="th-chev">${ICONS.chevRight}</span><span class="th-label">Razonamiento</span></summary><pre class="th-body">${escHtml(effThinking)}</pre></details>`
     : '';
-  aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(parsed.body)}</div>`;
+  const bodyHtml = parsed.body && parsed.body.trim()
+    ? renderMarkdown(parsed.body)
+    : '<div class="msg-stopped-tag">Se ha interrumpido la ejecución o el modelo no devolvió respuesta visible. Pulsa Regenerar para reintentar.</div>';
+  aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${bodyHtml}</div>`;
   const actions = document.createElement('div');
   actions.className = 'msg-actions';
   const copyBtn = document.createElement('button');
@@ -1561,7 +1593,37 @@ async function sendChat(text) {
   setGenerating(true);
 
   let full = '', thinking = '', wasAborted = false, sawFirstEvent = false;
+  let sawDoneEvent = false, hadStreamError = false;
   let thinkStartAt = 0, thinkDoneAt = 0;
+  const onBeforeUnload = () => {
+    if (state.tempChat || !state.messages.length) return;
+    const partialParsed = splitThinkBlocks(full);
+    const partialThink = [thinking, partialParsed.thinking].filter(Boolean).join('\n\n');
+    const interruptedBody = partialParsed.body
+      ? `${partialParsed.body}\n\n---\n_Se ha interrumpido la ejecución._`
+      : 'Se ha interrumpido la ejecución.';
+    const firstUser = state.messages.find(m => m.role === 'user');
+    const title = (firstUser ? firstUser.content : 'Conversación').replace(/\s+/g, ' ').trim().slice(0, 72) || 'Conversación';
+    const payload = JSON.stringify({
+      id: state.currentConvId,
+      title,
+      model,
+      messages: [
+        ...state.messages,
+        { role: 'assistant', content: interruptedBody, thinking: partialThink, model },
+      ],
+      project_id: state.activeProjectId || '',
+    });
+    try {
+      fetch('/api/conversations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      });
+    } catch (_) {}
+  };
+  window.addEventListener('beforeunload', onBeforeUnload);
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -1653,7 +1715,10 @@ async function sendChat(text) {
           mdDiv.classList.add('streaming-md');
           full += data.text || '';
           scheduleStreamRender();
+        } else if (evName === 'done') {
+          sawDoneEvent = true;
         } else if (evName === 'error') {
+          hadStreamError = true;
           const pinned = isFeedNearBottom();
           dots.style.display = 'none';
           mdDiv.innerHTML = formatErrorBoxHtml(data.message);
@@ -1674,6 +1739,7 @@ async function sendChat(text) {
       mdDiv.innerHTML = formatErrorBoxHtml(err?.message || 'Error de conexión');
     }
   } finally {
+    window.removeEventListener('beforeunload', onBeforeUnload);
     state.chatAbortCtrl = null;
     setGenerating(false);
     dots.style.display = 'none';
@@ -1682,16 +1748,16 @@ async function sendChat(text) {
   }
 
   const finalParsed = splitThinkBlocks(full);
-  const finalBody = finalParsed.body;
+  let finalBody = finalParsed.body;
   const finalThinking = [thinking, finalParsed.thinking].filter(Boolean).join('\n\n');
 
   if (wasAborted) {
     if (finalBody || finalThinking) {
-      const stopNote = document.createElement('div');
-      stopNote.className = 'msg-stopped-tag';
-      stopNote.textContent = 'Respuesta detenida.';
-      aDiv.appendChild(stopNote);
-      state.messages.push({ role: 'assistant', content: finalBody, thinking: finalThinking, model });
+      const stoppedContent = finalBody
+        ? `${finalBody}\n\n---\n_Se ha interrumpido la ejecución._`
+        : 'Se ha interrumpido la ejecución.';
+      state.messages.push({ role: 'assistant', content: stoppedContent, thinking: finalThinking, model });
+      renderFeedFromState();
       await persistCurrentConversation(model);
     } else {
       aDiv.remove();
@@ -1709,7 +1775,14 @@ async function sendChat(text) {
       }
     }
     showToast('Consulta cancelada');
-  } else if (finalBody || finalThinking) {
+  } else if (!hadStreamError) {
+    if (!sawDoneEvent) {
+      finalBody = finalBody
+        ? `${finalBody}\n\n---\n_Se ha interrumpido la ejecución._`
+        : 'Se ha interrumpido la ejecución.';
+    } else if (!finalBody.trim()) {
+      finalBody = 'El modelo no devolvió una respuesta visible. Pulsa **Regenerar** para reintentar.';
+    }
     state.messages.push({ role: 'assistant', content: finalBody, thinking: finalThinking, model });
     renderFeedFromState();
     await persistCurrentConversation(model);
@@ -1969,7 +2042,15 @@ function renderSchedules() {
     const isOpen = Boolean(state.openSchedRuns[t.id]);
     const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
       : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
-      : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>'));
+      : (t.last_status === 'waiting_node' ? '<span class="tag-soft warn">Esperando nodo</span>'
+      : (t.last_status === 'skipped' ? '<span class="tag-soft">Omitida</span>'
+      : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>'))));
+    const polLbl = t.model && t.model.includes('@')
+      ? (t.offline_policy === 'defer' ? ' · si offline: esperar nodo'
+        : (t.offline_policy === 'skip' ? ' · si offline: omitir'
+          : ` · si offline: respaldo ${t.fallback_model || 'servidor'}`))
+      : '';
+    const modelDisp = (!t.model || t.model === 'auto') ? 'Auto (ya cargado en VRAM)' : t.model;
     card.innerHTML = `
       <div class="item-top">
         <div>
@@ -1979,7 +2060,7 @@ function renderSchedules() {
             ${stBadge}
           </div>
           <div style="font-size:12.5px;color:var(--text-soft);margin-top:5px;">${escHtml(t.prompt)}</div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:5px;">Modelo: ${escHtml(t.model || '-')} ${t.last_run_at ? `· Última ejecución: ${escHtml(t.last_run_at)}` : ''}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:5px;">Modelo: ${escHtml(modelDisp)}${escHtml(polLbl)} ${t.last_run_at ? `· Última ejecución: ${escHtml(t.last_run_at)}` : ''}</div>
         </div>
         <div class="item-actions">
           <label class="switch" title="Activar / Pausar"><input type="checkbox" ${t.enabled ? 'checked' : ''} class="tog-chk" /><span class="slider"></span></label>
@@ -2107,6 +2188,18 @@ function renderTaskRunsDrawer(task, drawer, runs) {
     det.querySelector('.exp-docx').onclick = () => downloadExport(r.output_md, task.title, 'docx');
     det.querySelector('.exp-md').onclick = () => downloadExport(r.output_md, task.title, 'md');
     drawer.appendChild(det);
+  }
+}
+
+function syncSchedOfflineFields() {
+  const mVal = ($('schedModel')?.value || '').trim();
+  const isNodeModel = mVal.includes('@');
+  const polField = $('schedOfflinePolicyField');
+  const fbField = $('schedFallbackModelField');
+  if (polField) polField.style.display = isNodeModel ? 'flex' : 'none';
+  if (fbField) {
+    const pol = ($('schedOfflinePolicy')?.value || 'fallback');
+    fbField.style.display = (isNodeModel && pol === 'fallback') ? 'flex' : 'none';
   }
 }
 
@@ -3636,13 +3729,58 @@ function renderNodes() {
             <input type="checkbox" ${n.enabled ? 'checked' : ''} class="node-toggle" />
             <span class="slider"></span>
           </label>
+          <button type="button" class="btn btn-sm node-edit-btn">${ICONS.edit}<span>Editar</span></button>
           <button type="button" class="btn btn-sm node-test-btn">Probar</button>
           <button type="button" class="btn btn-sm btn-danger node-del-btn" title="Eliminar">${ICONS.trash}</button>
         </div>
       </div>
-      <div class="item-row-sub">${escHtml(n.api_url)}</div>
+      <div class="item-row-sub">${escHtml(n.api_url)}${n.ssh_target ? ` · SSH: ${escHtml(n.ssh_target)}` : ''}</div>
       ${n.last_error ? formatErrorBoxHtml(n.last_error) : ''}
-      ${modelsHtml}`;
+      ${modelsHtml}
+      <div class="mcp-edit-panel node-edit-panel" style="display:none;margin-top:10px;">
+        <div class="form-grid" style="margin-top:0;">
+          <div class="field"><label>Alias / nombre del nodo</label><input class="clean-input node-ed-name" value="${escHtml(n.name)}" /></div>
+          <div class="field"><label>URL de su API (llama-server)</label><input class="clean-input node-ed-url" value="${escHtml(n.api_url)}" /></div>
+          <div class="field"><label>API Key (opcional · vacío conserva actual)</label><input class="clean-input node-ed-key" type="password" placeholder="${n.has_api_key ? 'Clave guardada (vacío conserva)' : 'Sin clave (opcional)'}" /></div>
+          <div class="field"><label>SSH (opcional)</label><input class="clean-input node-ed-ssh" value="${escHtml(n.ssh_target || '')}" placeholder="ej: usuario@portatil" /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <button type="button" class="btn btn-sm node-ed-cancel">Cancelar</button>
+          <button type="button" class="btn btn-sm btn-primary node-ed-save">Guardar cambios</button>
+        </div>
+      </div>`;
+
+    const edPanel = row.querySelector('.node-edit-panel');
+    row.querySelector('.node-edit-btn').onclick = () => {
+      const open = edPanel.style.display === 'none';
+      edPanel.style.display = open ? 'flex' : 'none';
+    };
+    row.querySelector('.node-ed-cancel').onclick = () => { edPanel.style.display = 'none'; };
+    row.querySelector('.node-ed-save').onclick = async () => {
+      const saveB = row.querySelector('.node-ed-save');
+      saveB.disabled = true;
+      saveB.innerHTML = `${ICONS.loader}<span>Guardando...</span>`;
+      const payload = {
+        name: row.querySelector('.node-ed-name').value.trim(),
+        api_url: row.querySelector('.node-ed-url').value.trim(),
+        ssh_target: row.querySelector('.node-ed-ssh').value.trim(),
+        auto_test: true,
+      };
+      const newKey = row.querySelector('.node-ed-key').value.trim();
+      if (newKey) payload.api_key = newKey;
+      const r = await fetch(`/api/nodes/${encodeURIComponent(n.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      saveB.disabled = false;
+      saveB.textContent = 'Guardar cambios';
+      if (!r.ok) return showToast(d.error || 'Error actualizando nodo', 'err');
+      showToast(`Nodo «${d.node.name}» (@${d.node.slug}) actualizado`, 'ok');
+      await loadNodes();
+      await refreshConfigOnly();
+    };
 
     row.querySelector('.node-toggle').onchange = async (e) => {
       await fetch(`/api/nodes/${n.id}/toggle`, {
@@ -4189,7 +4327,12 @@ if ($('saveClockBtn')) {
   };
 }
 
+if ($('schedModel')) $('schedModel').addEventListener('change', syncSchedOfflineFields);
+if ($('schedOfflinePolicy')) $('schedOfflinePolicy').addEventListener('change', syncSchedOfflineFields);
+if ($('openNodesFromModelsBtn')) $('openNodesFromModelsBtn').onclick = () => switchView('nodes');
+
 $('saveSchedBtn').onclick = async () => {
+  const chosenModel = $('schedModel').value || 'auto';
   const payload = {
     title: $('schedTitle').value.trim(),
     prompt: $('schedPrompt').value.trim(),
@@ -4199,7 +4342,9 @@ $('saveSchedBtn').onclick = async () => {
     weekday: Number($('schedWeekday').value),
     custom_cron: $('schedCron').value.trim(),
     mode: 'chat',
-    model: $('schedModel').value || state.selectedModel,
+    model: chosenModel,
+    offline_policy: chosenModel.includes('@') ? ($('schedOfflinePolicy')?.value || 'fallback') : 'fallback',
+    fallback_model: chosenModel.includes('@') ? ($('schedFallbackModel')?.value || '') : '',
   };
   const r = await fetch('/api/schedules', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -4479,12 +4624,50 @@ async function loadManagedModels() {
     if (!r.ok) return;
     const d = await r.json();
     state.managedPresets = d.presets || [];
+    if (Array.isArray(d.nodes)) state.nodes = d.nodes;
     state.modelsMax = Math.max(1, Number(d.models_max || state.cfg?.models_max || 1));
     if (d.hardware_limits) state.hardwareLimits = d.hardware_limits;
     if ($('modelsManageCount')) $('modelsManageCount').textContent = String(state.managedPresets.length);
     if ($('modelsNavCount')) $('modelsNavCount').textContent = String(state.managedPresets.length);
     renderManagedModels();
+    renderHybridModelsInModelsView();
   } catch (_) {}
+}
+
+function renderHybridModelsInModelsView() {
+  const sec = $('modelsNodesSection');
+  const box = $('modelsNodesList');
+  if (!sec || !box) return;
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  if (!nodes.length) {
+    sec.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  sec.style.display = 'block';
+  box.innerHTML = '';
+  for (const n of nodes) {
+    const isOnline = n.last_status === 'online';
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    const modelsList = Array.isArray(n.models) && n.models.length
+      ? `<div class="tool-list" style="margin-top:8px;">${n.models.map(m => `<span class="tool-badge">${escHtml(m)}@${escHtml(n.slug)}</span>`).join('')}</div>`
+      : '<div style="font-size:12px;color:var(--muted);margin-top:6px;">Sin modelos detectados todavía (comprueba que el nodo esté encendido y accesible).</div>';
+    card.innerHTML = `
+      <div class="item-top">
+        <div>
+          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="status-dot ${isOnline ? 'loaded' : 'err'}"></span>
+            <span>${escHtml(n.name)}</span>
+            <span class="tool-badge">@${escHtml(n.slug)}</span>
+            <span class="tag-soft ${isOnline ? 'ok' : 'warn'}">${isOnline ? `Online · ${n.model_count || 0} modelos` : 'Offline'}</span>
+          </div>
+          <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-top:4px;">${escHtml(n.api_url)}</div>
+          ${modelsList}
+        </div>
+      </div>`;
+    box.appendChild(card);
+  }
 }
 
 function evaluateModelEdit(vals, lim, ggufMeta) {
