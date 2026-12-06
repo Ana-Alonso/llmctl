@@ -2,6 +2,17 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.28.0] - 2026-12-06
+
+### Added
+- **Chat-Created Custom `/` Slash Commands (`slash_commands.py`, `assistant_tools.py`, `web_ui.py`, `telegram_bot.py`, `live_sync.py`, `static/app.js`)**:
+  - Added persistent custom `/` slash commands (`slash_commands.json`) with built-in assistant tools (`llmctl__create_slash_command`, `llmctl__list_slash_commands`, `llmctl__delete_slash_command`) so users can create, list, and delete custom `/` commands conversationally from Web UI chat or Telegram.
+  - Added REST endpoints (`GET/POST /api/commands`, `DELETE /api/commands/<name>`), automatic template expansion (`{{input}}` or trailing text) in both `/api/chat` and Telegram, live SSE sync (`commands_updated`) into the `/` autocomplete popover, and automatic inclusion in Telegram's native `/` menu.
+
+### Changed
+- **Dedicated «Gestión de notificaciones» Section (`static/index.html`, `static/app.js`)**:
+  - Moved Browser Push, Telegram Bot, and Discord Webhook controls out of *Programado* into a dedicated sidebar section named **Gestión de notificaciones** (`#notificationsView`), leaving *Programado* focused exclusively on server clock and scheduled tasks.
+
 ## [0.27.1] - 2026-12-06
 
 ### Fixed

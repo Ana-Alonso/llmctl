@@ -269,7 +269,7 @@ def test_web_api_manifest_models_max_reload_and_auth_hardening(tmp_path: Path) -
 def test_frontend_custom_modals_pwa_mcp_search_and_telegram_shortcut() -> None:
     assert 'rel="manifest" href="/manifest.webmanifest"' in SPA_HTML
     assert 'id="uiModalOverlay"' in SPA_HTML
-    assert 'id="navTelegram"' in SPA_HTML
+    assert 'id="navNotifications"' in SPA_HTML
     assert 'id="mcpCatalogSearch"' in SPA_HTML
     assert 'id="modelsMaxSelect"' in SPA_HTML
     assert ".ui-modal-overlay" in SPA_CSS

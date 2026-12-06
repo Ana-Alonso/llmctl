@@ -20,13 +20,31 @@ from llmctl.scheduler import (
     create_scheduled_task,
     list_scheduled_tasks,
 )
+from llmctl.slash_commands import (
+    delete_custom_slash_command,
+    load_custom_slash_commands,
+    save_custom_slash_command,
+)
 
 CREATE_TASK_FN = "llmctl__create_scheduled_task"
 LIST_TASKS_FN = "llmctl__list_scheduled_tasks"
 CREATE_MCP_FN = "llmctl__create_mcp_server"
 LIST_MCPS_FN = "llmctl__list_mcp_servers"
+CREATE_SLASH_CMD_FN = "llmctl__create_slash_command"
+LIST_SLASH_CMDS_FN = "llmctl__list_slash_commands"
+DELETE_SLASH_CMD_FN = "llmctl__delete_slash_command"
 
-BUILTIN_ASSISTANT_FN_NAMES = frozenset({CREATE_TASK_FN, LIST_TASKS_FN, CREATE_MCP_FN, LIST_MCPS_FN})
+BUILTIN_ASSISTANT_FN_NAMES = frozenset(
+    {
+        CREATE_TASK_FN,
+        LIST_TASKS_FN,
+        CREATE_MCP_FN,
+        LIST_MCPS_FN,
+        CREATE_SLASH_CMD_FN,
+        LIST_SLASH_CMDS_FN,
+        DELETE_SLASH_CMD_FN,
+    }
+)
 
 _SCHEDULE_HINTS = (
     "program",
@@ -71,9 +89,24 @@ _MCP_HINTS = (
     "stdio",
 )
 
+_COMMAND_HINTS = (
+    "comando",
+    "slash",
+    "atajo",
+    "shortcut",
+    "command",
+    "nuevo /",
+    "crea /",
+    "crear /",
+    "añade /",
+    "añadir /",
+    "borra /",
+    "elimina /",
+)
+
 
 def should_enable_assistant_tools(messages: list[dict[str, Any]], *, force: bool = False) -> bool:
-    """Return True when recent messages discuss creating/managing scheduled tasks or MCPs."""
+    """Return True when recent messages discuss tasks, MCPs, or custom `/` commands."""
     if force:
         return True
     recent_text = " ".join(
@@ -83,7 +116,7 @@ def should_enable_assistant_tools(messages: list[dict[str, Any]], *, force: bool
     ).lower()
     if not recent_text:
         return False
-    return any(h in recent_text for h in (*_SCHEDULE_HINTS, *_MCP_HINTS))
+    return any(h in recent_text for h in (*_SCHEDULE_HINTS, *_MCP_HINTS, *_COMMAND_HINTS))
 
 
 def build_builtin_assistant_tools() -> list[dict[str, Any]]:
@@ -200,18 +233,80 @@ def build_builtin_assistant_tools() -> list[dict[str, Any]]:
                 "parameters": {"type": "object", "properties": {}},
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": CREATE_SLASH_CMD_FN,
+                "description": (
+                    "Crea o actualiza un comando `/` personalizado reutilizable en llmctl "
+                    "(disponible en el menú `/` de la Web UI y en Telegram)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": (
+                                "Nombre corto del comando sin barra "
+                                "(ej: 'resumen', 'correo', 'traducir')."
+                            ),
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "Descripción breve para el menú de autocompletado.",
+                        },
+                        "prompt_template": {
+                            "type": "string",
+                            "description": (
+                                "Instrucción completa que ejecutará el modelo al usar el comando. "
+                                "Puede incluir '{{input}}' donde irá el texto del usuario."
+                            ),
+                        },
+                    },
+                    "required": ["name", "prompt_template"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": LIST_SLASH_CMDS_FN,
+                "description": "Lista los comandos `/` personalizados creados por el usuario.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": DELETE_SLASH_CMD_FN,
+                "description": "Elimina un comando `/` personalizado por nombre.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Nombre del comando a eliminar (con o sin '/').",
+                        },
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
     ]
 
 
 def assistant_tools_system_hint() -> str:
-    """Guidance telling the LLM to clarify missing details before creating tasks/MCPs."""
+    """Guidance telling the LLM to clarify missing details before creating tasks/MCPs/commands."""
     return (
-        "Tienes herramientas integradas de llmctl para crear y consultar tareas programadas "
-        "(`llmctl__create_scheduled_task`, `llmctl__list_scheduled_tasks`) y conectores MCP "
-        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`). "
-        "Cuando el usuario quiera crear una tarea programada o un MCP, conversa brevemente si "
-        "falta algún dato esencial (qué hacer, fecha/hora o URL/comando); en cuanto esté claro, "
-        "llama a la herramienta para crearlo y confirma con un resumen claro."
+        "Tienes herramientas integradas de llmctl para crear y gestionar tareas programadas "
+        "(`llmctl__create_scheduled_task`, `llmctl__list_scheduled_tasks`), conectores MCP "
+        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`) y comandos `/` personalizados "
+        "(`llmctl__create_slash_command`, `llmctl__list_slash_commands`, "
+        "`llmctl__delete_slash_command`). "
+        "Cuando el usuario quiera crear una tarea, un MCP o un nuevo comando `/`, conversa "
+        "brevemente si falta algún dato esencial (qué hacer, fecha/hora, URL/comando o plantilla "
+        "del `/`); en cuanto esté claro, llama a la herramienta para crearlo y confirma con un "
+        "resumen claro indicando cómo usarlo."
     )
 
 
@@ -370,5 +465,38 @@ def execute_builtin_assistant_tool(
             },
             ensure_ascii=False,
         )
+
+    if fn_name == LIST_SLASH_CMDS_FN:
+        cmds = [c.to_dict() for c in load_custom_slash_commands(config)]
+        return json.dumps({"ok": True, "commands": cmds}, ensure_ascii=False)
+
+    if fn_name == CREATE_SLASH_CMD_FN:
+        name = str(args.get("name") or "").strip()
+        desc = str(args.get("description") or "").strip()
+        tpl = str(args.get("prompt_template") or "").strip()
+        try:
+            saved_cmd = save_custom_slash_command(
+                config, name=name, description=desc, prompt_template=tpl
+            )
+        except ValueError as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        get_notification_bus().publish({"event": "commands_updated", "name": saved_cmd.name})
+        return json.dumps({"ok": True, "command": saved_cmd.to_dict()}, ensure_ascii=False)
+
+    if fn_name == DELETE_SLASH_CMD_FN:
+        name = str(args.get("name") or "").strip()
+        removed = delete_custom_slash_command(config, name)
+        if not removed:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": f"No existe el comando personalizado '/{name.lstrip('/')}'.",
+                },
+                ensure_ascii=False,
+            )
+        get_notification_bus().publish(
+            {"event": "commands_updated", "name": name.lstrip("/").lower()}
+        )
+        return json.dumps({"ok": True, "removed": name.lstrip("/").lower()}, ensure_ascii=False)
 
     return json.dumps({"ok": False, "error": f"Unknown tool: {fn_name}"})
