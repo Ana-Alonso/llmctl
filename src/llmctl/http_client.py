@@ -137,8 +137,13 @@ def stream_sse_json(
     headers: dict[str, str] | None = None,
     token: str | None = None,
     timeout: float | None = 300.0,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """POST JSON payload and yield parsed Server-Sent Events (`data: {...}`) chunks."""
+    """POST JSON payload and yield parsed Server-Sent Events (`data: {...}`) chunks.
+
+    When *cancel_check* returns True, closes the upstream HTTP response immediately to free
+    the inference slot on llama-server.
+    """
     safe_url = validate_http_url(url)
     req_headers = default_headers(token=token, extra=headers)
     req_headers.setdefault("Content-Type", "application/json")
@@ -148,7 +153,20 @@ def stream_sse_json(
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = ""
+            if hasattr(resp, "headers") and resp.headers is not None:
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if "application/json" in ctype:
+                raw_json = resp.read().decode("utf-8", errors="replace").strip()
+                if raw_json:
+                    with contextlib.suppress(json.JSONDecodeError):
+                        parsed_obj = json.loads(raw_json)
+                        if isinstance(parsed_obj, dict):
+                            yield parsed_obj
+                return
             for raw_line in resp:
+                if cancel_check is not None and cancel_check():
+                    break
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or not line.startswith("data:"):
                     continue

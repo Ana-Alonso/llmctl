@@ -281,14 +281,11 @@ def test_web_ui_privacy_endpoints_general_slash_mcp_and_ui_markers(
 
         captured_payloads: list[dict[str, Any]] = []
 
-        def _fake_req_json(_url: str, *, payload: dict[str, Any] | None = None, **_k: Any) -> Any:
-            if payload is not None:
-                captured_payloads.append(payload)
-            return {
-                "choices": [{"message": {"role": "assistant", "content": "Tienes 2 reuniones."}}]
-            }
+        def _fake_stream(_url: str, *, payload: dict[str, Any], **_k: Any) -> Any:
+            captured_payloads.append(payload)
+            return iter([{"choices": [{"delta": {"content": "Tienes 2 reuniones."}}]}])
 
-        monkeypatch.setattr(web_ui, "request_json", _fake_req_json)
+        monkeypatch.setattr(web_ui, "stream_sse_json", _fake_stream)
 
         chat_req = urllib.request.Request(
             f"{base}/api/chat",

@@ -559,39 +559,55 @@ def test_web_ui_favicon_schedules_mcps_and_chat_mcp_tools(
         st_ml, mcp_list = _http_json(f"{base}/api/mcps")
         assert st_ml == 200 and len(mcp_list["servers"]) == 1
 
-        # Trigger /api/chat with MCP tool call -> must invoke real mock_mcp & stream event: tool
-        def _fake_chat_tool_req(_url: str, **kwargs: Any) -> dict[str, Any]:
-            payload = kwargs.get("payload") or {}
-            tools = payload.get("tools") or []
-            fn_name = tools[0]["function"]["name"]
-            return {
-                "choices": [
-                    {
-                        "message": {
-                            "content": "",
-                            "tool_calls": [
-                                {
-                                    "id": "call_1",
-                                    "type": "function",
-                                    "function": {
-                                        "name": fn_name,
-                                        "arguments": '{"msg":"hola-mcp"}',
-                                    },
-                                }
-                            ],
-                        }
-                    }
-                ]
-            }
+        # Trigger /api/chat with MCP tool call -> stream delta.tool_calls + final answer
+        stream_round = {"n": 0}
 
-        monkeypatch.setattr(web_ui, "request_json", _fake_chat_tool_req)
-        monkeypatch.setattr(
-            web_ui,
-            "stream_sse_json",
-            lambda *_a, **_k: iter(
-                [{"choices": [{"delta": {"content": "Respuesta tras usar MCP."}}]}]
-            ),
-        )
+        def _fake_stream_sse(_url: str, **kwargs: Any) -> Any:
+            payload = kwargs.get("payload") or {}
+            stream_round["n"] += 1
+            if stream_round["n"] == 1:
+                tools = payload.get("tools") or []
+                fn_name = tools[0]["function"]["name"]
+                return iter(
+                    [
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "tool_calls": [
+                                            {
+                                                "index": 0,
+                                                "id": "call_1",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": fn_name,
+                                                    "arguments": '{"msg":',
+                                                },
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "tool_calls": [
+                                            {
+                                                "index": 0,
+                                                "function": {"arguments": '"hola-mcp"}'},
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                    ]
+                )
+            return iter([{"choices": [{"delta": {"content": "Respuesta tras usar MCP."}}]}])
+
+        monkeypatch.setattr(web_ui, "stream_sse_json", _fake_stream_sse)
         req_chat = urllib.request.Request(
             f"{base}/api/chat",
             data=json.dumps(

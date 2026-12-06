@@ -704,9 +704,37 @@ SPA_HTML = r"""<!DOCTYPE html>
   .md h2 { font-size: 17.5px; font-weight: 600; margin: 20px 0 8px; color: var(--heading-accent); }
   .md h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; color: var(--text); }
   .md p { margin: 0 0 10px; color: var(--text-body); }
-  .md ul { margin: 6px 0 12px; padding-left: 20px; }
+  .md ul, .md ol { margin: 6px 0 12px; padding-left: 22px; }
   .md li { margin-bottom: 4px; color: var(--text-body); }
+  .md blockquote {
+    margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--accent);
+    background: var(--surface-tint); border-radius: 0 9px 9px 0; color: var(--text-soft);
+  }
+  .md hr { border: none; border-top: 1px solid var(--border-strong); margin: 16px 0; }
+  .md del { opacity: 0.65; }
+  .code-block {
+    margin: 12px 0; border-radius: 11px; overflow: hidden;
+    border: 1px solid var(--border); background: var(--code-bg);
+  }
+  .code-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 11px; background: var(--surface-tint); border-bottom: 1px solid var(--border);
+    font-size: 11px; color: var(--muted); font-family: var(--font-mono);
+  }
+  .code-copy-btn {
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-soft);
+    border-radius: 6px; padding: 2px 8px; font-size: 11px; font-family: var(--font-sans);
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    transition: background .14s ease, color .14s ease, border-color .14s ease;
+  }
+  .code-copy-btn:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border-strong); }
+  .code-copy-btn.copied { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: var(--ok-bg); }
+  .code-block pre { margin: 0; border: none; border-radius: 0; background: transparent; padding: 12px 14px; overflow-x: auto; }
   .md pre { background: var(--code-bg); padding: 13px 14px; border-radius: 10px; overflow-x: auto; border: 1px solid var(--border); margin: 12px 0; }
+  .mcp-edit-panel {
+    margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 10px; animation: fadeUp .18s var(--ease);
+  }
   .md code { font-family: var(--font-mono); font-size: 12.5px; background: var(--code-inline-bg); padding: 1px 5px; border-radius: 5px; }
   .md pre code { background: none; padding: 0; }
   .md table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
@@ -1205,21 +1233,6 @@ SPA_HTML = r"""<!DOCTYPE html>
               <span>Conectores MCP</span>
             </span>
           </button>
-          <div class="pop-sep"></div>
-          <div class="pop-item soon">
-            <span class="pop-item-left">
-              <svg class="ic" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-              <span>Aprendizaje guiado</span>
-            </span>
-            <span class="tag-soft">Fase 2</span>
-          </div>
-          <div class="pop-item soon">
-            <span class="pop-item-left">
-              <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
-              <span>Canvas</span>
-            </span>
-            <span class="tag-soft">Fase 2</span>
-          </div>
         </div>
 
         <div class="popover models-popover" id="modelsMenu"></div>
@@ -2018,6 +2031,7 @@ function renderInline(text) {
     (_, lbl, u) => `<a href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`);
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   return out;
 }
@@ -2029,14 +2043,27 @@ function renderMarkdown(md) {
     const ln = lines[i], st = ln.trim();
     if (!st) { i++; continue; }
     if (st.startsWith('```')) {
+      const lang = st.slice(3).trim().split(/\s+/)[0] || '';
       const buf = []; i++;
       while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++; }
-      i++;
-      html += `<pre><code>${escHtml(buf.join('\n'))}</code></pre>`;
+      if (i < lines.length && lines[i].trim().startsWith('```')) i++;
+      const langLabel = lang ? escHtml(lang) : 'código';
+      html += `<div class="code-block"><div class="code-head"><span class="code-lang">${langLabel}</span><button type="button" class="code-copy-btn">${ICONS.copy}<span>Copiar</span></button></div><pre><code>${escHtml(buf.join('\n'))}</code></pre></div>`;
       continue;
+    }
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(st)) {
+      html += '<hr />'; i++; continue;
     }
     const hm = st.match(/^(#{1,4})\s+(.*)$/);
     if (hm) { const lvl = hm[1].length; html += `<h${lvl}>${renderInline(hm[2])}</h${lvl}>`; i++; continue; }
+    if (st.startsWith('>')) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, '')); i++;
+      }
+      html += `<blockquote>${qLines.map(renderInline).join('<br />')}</blockquote>`;
+      continue;
+    }
     if (st.includes('|') && i + 1 < lines.length && /^\|?(\s*:?-{3,}:?\s*\|)+/.test(lines[i+1].trim())) {
       const splitRow = (r) => r.trim().replace(/^\||\|$/g,'').split('|').map(c => c.trim());
       const head = splitRow(st); i += 2;
@@ -2056,9 +2083,27 @@ function renderMarkdown(md) {
       }
       html += '</ul>'; continue;
     }
+    if (/^\s*\d+[.)]\s+/.test(ln)) {
+      html += '<ol>';
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        html += `<li>${renderInline(lines[i].replace(/^\s*\d+[.)]\s+/, ''))}</li>`; i++;
+      }
+      html += '</ol>'; continue;
+    }
     html += `<p>${renderInline(st)}</p>`; i++;
   }
   return html;
+}
+
+function isFeedNearBottom() {
+  const f = $('feed');
+  if (!f) return true;
+  return (f.scrollHeight - f.scrollTop - f.clientHeight) < 96;
+}
+function scrollFeedIfPinned(wasPinned) {
+  if (!wasPinned) return;
+  const f = $('feed');
+  if (f) f.scrollTop = f.scrollHeight;
 }
 
 function getSelectedModelObj() {
@@ -2988,6 +3033,17 @@ async function sendChat(text) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
+    let renderRaf = null;
+    const scheduleStreamRender = () => {
+      if (renderRaf) return;
+      renderRaf = requestAnimationFrame(() => {
+        renderRaf = null;
+        const pinned = isFeedNearBottom();
+        if (thinking) thPre.textContent = thinking;
+        if (full) mdDiv.innerHTML = renderMarkdown(full);
+        scrollFeedIfPinned(pinned);
+      });
+    };
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -2999,7 +3055,6 @@ async function sendChat(text) {
         if (!evLine || !dtLine) continue;
         const evName = evLine.slice(6).trim(), data = JSON.parse(dtLine.slice(5).trim());
         if (evName === 'status') {
-          // Internal context preparation stays silent (never expose mini-prompt details to user)
           continue;
         }
         if (!sawFirstEvent && (evName === 'token' || evName === 'thinking')) {
@@ -3007,29 +3062,40 @@ async function sendChat(text) {
           refreshVramAndStatus();
         }
         if (evName === 'tool') {
+          const pinned = isFeedNearBottom();
           dots.style.display = 'none';
           const pillId = `mcp_${data.server}_${data.tool}`.replace(/[^a-zA-Z0-9_]/g, '_');
           let pill = mcpAct.querySelector(`#${pillId}`);
           if (!pill) { pill = document.createElement('span'); pill.id = pillId; mcpAct.appendChild(pill); }
           pill.className = `mcp-pill ${data.status === 'done' ? 'done' : ''}`;
           pill.innerHTML = `${data.status === 'done' ? ICONS.check : ICONS.loader}<span>MCP ${escHtml(data.server)} · ${escHtml(data.tool)}</span>`;
+          scrollFeedIfPinned(pinned);
         } else if (evName === 'thinking') {
           dots.style.display = 'none';
           thBox.style.display = 'block';
           thinking += data.text || '';
-          thPre.textContent = thinking;
+          scheduleStreamRender();
         } else if (evName === 'token') {
           dots.style.display = 'none';
           mdDiv.classList.add('streaming-md');
           full += data.text || '';
-          mdDiv.innerHTML = renderMarkdown(full);
+          scheduleStreamRender();
         } else if (evName === 'error') {
+          const pinned = isFeedNearBottom();
           dots.style.display = 'none';
           mdDiv.innerHTML = formatErrorBoxHtml(data.message);
+          scrollFeedIfPinned(pinned);
         }
-        $('feed').scrollTop = $('feed').scrollHeight;
       }
     }
+    if (renderRaf) {
+      cancelAnimationFrame(renderRaf);
+      renderRaf = null;
+    }
+    const pinnedEnd = isFeedNearBottom();
+    if (thinking) thPre.textContent = thinking;
+    if (full) mdDiv.innerHTML = renderMarkdown(full);
+    scrollFeedIfPinned(pinnedEnd);
   } catch (err) {
     if (err && err.name === 'AbortError') {
       wasAborted = true;
@@ -3746,10 +3812,90 @@ function renderMcps() {
         <div class="item-actions">
           <label class="switch" title="Activar en chat"><input type="checkbox" ${s.enabled ? 'checked' : ''} class="mcp-tog" /><span class="slider"></span></label>
           ${addPathBtnHtml}
+          <button type="button" class="btn btn-sm mcp-edit" title="Editar configuración">${ICONS.edit}<span>Editar</span></button>
           ${testBtnHtml}
           <button class="btn btn-sm btn-danger mcp-del">${ICONS.trash}</button>
         </div>
+      </div>
+      <div class="mcp-edit-panel" style="display:none;">
+        <div class="form-grid" style="margin-top:0;">
+          <div class="field">
+            <label>Nombre</label>
+            <input class="clean-input mcp-ed-name" value="${escHtml(s.name)}" />
+          </div>
+          <div class="field">
+            <label>Transporte</label>
+            <select class="clean-select mcp-ed-tr">
+              <option value="stdio" ${s.transport === 'stdio' ? 'selected' : ''}>Stdio (local)</option>
+              <option value="http" ${s.transport === 'http' ? 'selected' : ''}>HTTP / Streamable</option>
+            </select>
+          </div>
+          <div class="field mcp-ed-stdio" style="${s.transport === 'http' ? 'display:none' : ''}">
+            <label>Comando</label>
+            <input class="clean-input mcp-ed-cmd" value="${escHtml(s.command || '')}" />
+          </div>
+          <div class="field mcp-ed-stdio" style="${s.transport === 'http' ? 'display:none' : ''}">
+            <label>Argumentos</label>
+            <input class="clean-input mcp-ed-args" value="${escHtml((s.args || []).join(' '))}" />
+          </div>
+          <div class="field mcp-ed-http" style="${s.transport === 'http' ? '' : 'display:none'}">
+            <label>URL del servidor</label>
+            <input class="clean-input mcp-ed-url" value="${escHtml(s.url || '')}" />
+          </div>
+        </div>
+        <div class="field">
+          <label class="mcp-ed-extra-lbl">${s.transport === 'http' ? 'Cabeceras extra (CLAVE=valor, vacío para conservar)' : 'Variables de entorno extra (CLAVE=valor, vacío para conservar)'}</label>
+          <textarea class="clean-textarea mcp-ed-extra" rows="2" placeholder="Vacío para conservar credenciales actuales..."></textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm mcp-ed-cancel">Cancelar</button>
+          <button type="button" class="btn btn-sm btn-primary mcp-ed-save">Guardar y reconectar</button>
+        </div>
       </div>`;
+    const editPanel = card.querySelector('.mcp-edit-panel');
+    const editBtn = card.querySelector('.mcp-edit');
+    const edTr = card.querySelector('.mcp-ed-tr');
+    const syncEditFields = () => {
+      const isH = edTr.value === 'http';
+      card.querySelectorAll('.mcp-ed-stdio').forEach(el => { el.style.display = isH ? 'none' : ''; });
+      card.querySelectorAll('.mcp-ed-http').forEach(el => { el.style.display = isH ? '' : 'none'; });
+      card.querySelector('.mcp-ed-extra-lbl').textContent = isH
+        ? 'Cabeceras extra (CLAVE=valor, vacío para conservar)'
+        : 'Variables de entorno extra (CLAVE=valor, vacío para conservar)';
+    };
+    edTr.onchange = syncEditFields;
+    editBtn.onclick = () => {
+      const open = editPanel.style.display === 'none';
+      editPanel.style.display = open ? 'flex' : 'none';
+    };
+    card.querySelector('.mcp-ed-cancel').onclick = () => { editPanel.style.display = 'none'; };
+    card.querySelector('.mcp-ed-save').onclick = async (e) => {
+      const saveB = e.currentTarget;
+      const isH = edTr.value === 'http';
+      const extraMap = parseKeyValLines(card.querySelector('.mcp-ed-extra').value);
+      const payload = {
+        name: card.querySelector('.mcp-ed-name').value.trim(),
+        transport: edTr.value,
+        command: isH ? '' : card.querySelector('.mcp-ed-cmd').value.trim(),
+        args: isH ? [] : card.querySelector('.mcp-ed-args').value.trim(),
+        url: isH ? card.querySelector('.mcp-ed-url').value.trim() : '',
+        auto_connect: true,
+      };
+      if (Object.keys(extraMap).length) {
+        if (isH) payload.headers = extraMap;
+        else payload.env = extraMap;
+      }
+      saveB.disabled = true; saveB.innerHTML = `${ICONS.loader}<span>Guardando...</span>`;
+      const r = await fetch(`/api/mcps/${s.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      saveB.disabled = false; saveB.textContent = 'Guardar y reconectar';
+      if (!r.ok) return showToast(d.error || 'No se pudo actualizar el MCP', 'err');
+      const ok = d.server && d.server.last_status === 'connected';
+      showToast(ok ? `MCP ${d.server.name} actualizado (${d.server.tool_count} herramientas)` : `MCP actualizado (sin conexión)`, ok ? 'ok' : 'err');
+      loadMcps();
+    };
     const addPathBtn = card.querySelector('.mcp-add-path');
     if (addPathBtn) {
       addPathBtn.onclick = async () => {
@@ -5215,6 +5361,20 @@ comp.addEventListener('drop', async (e) => {
   if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
 });
 document.addEventListener('click', (e) => {
+  const copyBtn = e.target.closest ? e.target.closest('.code-copy-btn') : null;
+  if (copyBtn) {
+    const codeEl = copyBtn.closest('.code-block')?.querySelector('code');
+    if (codeEl && navigator.clipboard) {
+      navigator.clipboard.writeText(codeEl.textContent || '');
+      copyBtn.classList.add('copied');
+      copyBtn.innerHTML = `${ICONS.check}<span>Copiado</span>`;
+      setTimeout(() => {
+        copyBtn.classList.remove('copied');
+        copyBtn.innerHTML = `${ICONS.copy}<span>Copiar</span>`;
+      }, 1500);
+    }
+    return;
+  }
   if (!$('toolsMenu').contains(e.target) && e.target !== $('plusBtn')) $('toolsMenu').classList.remove('open');
   if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target) && !$('vramLivePill').contains(e.target)) $('modelsMenu').classList.remove('open');
   if (!$('slashMenu').contains(e.target) && e.target !== $('promptInput')) closeSlashMenu();
