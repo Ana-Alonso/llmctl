@@ -231,7 +231,7 @@ def test_resolve_preset_gguf_case_insensitive_hf_and_llama_cpp_cache(tmp_path: P
     _write_minimal_gguf(snap_dir / "mmproj-BF16.gguf")
     p_hf = Preset(name="mixed", hf_repo="orgdemo/mixedcase-gguf:UD-Q4_K_XL")
     found_hf = resolve_preset_gguf(p_hf, cfg.hf_cache)
-    assert found_hf == hf_gguf
+    assert found_hf is not None and found_hf.samefile(hf_gguf)
 
     # 2) llama.cpp native sibling cache (~/.cache/llama.cpp/<org>_<repo>_<file>.gguf)
     llama_cache = tmp_path / ".cache" / "llama.cpp"
@@ -241,7 +241,7 @@ def test_resolve_preset_gguf_case_insensitive_hf_and_llama_cpp_cache(tmp_path: P
     _write_minimal_gguf(llama_cache / "unsloth_DemoModel-GGUF_mmproj-BF16.gguf")
     p_llama = Preset(name="llama-cached", hf_repo="unsloth/DemoModel-GGUF:UD-Q4_K_XL")
     found_llama = resolve_preset_gguf(p_llama, cfg.hf_cache)
-    assert found_llama == llama_gguf
+    assert found_llama is not None and found_llama.samefile(llama_gguf)
 
 
 def test_web_api_exposes_exact_gguf_meta_and_enforces_real_vram_limits(tmp_path: Path) -> None:
