@@ -486,10 +486,15 @@
             </div>
 
             <div style="padding-top:12px;border-top:1px solid var(--border);margin-bottom:14px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                <span style="font-size:13px;font-weight:500;">Telegram Bot</span>
-                <div style="display:flex;align-items:center;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:13px;font-weight:500;">Telegram Bot (Asistente + Avisos)</span>
+                  <span class="tag-soft" id="notifTgLivePill" style="display:none;"></span>
+                  <a id="notifTgBotLink" class="btn btn-sm" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;">Abrir bot en Telegram</a>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <label class="switch"><input type="checkbox" id="notifTgChk" /><span class="slider"></span></label>
+                  <button type="button" class="btn btn-sm" id="detectTgBtn" title="Verifica el token, registra el menú / y detecta tu Chat ID automáticamente">Detectar Chat ID</button>
                   <button type="button" class="btn btn-sm" id="testTgBtn">Probar Telegram</button>
                 </div>
               </div>
@@ -505,8 +510,11 @@
               </div>
               <label class="chk-label" style="margin-top:10px;">
                 <input type="checkbox" id="notifTgAssistantChk" checked />
-                <span>Activar comandos por Telegram (modo asistente: /status, /models, crear tareas y MCPs; verifica si el servidor está activo)</span>
+                <span>Activar conversación y comandos por Telegram (modo Google Mini: /status, /models, /tasks, /mcps, /nueva, crear tareas/MCPs y memoria de charla)</span>
               </label>
+              <div id="notifTgHelpHint" style="font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.45;">
+                1) Crea tu bot con <strong>@BotFather</strong> y pega el token · 2) Envíale <code>/start</code> en Telegram y pulsa <strong>Detectar Chat ID</strong> · 3) Activa el interruptor y guarda.
+              </div>
             </div>
 
             <div style="padding-top:12px;border-top:1px solid var(--border);">

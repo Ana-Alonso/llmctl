@@ -2074,10 +2074,42 @@ function renderNotificationBadges() {
       : (pushOk ? 'Navegador: activo' : (perm === 'denied' ? 'Navegador: bloqueado' : 'Navegador: sin permiso'));
   }
   const tgOk = Boolean(n.telegram_enabled && n.telegram_has_token && n.telegram_chat_id);
+  const tgSt = state.telegramStatus || {};
   const tgB = $('notifTgBadge');
   if (tgB) {
-    tgB.className = `tag-soft ${tgOk ? 'ok' : ''}`;
-    tgB.textContent = tgOk ? 'Telegram: conectado' : 'Telegram: inactivo';
+    const botTag = tgSt.bot_username ? ` (@${tgSt.bot_username})` : '';
+    tgB.className = `tag-soft ${tgOk ? (tgSt.last_error ? 'warn' : 'ok') : ''}`;
+    tgB.textContent = tgOk
+      ? (tgSt.running && tgSt.last_poll_ok ? `Telegram: escuchando${botTag}` : `Telegram: conectado${botTag}`)
+      : 'Telegram: inactivo';
+  }
+  const tgPill = $('notifTgLivePill');
+  if (tgPill) {
+    if (tgSt.last_error) {
+      tgPill.style.display = 'inline-flex';
+      tgPill.className = 'tag-soft warn';
+      tgPill.textContent = `Error: ${tgSt.last_error.slice(0, 60)}`;
+    } else if (tgOk && tgSt.running && tgSt.last_poll_ok) {
+      tgPill.style.display = 'inline-flex';
+      tgPill.className = 'tag-soft ok';
+      tgPill.textContent = tgSt.bot_username ? `Escuchando @${tgSt.bot_username}` : 'Escuchando en vivo';
+    } else if (tgSt.bot_username) {
+      tgPill.style.display = 'inline-flex';
+      tgPill.className = 'tag-soft';
+      tgPill.textContent = `@${tgSt.bot_username}`;
+    } else {
+      tgPill.style.display = 'none';
+    }
+  }
+  const tgLink = $('notifTgBotLink');
+  if (tgLink) {
+    if (tgSt.bot_link) {
+      tgLink.href = tgSt.bot_link;
+      tgLink.textContent = tgSt.bot_username ? `Abrir @${tgSt.bot_username}` : 'Abrir bot en Telegram';
+      tgLink.style.display = 'inline-flex';
+    } else {
+      tgLink.style.display = 'none';
+    }
   }
   const dcOk = Boolean(n.discord_enabled && n.discord_has_webhook);
   const dcB = $('notifDcBadge');
@@ -2092,6 +2124,7 @@ async function loadNotifications() {
     const r = await fetch('/api/notifications/config');
     const d = await r.json();
     state.notifCfg = d.notifications || {};
+    state.telegramStatus = d.telegram_status || {};
     $('notifPushChk').checked = Boolean(state.notifCfg.browser_push_enabled);
     $('notifTgChk').checked = Boolean(state.notifCfg.telegram_enabled);
     if ($('notifTgAssistantChk')) {
@@ -3895,9 +3928,51 @@ $('saveNotifBtn').onclick = async () => {
   if (!r.ok) return showToast(d.error || 'Error guardando avisos', 'err');
   $('notifTgToken').value = ''; $('notifDcWebhook').value = '';
   state.notifCfg = d.notifications || {};
+  if (d.telegram_status) state.telegramStatus = d.telegram_status;
   renderNotificationBadges();
   showToast('Configuración de avisos guardada');
 };
+if ($('detectTgBtn')) {
+  $('detectTgBtn').onclick = async () => {
+    const btn = $('detectTgBtn');
+    btn.disabled = true;
+    btn.textContent = 'Detectando...';
+    try {
+      const r = await fetch('/api/notifications/telegram/detect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegram_bot_token: $('notifTgToken').value.trim(),
+          clear_webhook: true,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        return showToast(d.error || 'No se pudo verificar el bot de Telegram', 'err');
+      }
+      state.telegramStatus = {
+        ...(state.telegramStatus || {}),
+        bot_username: d.bot_username || '',
+        bot_link: d.bot_link || '',
+        stt_available: Boolean(d.stt_available),
+      };
+      if (d.detected_chat_id) {
+        $('notifTgChatId').value = d.detected_chat_id;
+        $('notifTgChk').checked = true;
+        if ($('notifTgAssistantChk')) $('notifTgAssistantChk').checked = true;
+        showToast(`Bot @${d.bot_username || 'telegram'} verificado · Chat ID detectado (${d.detected_chat_label || d.detected_chat_id}). Pulsa «Guardar avisos».`, 'ok');
+      } else {
+        showToast(`Bot @${d.bot_username || 'telegram'} verificado y menú / registrado. Envíale /start en Telegram y pulsa de nuevo Detectar Chat ID.`);
+      }
+      renderNotificationBadges();
+    } catch (_) {
+      showToast('Error al conectar con Telegram', 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Detectar Chat ID';
+    }
+  };
+}
 async function testNotifChannel(channel) {
   const payload = {
     channel,

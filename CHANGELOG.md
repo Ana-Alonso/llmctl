@@ -2,6 +2,18 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.26.0] - 2026-12-06
+
+### Added
+- **Expanded Curated MCP Connector Catalog (`mcp_client.py`)**:
+  - Added 11 curated personal, productivity, knowledge & homelab connectors (21 total): **Docker**, **n8n Workflows**, **Grafana**, **Tavily Search**, **Wikipedia**, **YouTube Resúmenes**, **Zotero Biblioteca**, **Pensamiento Estructurado**, **Reloj y Zonas Horarias**, **Google Calendar**, and **Slack**.
+- **Upgraded Telegram Conversational Assistant & Guided Setup (`telegram_bot.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added rolling multi-turn conversation memory in Telegram with `/nueva` (`/reset`, `/clear`) to start a fresh chat context.
+  - Added automatic native Telegram `/` command menu registration (`setMyCommands`) and automatic conflicting-webhook cleanup on `409 Conflict`.
+  - Added voice note (`voice` / `audio`) handling: automatically transcribes locally via `whisper-cli` / `whisper-cpp` / `whisper` (+ `ffmpeg`) when installed, or replies with a clear dictation guide instead of silently ignoring voice messages.
+  - Added live `telegram_status` daemon telemetry on `GET /api/notifications/config` and `POST /api/notifications/telegram/detect` with one-click **Detectar Chat ID** and direct bot link in the Web UI.
+  - Fixed `/mcps` status icon to recognize `connected` MCP servers cleanly.
+
 ## [0.25.0] - 2026-12-06
 
 ### Added
