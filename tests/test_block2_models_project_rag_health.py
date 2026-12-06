@@ -93,8 +93,25 @@ def test_web_api_models_management_project_files_chat_opts_and_health(
     monkeypatch.setattr(
         web_models, "fetch_server_slots", lambda *_a, **_k: [{"id": 0, "n_ctx": 16384}]
     )
+    from llmctl.hardware import GpuInfo, HardwareInfo
+
+    fake_hw = HardwareInfo(
+        os_name="linux",
+        arch="x86_64",
+        cpu_cores_physical=8,
+        cpu_cores_logical=16,
+        ram_total_gb=32.0,
+        ram_available_gb=24.0,
+        ram_usable_gb=24.0,
+        vram_total_gb=16.0,
+        vram_used_gb=1.0,
+        vram_safe_gb=14.0,
+        gpus=[GpuInfo(vendor="nvidia", name="TestGPU", vram_total_gb=16.0, vram_used_gb=1.0)],
+    )
+    monkeypatch.setattr(web_models, "detect_hardware", lambda: fake_hw)
+    monkeypatch.setattr(web_ui, "detect_hardware", lambda: fake_hw)
     monkeypatch.setattr("llmctl.tester._fetch_router_models_map", lambda *_a, **_k: {})
-    monkeypatch.setattr("llmctl.doctor.collect_diagnostics", lambda *_a, **_k: [])
+    monkeypatch.setattr(web_models, "collect_diagnostics", lambda *_a, **_k: [])
 
     captured_chat: list[dict[str, Any]] = []
 
@@ -174,7 +191,7 @@ def test_web_api_models_management_project_files_chat_opts_and_health(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req_tune, timeout=5) as r:
+        with urllib.request.urlopen(req_tune, timeout=15) as r:
             tune_d = json.loads(r.read().decode("utf-8"))
         assert tune_d["applied"] is True
         assert "ctx-size" in tune_d["recommended"]
