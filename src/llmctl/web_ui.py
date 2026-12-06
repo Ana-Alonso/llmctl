@@ -147,13 +147,14 @@ from llmctl.scheduler import (
 )
 from llmctl.service.base import (
     build_server_argv,
+    list_router_models,
     load_model_via_api,
     try_api_unload,
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
 from llmctl.tester import list_deep_research_models
-from llmctl.troubleshoot import format_error_with_hint
+from llmctl.troubleshoot import simplify_error_message
 from llmctl.ui import Console
 from llmctl.user_context import (
     add_user_fact,
@@ -296,6 +297,39 @@ class WebUIState:
         ] = OrderedDict()
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
         self._sessions: dict[str, float] = {}
+        self._model_vram_gb: dict[str, float] = {}
+
+    def record_model_vram(
+        self,
+        alias: str,
+        vram_gb: float | None,
+        *,
+        active_loaded: list[str] | None = None,
+    ) -> None:
+        with self._lock:
+            if active_loaded is not None:
+                active_set = set(active_loaded)
+                self._model_vram_gb = {
+                    k: v for k, v in self._model_vram_gb.items() if k in active_set
+                }
+            if alias and vram_gb is not None and vram_gb > 0:
+                self._model_vram_gb[alias] = round(vram_gb, 2)
+
+    def clear_model_vram(self, alias: str = "") -> None:
+        with self._lock:
+            if alias:
+                self._model_vram_gb.pop(alias, None)
+            else:
+                self._model_vram_gb.clear()
+
+    def get_model_vram_map(self, active_loaded: list[str] | None = None) -> dict[str, float]:
+        with self._lock:
+            if active_loaded is not None:
+                active_set = set(active_loaded)
+                self._model_vram_gb = {
+                    k: v for k, v in self._model_vram_gb.items() if k in active_set
+                }
+            return dict(self._model_vram_gb)
 
     def login_required(self) -> bool:
         return bool(self.config.homelab_require_login and self.config.homelab_password_hash)
@@ -645,6 +679,39 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if not self._require_auth(path):
                 return
 
+            if path == "/api/vram":
+                hw = _compact_hardware_vram()
+                reachable, rows = list_router_models(state.config, timeout=1.5)
+                models_status: dict[str, str] = {}
+                loaded_models: list[str] = []
+                for row in rows:
+                    mid = str(row.get("id") or "").strip()
+                    st = str(row.get("status") or "").strip().lower()
+                    if mid:
+                        models_status[mid] = st
+                        if st == "loaded":
+                            loaded_models.append(mid)
+                vram_map = state.get_model_vram_map(loaded_models)
+                used_gb = hw.get("vram_used_gb")
+                if (
+                    len(loaded_models) == 1
+                    and loaded_models[0] not in vram_map
+                    and isinstance(used_gb, (int, float))
+                    and used_gb > 0
+                ):
+                    vram_map[loaded_models[0]] = round(float(used_gb), 2)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "hardware": hw,
+                        "server_reachable": reachable,
+                        "loaded_models": loaded_models,
+                        "models_status": models_status,
+                        "model_vram_gb": vram_map,
+                    },
+                )
+                return
+
             if path == "/api/config":
                 reachable, _ = check_json_endpoint(
                     state.config.health_url, token=state.config.api_key, timeout=1.5
@@ -652,8 +719,25 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 models = list_deep_research_models(
                     state.config, check_hf=False, check_router=reachable
                 )
+                hw = _compact_hardware_vram()
+                loaded_aliases = [m.alias for m in models if m.router_status == "loaded"]
+                vram_map = state.get_model_vram_map(loaded_aliases)
+                used_gb = hw.get("vram_used_gb")
+                if (
+                    len(loaded_aliases) == 1
+                    and loaded_aliases[0] not in vram_map
+                    and isinstance(used_gb, (int, float))
+                    and used_gb > 0
+                ):
+                    vram_map[loaded_aliases[0]] = round(float(used_gb), 2)
                 hybrid_models, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
-                all_models = [m.to_dict() for m in models] + hybrid_models
+                all_models: list[dict[str, object]] = []
+                for m in models:
+                    md = m.to_dict()
+                    if m.router_status == "loaded" and m.alias in vram_map:
+                        md["vram_gb"] = vram_map[m.alias]
+                    all_models.append(md)
+                all_models.extend(hybrid_models)
                 default_alias = state.default_model or (
                     str(all_models[0]["alias"]) if all_models else ""
                 )
@@ -672,7 +756,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "upstream_url": state.upstream_url,
                         "proxy_enabled": state.proxy_enabled,
                         "server_reachable": reachable,
-                        "hardware": _compact_hardware_vram(),
+                        "hardware": hw,
+                        "loaded_models": loaded_aliases,
+                        "model_vram_gb": vram_map,
                         "homelab": {
                             "enabled": state.config.homelab_enabled,
                             "require_login": state.login_required(),
@@ -1152,20 +1238,38 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/models/load":
                 alias = str(body.get("model") or "").strip()
                 if not alias:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model alias"})
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta el alias del modelo."})
                     return
+                before_hw = _compact_hardware_vram()
+                before_used = before_hw.get("vram_used_gb")
                 infer_cfg, infer_model, _ = resolve_inference_target(state.config, alias)
                 ok, detail = load_model_via_api(
                     infer_cfg, infer_model, timeout=300.0, requester=request_json
                 )
+                after_hw = _compact_hardware_vram()
+                after_used = after_hw.get("vram_used_gb")
+                _, rows = list_router_models(state.config, timeout=1.5)
+                loaded_now = [
+                    str(r["id"]) for r in rows if str(r.get("status") or "").lower() == "loaded"
+                ]
+                model_vram: float | None = None
+                if ok and isinstance(after_used, (int, float)) and after_used > 0:
+                    if isinstance(before_used, (int, float)) and after_used > before_used + 0.15:
+                        model_vram = round(float(after_used - before_used), 2)
+                    elif len(loaded_now) <= 1:
+                        model_vram = round(float(after_used), 2)
+                    state.record_model_vram(alias, model_vram, active_loaded=loaded_now)
+                clean_detail = detail if ok else simplify_error_message(detail)
                 self._send_json(
                     HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
                     {
                         "ok": ok,
                         "model": alias,
-                        "detail": detail,
-                        **({} if ok else {"error": detail}),
-                        "hardware": _compact_hardware_vram(),
+                        "detail": clean_detail,
+                        **({} if ok else {"error": clean_detail}),
+                        "hardware": after_hw,
+                        "model_vram_gb": model_vram,
+                        "loaded_models": loaded_now,
                     },
                 )
                 return
@@ -1175,23 +1279,40 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 alias = str(body.get("model") or "").strip()
                 if unload_all or not alias:
                     ok, detail = try_api_unload(state.config, timeout=20.0)
+                    if ok:
+                        state.clear_model_vram()
+                    clean_detail = detail if ok else simplify_error_message(detail)
                     self._send_json(
                         HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
-                        {"ok": ok, "detail": detail, "hardware": _compact_hardware_vram()},
+                        {
+                            "ok": ok,
+                            "detail": clean_detail,
+                            **({} if ok else {"error": clean_detail}),
+                            "hardware": _compact_hardware_vram(),
+                            "loaded_models": [],
+                        },
                     )
                     return
                 infer_cfg, infer_model, _ = resolve_inference_target(state.config, alias)
                 ok, detail = unload_model_via_api(
                     infer_cfg, infer_model, timeout=20.0, requester=request_json
                 )
+                if ok:
+                    state.clear_model_vram(alias)
+                _, rows = list_router_models(state.config, timeout=1.5)
+                loaded_now = [
+                    str(r["id"]) for r in rows if str(r.get("status") or "").lower() == "loaded"
+                ]
+                clean_detail = detail if ok else simplify_error_message(detail)
                 self._send_json(
                     HTTPStatus.OK if ok else HTTPStatus.BAD_GATEWAY,
                     {
                         "ok": ok,
                         "model": alias,
-                        "detail": detail,
-                        **({} if ok else {"error": detail}),
+                        "detail": clean_detail,
+                        **({} if ok else {"error": clean_detail}),
                         "hardware": _compact_hardware_vram(),
+                        "loaded_models": loaded_now,
                     },
                 )
                 return
@@ -1720,19 +1841,32 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self._send_sse_headers()
 
             try:
-                # Auto-chunk / rolling SQLite summary if prompt/history exceeds model ctx_size
-                def _on_ctx_progress(step: int, total: int, label: str) -> None:
-                    self._write_sse("status", {"step": step, "total": total, "message": label})
+                client_disconnected = False
 
+                def _is_client_gone() -> bool:
+                    nonlocal client_disconnected
+                    if client_disconnected:
+                        return True
+                    try:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        client_disconnected = True
+                    return client_disconnected
+
+                # Silent auto-compaction/chunking ONLY if real token count exceeds model ctx_size
                 messages, _ctx_info = fit_messages_to_context(
                     infer_cfg,
                     model=infer_model,
                     messages=messages,
                     tools=mcp_tools or None,
                     conv_id="" if ephemeral else conv_id,
-                    on_progress=_on_ctx_progress,
+                    on_progress=None,
+                    cancel_check=_is_client_gone,
                     requester=request_json,
                 )
+                if client_disconnected:
+                    return
 
                 if mcp_tools:
                     for _ in range(4):
@@ -1905,7 +2039,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
                     threading.Thread(target=_learn_bg, daemon=True).start()
             except HttpError as exc:
-                self._write_sse("error", {"message": format_error_with_hint(str(exc))})
+                self._write_sse("error", {"message": simplify_error_message(str(exc))})
 
         def _handle_schedule_create(self, body: dict[str, Any]) -> None:
             preset = str(body.get("preset") or "daily").strip().lower()

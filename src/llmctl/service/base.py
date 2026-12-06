@@ -14,6 +14,7 @@ from typing import Any, TextIO
 from llmctl.config import AppConfig
 from llmctl.http_client import HttpError, check_json_endpoint, request_json
 from llmctl.i18n import tr
+from llmctl.troubleshoot import simplify_error_message
 
 
 @dataclass
@@ -204,13 +205,48 @@ def load_model_via_api(
     timeout: float | None = 300.0,
     requester: Callable[..., Any] | None = None,
 ) -> tuple[bool, str]:
-    """Load a specific model preset into VRAM via router `/models/load` (with 1-token fallback)."""
+    """Load a specific model preset into VRAM via router `/models/load` (auto-swapping on limit)."""
     req_fn = request_json if requester is None else requester
     target = alias.strip()
     if not target:
         return False, tr("Falta el alias del modelo.", "Missing model alias.")
 
     load_url = f"{config.api_root}/models/load"
+    unload_url = f"{config.api_root}/models/unload"
+
+    def _evict_other_loaded() -> int:
+        evicted = 0
+        try:
+            data = req_fn(config.router_models_url, token=config.api_key, timeout=5.0)
+        except (HttpError, ValueError, OSError):
+            return 0
+        entries = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return 0
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            status_obj = item.get("status")
+            status_val = (
+                str(status_obj.get("value") if isinstance(status_obj, dict) else status_obj or "")
+                .strip()
+                .lower()
+            )
+            if mid and mid != target and status_val in {"loaded", "loading"}:
+                try:
+                    req_fn(
+                        unload_url,
+                        method="POST",
+                        payload={"model": mid},
+                        token=config.api_key,
+                        timeout=20.0,
+                    )
+                    evicted += 1
+                except (HttpError, OSError):
+                    pass
+        return evicted
+
     try:
         req_fn(
             load_url,
@@ -225,6 +261,27 @@ def load_model_via_api(
             m=target,
         )
     except HttpError as exc:
+        err_low = f"{exc} {exc.body}".lower()
+        # Router enforces --models-max (default 1): auto-unload other models and retry once
+        if "model limit reached" in err_low:
+            if _evict_other_loaded() > 0:
+                try:
+                    req_fn(
+                        load_url,
+                        method="POST",
+                        payload={"model": target},
+                        token=config.api_key,
+                        timeout=timeout,
+                    )
+                    return True, tr(
+                        "Modelo {m} cargado en VRAM.",
+                        "Model {m} loaded into VRAM.",
+                        m=target,
+                    )
+                except HttpError as exc_retry:
+                    return False, simplify_error_message(str(exc_retry))
+            return False, simplify_error_message(str(exc))
+
         if exc.status in {404, 405, 501}:
             try:
                 req_fn(
@@ -245,8 +302,8 @@ def load_model_via_api(
                     m=target,
                 )
             except HttpError as exc2:
-                return False, str(exc2)
-        return False, str(exc)
+                return False, simplify_error_message(str(exc2))
+        return False, simplify_error_message(str(exc))
 
 
 def unload_model_via_api(
@@ -272,12 +329,12 @@ def unload_model_via_api(
             timeout=timeout,
         )
         return True, tr(
-            "Modelo {m} descargado de VRAM.",
+            "Modelo {m} liberado de VRAM.",
             "Model {m} unloaded from VRAM.",
             m=target,
         )
     except HttpError as exc:
-        return False, str(exc)
+        return False, simplify_error_message(str(exc))
 
 
 def try_api_unload(config: AppConfig, *, timeout: float = 5.0) -> tuple[bool, str]:

@@ -1,4 +1,4 @@
-"""Self-contained dark studio SPA frontend & SVG favicon for `llmctl web` (zero build / zero deps)."""
+"""Self-contained light/dark studio SPA frontend & SVG logo for `llmctl web` (zero build / zero deps)."""
 
 from __future__ import annotations
 
@@ -6,53 +6,142 @@ FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
     "<defs>"
     '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
-    '<stop offset="0%" stop-color="#172038"/>'
-    '<stop offset="100%" stop-color="#09090d"/>'
+    '<stop offset="0%" stop-color="#151b2e"/>'
+    '<stop offset="100%" stop-color="#0b0e17"/>'
     "</linearGradient>"
-    '<linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">'
-    '<stop offset="0%" stop-color="#93c5fd"/>'
-    '<stop offset="100%" stop-color="#3b82f6"/>'
+    '<linearGradient id="hex" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#818cf8"/>'
+    '<stop offset="52%" stop-color="#3b82f6"/>'
+    '<stop offset="100%" stop-color="#22d3ee"/>'
     "</linearGradient>"
     "</defs>"
     '<rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)" '
-    'stroke="#60a5fa" stroke-opacity="0.45" stroke-width="2.5"/>'
-    '<path d="M35 12L17 35h13l-2 17 19-24H34l1-16z" fill="url(#bolt)"/>'
+    'stroke="#60a5fa" stroke-opacity="0.38" stroke-width="2"/>'
+    '<polygon points="32,11 50,21.5 50,42.5 32,53 14,42.5 14,21.5" '
+    'fill="none" stroke="url(#hex)" stroke-width="3.2" stroke-linejoin="round"/>'
+    '<path d="M32 11v13M50 21.5l-11 6.5M14 21.5l11 6.5M32 53V40M50 42.5L39 36M14 42.5L25 36" '
+    'stroke="url(#hex)" stroke-width="2.2" stroke-linecap="round" opacity="0.85"/>'
+    '<circle cx="32" cy="32" r="7.2" fill="url(#hex)"/>'
+    '<circle cx="32" cy="32" r="3" fill="#f8fafc"/>'
     "</svg>"
 )
 
 SPA_HTML = r"""<!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>llmctl</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('llmctl_theme');
+    var pref = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', saved === 'light' || saved === 'dark' ? saved : pref);
+  } catch (_) {}
+})();
+</script>
 <style>
   :root {
-    --bg: #09090b;
-    --bg-elev: #111114;
-    --bg-surface: #16161b;
-    --bg-hover: #1e1e26;
-    --bg-active: #252530;
+    --bg: #0b0d12;
+    --bg-elev: #111520;
+    --bg-surface: #171c29;
+    --bg-hover: #1f2638;
+    --bg-active: #273047;
+    --bg-pop: #141926;
+    --bg-glass: rgba(11, 13, 18, 0.78);
+    --bg-footer: rgba(0, 0, 0, 0.22);
+    --bg-overlay: rgba(8, 10, 16, 0.94);
+    --surface-tint: rgba(255, 255, 255, 0.045);
+    --surface-tint-strong: rgba(255, 255, 255, 0.08);
+    --scroll-thumb: rgba(255, 255, 255, 0.12);
     --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.16);
-    --text: #f4f4f6;
-    --text-soft: #b8b8c4;
-    --muted: #7b7b8a;
-    --accent: #6ea8fe;
+    --text: #f3f5fa;
+    --text-body: #e2e7f2;
+    --text-soft: #b3bdd2;
+    --muted: #7c87a0;
+    --heading-accent: #dbeafe;
+    --accent: #60a5fa;
     --accent-solid: #3b82f6;
+    --accent-hover: #2563eb;
+    --accent-2: #818cf8;
     --accent-bg: rgba(59, 130, 246, 0.14);
     --ok: #34d399;
-    --ok-bg: rgba(52, 211, 153, 0.12);
+    --ok-bg: rgba(52, 211, 153, 0.13);
     --warn: #fbbf24;
-    --warn-bg: rgba(251, 191, 36, 0.12);
+    --warn-bg: rgba(251, 191, 36, 0.13);
+    --warn-text: #fde68a;
     --err: #f87171;
-    --err-bg: rgba(248, 113, 113, 0.12);
+    --err-bg: rgba(248, 113, 113, 0.13);
+    --err-text: #fecaca;
+    --code-bg: #0c101a;
+    --code-inline-bg: rgba(255, 255, 255, 0.07);
+    --send-bg: #f3f5fa;
+    --send-fg: #0b0d12;
+    --send-bg-hover: #ffffff;
+    --brand-grad: linear-gradient(145deg, #1b2440, #0f1320);
+    --shadow-composer: 0 12px 36px rgba(0, 0, 0, 0.42);
+    --shadow-composer-focus: 0 14px 40px rgba(0, 0, 0, 0.52), 0 0 0 3px rgba(59, 130, 246, 0.12);
+    --shadow-pop: 0 20px 50px rgba(0, 0, 0, 0.65);
+    --shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.55);
+    --bg-glow-1: rgba(59, 130, 246, 0.12);
+    --bg-glow-2: rgba(129, 140, 248, 0.08);
+    --drag-bg: #1a2133;
     --ease: cubic-bezier(0.16, 1, 0.3, 1);
     --radius-lg: 20px;
     --radius-md: 12px;
     --font-sans: "Plus Jakarta Sans", "SF Pro Display", "Segoe UI Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html[data-theme="light"] {
+    --bg: #f5f7fc;
+    --bg-elev: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-hover: #eef2fa;
+    --bg-active: #e2eaf8;
+    --bg-pop: #ffffff;
+    --bg-glass: rgba(245, 247, 252, 0.84);
+    --bg-footer: rgba(15, 23, 42, 0.025);
+    --bg-overlay: rgba(241, 245, 252, 0.94);
+    --surface-tint: rgba(15, 23, 42, 0.04);
+    --surface-tint-strong: rgba(15, 23, 42, 0.08);
+    --scroll-thumb: rgba(15, 23, 42, 0.16);
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.17);
+    --text: #0f172a;
+    --text-body: #1e293b;
+    --text-soft: #475569;
+    --muted: #64748b;
+    --heading-accent: #1d4ed8;
+    --accent: #2563eb;
+    --accent-solid: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-2: #4f46e5;
+    --accent-bg: rgba(37, 99, 235, 0.10);
+    --ok: #059669;
+    --ok-bg: rgba(5, 150, 105, 0.11);
+    --warn: #d97706;
+    --warn-bg: rgba(217, 119, 6, 0.11);
+    --warn-text: #92400e;
+    --err: #dc2626;
+    --err-bg: rgba(220, 38, 38, 0.09);
+    --err-text: #991b1b;
+    --code-bg: #f1f5f9;
+    --code-inline-bg: rgba(15, 23, 42, 0.06);
+    --send-bg: #0f172a;
+    --send-fg: #ffffff;
+    --send-bg-hover: #1e293b;
+    --brand-grad: linear-gradient(145deg, #eff6ff, #e0e7ff);
+    --shadow-composer: 0 10px 28px rgba(15, 23, 42, 0.08);
+    --shadow-composer-focus: 0 12px 34px rgba(37, 99, 235, 0.12), 0 0 0 3px rgba(37, 99, 235, 0.10);
+    --shadow-pop: 0 18px 44px rgba(15, 23, 42, 0.14);
+    --shadow-toast: 0 10px 28px rgba(15, 23, 42, 0.14);
+    --bg-glow-1: rgba(37, 99, 235, 0.07);
+    --bg-glow-2: rgba(79, 70, 229, 0.06);
+    --drag-bg: #eff6ff;
   }
 
   * { box-sizing: border-box; }
@@ -61,12 +150,13 @@ SPA_HTML = r"""<!DOCTYPE html>
     font-family: var(--font-sans);
     color: var(--text);
     background:
-      radial-gradient(62% 45% at 58% -8%, rgba(59, 130, 246, 0.11), transparent 72%),
-      radial-gradient(40% 35% at 15% 105%, rgba(99, 102, 241, 0.06), transparent 70%),
+      radial-gradient(62% 45% at 58% -8%, var(--bg-glow-1), transparent 72%),
+      radial-gradient(40% 35% at 15% 105%, var(--bg-glow-2), transparent 70%),
       var(--bg);
     display: flex;
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    transition: background-color .24s var(--ease), color .2s ease;
   }
 
   svg.ic { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
@@ -97,11 +187,14 @@ SPA_HTML = r"""<!DOCTYPE html>
   .sb-top { padding: 15px 14px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
   .brand-mark {
-    width: 26px; height: 26px; border-radius: 8px;
-    background: linear-gradient(145deg, #1d2742, #111118);
-    border: 1px solid rgba(110,168,254,0.35);
+    width: 28px; height: 28px; border-radius: 9px;
+    background: var(--brand-grad);
+    border: 1px solid rgba(96, 165, 250, 0.36);
     display: grid; place-items: center; color: var(--accent);
+    box-shadow: 0 2px 10px rgba(59, 130, 246, 0.14);
+    transition: transform .22s var(--ease), box-shadow .22s ease;
   }
+  .brand:hover .brand-mark { transform: rotate(8deg) scale(1.04); }
   .icon-btn {
     width: 30px; height: 30px; border-radius: 8px; border: 1px solid transparent;
     background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center;
@@ -123,7 +216,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .sb-scroll { flex: 1; overflow-y: auto; padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 16px; }
   .sb-scroll::-webkit-scrollbar, .feed::-webkit-scrollbar, .view-scroll::-webkit-scrollbar { width: 6px; }
   .sb-scroll::-webkit-scrollbar-thumb, .feed::-webkit-scrollbar-thumb, .view-scroll::-webkit-scrollbar-thumb {
-    background: rgba(255,255,255,0.1); border-radius: 99px;
+    background: var(--scroll-thumb); border-radius: 99px;
   }
 
   .sb-section-title {
@@ -142,7 +235,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .sb-section-body.collapsed { display: none; }
   .sb-more-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
   .sb-more-btn {
-    flex: 1; background: rgba(255,255,255,0.03); border: 1px solid var(--border); color: var(--text-soft);
+    flex: 1; background: var(--surface-tint); border: 1px solid var(--border); color: var(--text-soft);
     border-radius: 8px; padding: 5px 8px; font-size: 11.5px; cursor: pointer; text-align: center;
     transition: background .14s ease, color .14s ease, border-color .14s ease;
   }
@@ -161,7 +254,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .collapsible-filter.open { max-height: 46px; opacity: 1; margin-bottom: 7px; }
   .count-pill {
     font-family: var(--font-mono); font-size: 10px; padding: 1px 6px; border-radius: 99px;
-    background: rgba(255,255,255,0.06); color: var(--text-soft);
+    background: var(--surface-tint); color: var(--text-soft);
   }
   .count-pill.ok { background: var(--ok-bg); color: var(--ok); }
   .notif-dot {
@@ -182,10 +275,10 @@ SPA_HTML = r"""<!DOCTYPE html>
   .model-row.locked { opacity: 0.42; }
   .model-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .model-name-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: #52525b; transition: background .25s ease, box-shadow .25s ease; }
-  .status-dot.loaded { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.6); }
-  .status-dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(251, 191, 36, 0.6); }
-  .status-dot.err { background: var(--err); box-shadow: 0 0 8px rgba(248, 113, 113, 0.5); }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted); opacity: 0.55; transition: background .25s ease, box-shadow .25s ease, opacity .25s ease; }
+  .status-dot.loaded { background: var(--ok); opacity: 1; box-shadow: 0 0 8px rgba(52, 211, 153, 0.55); }
+  .status-dot.warn { background: var(--warn); opacity: 1; box-shadow: 0 0 8px rgba(251, 191, 36, 0.55); }
+  .status-dot.err { background: var(--err); opacity: 1; box-shadow: 0 0 8px rgba(248, 113, 113, 0.5); }
   .status-dot.pulse { animation: pulseDot 1.6s ease-in-out infinite; }
   .model-row-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
   .vram-head {
@@ -194,15 +287,25 @@ SPA_HTML = r"""<!DOCTYPE html>
   }
   .vram-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-soft); }
   .vram-gpu { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 215px; font-weight: 500; }
-  .vram-bar { height: 5px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
-  .vram-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--ok), var(--accent-solid)); transition: width .35s var(--ease); }
+  .vram-bar { height: 6px; border-radius: 99px; background: var(--surface-tint-strong); overflow: hidden; }
+  .vram-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--ok), var(--accent-solid)); transition: width .42s var(--ease); }
   .vram-fill.high { background: linear-gradient(90deg, var(--warn), var(--err)); }
+  .vram-fill.loading { background: linear-gradient(90deg, var(--accent-solid), var(--ok), var(--accent-2)); background-size: 200% 100%; animation: shimmerBar 1.4s linear infinite; }
   .vram-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+  .vram-live-pill {
+    display: none; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 99px;
+    background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-soft);
+    font-family: var(--font-mono); font-size: 11px; cursor: pointer;
+    transition: background .16s ease, border-color .16s ease, color .16s ease;
+  }
+  .vram-live-pill.show { display: inline-flex; }
+  .vram-live-pill:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text); }
+  .vram-live-pill.busy { border-color: rgba(52, 211, 153, 0.35); }
   .vram-btn {
-    border: 1px solid var(--border-strong); background: rgba(255,255,255,0.04); color: var(--text-soft);
+    border: 1px solid var(--border-strong); background: var(--surface-tint); color: var(--text-soft);
     border-radius: 7px; padding: 2.5px 8px; font-size: 11px; font-weight: 500; cursor: pointer;
     display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
-    transition: background .14s ease, color .14s ease, border-color .14s ease;
+    transition: background .16s ease, color .16s ease, border-color .16s ease, transform .14s var(--ease);
   }
   .vram-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
   .vram-btn.load { color: var(--ok); border-color: rgba(52,211,153,0.3); background: var(--ok-bg); }
@@ -215,12 +318,12 @@ SPA_HTML = r"""<!DOCTYPE html>
   .model-caps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
   .cap-mini {
     display: inline-flex; align-items: center; gap: 3px; font-size: 10px; padding: 1.5px 6px;
-    border-radius: 6px; background: rgba(255,255,255,0.045); color: var(--text-soft);
-    border: 1px solid rgba(255,255,255,0.05);
+    border-radius: 6px; background: var(--surface-tint); color: var(--text-soft);
+    border: 1px solid var(--border);
   }
-  .cap-mini.off { color: #52525c; background: transparent; border-color: transparent; text-decoration: line-through; }
-  .cap-mini.meta { color: var(--accent); background: rgba(110,168,254,0.08); border-color: rgba(110,168,254,0.18); font-family: var(--font-mono); }
-  .cap-mini.code { color: #c4b5fd; background: rgba(167,139,250,0.1); border-color: rgba(167,139,250,0.2); }
+  .cap-mini.off { color: var(--muted); opacity: 0.45; background: transparent; border-color: transparent; text-decoration: line-through; }
+  .cap-mini.meta { color: var(--accent); background: var(--accent-bg); border-color: rgba(96, 165, 250, 0.22); font-family: var(--font-mono); }
+  .cap-mini.code { color: var(--accent-2); background: rgba(129, 140, 248, 0.12); border-color: rgba(129, 140, 248, 0.24); }
 
   .search-wrap { position: relative; margin-bottom: 6px; }
   .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
@@ -251,7 +354,7 @@ SPA_HTML = r"""<!DOCTYPE html>
 
   .sb-footer {
     border-top: 1px solid var(--border); padding: 11px 14px; font-size: 11.5px; color: var(--muted);
-    display: flex; flex-direction: column; gap: 5px; background: rgba(0,0,0,0.18);
+    display: flex; flex-direction: column; gap: 5px; background: var(--bg-footer);
   }
   .sb-server-line { display: flex; align-items: center; gap: 7px; }
   .sb-server-line code { font-family: var(--font-mono); font-size: 11px; color: var(--text-soft); }
@@ -265,7 +368,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     border-bottom: 1px solid transparent; flex-shrink: 0; transition: border-color .2s ease, background .2s ease;
   }
   main:not(.empty-state) .topbar, main.subview .topbar {
-    border-bottom-color: var(--border); background: rgba(9,9,11,0.74); backdrop-filter: blur(10px);
+    border-bottom-color: var(--border); background: var(--bg-glass); backdrop-filter: blur(12px);
   }
   .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; }
   .mode-indicator {
@@ -300,14 +403,34 @@ SPA_HTML = r"""<!DOCTYPE html>
   }
 
   /* Messages & Streaming continuity */
-  .msg { margin-bottom: 18px; line-height: 1.66; animation: fadeUp .24s var(--ease); }
+  .msg { margin-bottom: 18px; line-height: 1.66; animation: msgIn .32s var(--ease); }
+  .msg-user-wrap { display: flex; flex-direction: column; align-items: flex-end; margin-bottom: 18px; animation: msgIn .28s var(--ease); }
+  .msg-user-wrap .msg.user { margin-bottom: 0; }
   .msg.user {
     background: var(--bg-surface); border: 1px solid var(--border);
-    padding: 12px 16px; border-radius: 16px; max-width: 78%; margin-left: auto;
-    font-size: 14.5px; white-space: pre-wrap;
+    padding: 12px 16px; border-radius: 18px 18px 6px 18px; max-width: 78%; margin-left: auto;
+    font-size: 14.5px; white-space: pre-wrap; box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+    transition: border-color .18s ease, background-color .2s ease;
   }
+  .msg-actions {
+    display: flex; align-items: center; gap: 4px; margin-top: 5px;
+    opacity: 0; transform: translateY(-2px); pointer-events: none;
+    transition: opacity .18s var(--ease), transform .18s var(--ease);
+  }
+  .msg-user-wrap:hover .msg-actions, .msg-user-wrap:focus-within .msg-actions,
+  .msg.assistant:hover .msg-actions, .msg.assistant:focus-within .msg-actions {
+    opacity: 1; transform: translateY(0); pointer-events: auto;
+  }
+  .msg-act-btn {
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted);
+    border-radius: 8px; padding: 3px 8px; font-size: 11px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px;
+    transition: background .14s ease, color .14s ease, border-color .14s ease, transform .14s var(--ease);
+  }
+  .msg-act-btn:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border-strong); }
   .msg.assistant { padding: 4px 4px 12px; font-size: 14.5px; }
   .msg-role-bar { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .msg-stopped-tag { font-size: 11px; color: var(--muted); font-style: italic; margin-top: 6px; }
   .typing-dots { display: inline-flex; align-items: center; gap: 4px; padding: 4px 2px; }
   .typing-dots span {
     width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.35;
@@ -344,8 +467,8 @@ SPA_HTML = r"""<!DOCTYPE html>
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     padding: 8px 12px; border-radius: 10px; font-size: 12.5px; background: var(--bg-surface); border: 1px solid var(--border);
   }
-  .dr-cap-bar.err { background: var(--err-bg); border-color: rgba(248,113,113,0.35); color: #fecaca; }
-  .dr-cap-bar.warn { background: var(--warn-bg); border-color: rgba(251,191,36,0.38); color: #fde68a; }
+  .dr-cap-bar.err { background: var(--err-bg); border-color: rgba(248,113,113,0.35); color: var(--err-text); }
+  .dr-cap-bar.warn { background: var(--warn-bg); border-color: rgba(251,191,36,0.38); color: var(--warn-text); }
   .dr-cap-pills { display: flex; gap: 6px; flex-wrap: wrap; }
   .cap-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); }
   .cap-pill.ok { color: var(--ok); background: var(--ok-bg); border-color: rgba(52,211,153,0.28); }
@@ -363,7 +486,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     display: flex; flex-direction: column; align-items: center; gap: 1px;
   }
   .rigor-step span.num { font-family: var(--font-mono); font-size: 10px; opacity: .7; }
-  .rigor-step:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .rigor-step:hover { color: var(--text); background: var(--surface-tint); }
   .rigor-step.active { background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px rgba(110,168,254,0.35); }
 
   .dr-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-soft); }
@@ -396,12 +519,12 @@ SPA_HTML = r"""<!DOCTYPE html>
   .composer {
     background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
     padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 10px;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
-    transition: border-color .18s ease, box-shadow .2s ease, background .18s ease;
+    box-shadow: var(--shadow-composer);
+    transition: border-color .18s ease, box-shadow .22s var(--ease), background-color .2s ease;
   }
-  .composer:focus-within { border-color: rgba(110, 168, 254, 0.45); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.52), 0 0 0 3px rgba(59, 130, 246, 0.08); }
-  .composer.dragover { border-color: var(--accent); background: #191d28; }
-  .composer.temp-mode { border-style: dashed; border-color: rgba(251,191,36,0.45); }
+  .composer:focus-within { border-color: rgba(96, 165, 250, 0.48); box-shadow: var(--shadow-composer-focus); }
+  .composer.dragover { border-color: var(--accent); background: var(--drag-bg); }
+  .composer.temp-mode { border-style: dashed; border-color: rgba(251,191,36,0.5); }
 
   textarea#promptInput {
     width: 100%; background: transparent; border: none; color: var(--text); resize: none;
@@ -413,7 +536,7 @@ SPA_HTML = r"""<!DOCTYPE html>
 
   .tool-pill {
     height: 32px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--border);
-    background: rgba(255,255,255,0.03); color: var(--text-soft); font-size: 12.5px; font-weight: 500;
+    background: var(--surface-tint); color: var(--text-soft); font-size: 12.5px; font-weight: 500;
     cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: .16s var(--ease);
   }
   .tool-pill:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border-strong); }
@@ -429,17 +552,19 @@ SPA_HTML = r"""<!DOCTYPE html>
   .model-trigger .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .send-btn {
-    width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--text); color: #09090b;
-    cursor: pointer; display: grid; place-items: center; transition: transform .16s var(--ease), background .16s ease; flex-shrink: 0;
+    width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--send-bg); color: var(--send-fg);
+    cursor: pointer; display: grid; place-items: center; transition: transform .18s var(--ease), background .18s ease, box-shadow .18s ease; flex-shrink: 0;
   }
-  .send-btn:hover { background: #fff; transform: translateY(-1px); }
+  .send-btn:hover { background: var(--send-bg-hover); transform: translateY(-1px); }
+  .send-btn.stop { background: var(--err); color: #ffffff; box-shadow: 0 0 0 4px var(--err-bg); animation: pulseSoft 1.5s ease-in-out infinite; }
+  .send-btn.stop:hover { background: #ef4444; transform: scale(1.04); }
   .send-btn:disabled { opacity: .35; cursor: not-allowed; transform: none; }
 
   .popover {
-    position: absolute; bottom: 74px; z-index: 40; background: #141419;
+    position: absolute; bottom: 74px; z-index: 40; background: var(--bg-pop);
     border: 1px solid var(--border-strong); border-radius: 14px; padding: 6px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65); display: none; transform-origin: bottom center;
-    animation: springPop .18s var(--ease);
+    box-shadow: var(--shadow-pop); display: none; transform-origin: bottom center;
+    animation: springPop .2s var(--ease);
   }
   .popover.open { display: block; }
   .tools-popover { left: 24px; width: 268px; }
@@ -455,7 +580,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .pop-item.soon:hover { background: none; }
   .pop-item-left { display: flex; align-items: center; gap: 9px; }
   .pop-sep { height: 1px; background: var(--border); margin: 5px 4px; }
-  .tag-soft { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: rgba(255,255,255,0.06); color: var(--muted); }
+  .tag-soft { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: var(--surface-tint); color: var(--muted); }
   .tag-soft.on { background: var(--accent-bg); color: var(--accent); }
   .tag-soft.ok { background: var(--ok-bg); color: var(--ok); }
   .tag-soft.warn { background: var(--warn-bg); color: var(--warn); }
@@ -509,14 +634,15 @@ SPA_HTML = r"""<!DOCTYPE html>
   }
   .tool-more-btn:hover { background: rgba(59,130,246,0.24); color: #fff; }
   .err-box {
-    margin-top: 8px; padding: 9px 11px; border-radius: 10px; font-size: 12px; line-height: 1.5;
-    background: var(--err-bg); border: 1px solid rgba(248,113,113,0.34); color: #fecaca;
-    white-space: pre-wrap; word-break: break-word;
+    margin-top: 8px; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.48;
+    background: var(--err-bg); border: 1px solid rgba(248,113,113,0.34); color: var(--err-text);
+    word-break: break-word;
   }
-  .err-box .err-fix {
-    margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(248,113,113,0.35);
-    color: #fde68a; font-family: var(--font-mono); font-size: 11.5px;
+  .mcp-search-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 10px;
   }
+  .mcp-search-head .search-wrap { margin-bottom: 0; width: 280px; max-width: 100%; }
   .priv-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     padding: 10px 0; border-bottom: 1px solid var(--border);
@@ -557,13 +683,13 @@ SPA_HTML = r"""<!DOCTYPE html>
   .btn:hover { background: var(--bg-hover); }
   .btn-sm { padding: 5px 10px; font-size: 12px; }
   .btn-primary { background: var(--accent-solid); border-color: transparent; color: #fff; }
-  .btn-primary:hover { background: #2563eb; }
+  .btn-primary:hover { background: var(--accent-hover); }
   .btn-danger { color: var(--err); border-color: rgba(248,113,113,0.28); }
   .btn-danger:hover { background: var(--err-bg); }
 
   .timeline { font-size: 12.5px; color: var(--text-soft); display: flex; flex-direction: column; gap: 5px; margin: 10px 0; }
   .timeline-row { display: flex; align-items: center; gap: 8px; animation: fadeUp .2s var(--ease); }
-  .progress-bar { height: 5px; border-radius: 99px; background: rgba(255,255,255,0.07); overflow: hidden; margin: 10px 0 12px; position: relative; }
+  .progress-bar { height: 5px; border-radius: 99px; background: var(--surface-tint-strong); overflow: hidden; margin: 10px 0 12px; position: relative; }
   .progress-fill {
     height: 100%; width: 0%; transition: width .35s var(--ease);
     background: linear-gradient(90deg, var(--accent-solid), #60a5fa, var(--ok));
@@ -574,18 +700,18 @@ SPA_HTML = r"""<!DOCTYPE html>
   .report-actions { display: flex; gap: 7px; flex-wrap: wrap; }
 
   /* Markdown */
-  .md h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 12px; }
-  .md h2 { font-size: 17.5px; font-weight: 600; margin: 20px 0 8px; color: #dbeafe; }
+  .md h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 12px; color: var(--text); }
+  .md h2 { font-size: 17.5px; font-weight: 600; margin: 20px 0 8px; color: var(--heading-accent); }
   .md h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; color: var(--text); }
-  .md p { margin: 0 0 10px; color: #e4e4ea; }
+  .md p { margin: 0 0 10px; color: var(--text-body); }
   .md ul { margin: 6px 0 12px; padding-left: 20px; }
-  .md li { margin-bottom: 4px; color: #e4e4ea; }
-  .md pre { background: #0c0c10; padding: 13px 14px; border-radius: 10px; overflow-x: auto; border: 1px solid var(--border); margin: 12px 0; }
-  .md code { font-family: var(--font-mono); font-size: 12.5px; background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 5px; }
+  .md li { margin-bottom: 4px; color: var(--text-body); }
+  .md pre { background: var(--code-bg); padding: 13px 14px; border-radius: 10px; overflow-x: auto; border: 1px solid var(--border); margin: 12px 0; }
+  .md code { font-family: var(--font-mono); font-size: 12.5px; background: var(--code-inline-bg); padding: 1px 5px; border-radius: 5px; }
   .md pre code { background: none; padding: 0; }
   .md table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
   .md th, .md td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; }
-  .md th { background: rgba(255,255,255,0.04); font-weight: 600; }
+  .md th { background: var(--surface-tint); font-weight: 600; }
   .md a { color: var(--accent); text-decoration: none; }
   .md a:hover { text-decoration: underline; }
   .cite-pill {
@@ -601,12 +727,12 @@ SPA_HTML = r"""<!DOCTYPE html>
   /* Toast Stack */
   .toast-stack { position: fixed; right: 20px; bottom: 20px; z-index: 90; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
   .toast {
-    pointer-events: auto; background: #181820; border: 1px solid var(--border-strong); color: var(--text);
-    padding: 10px 14px; border-radius: 11px; font-size: 13px; box-shadow: 0 12px 32px rgba(0,0,0,0.55);
-    display: flex; align-items: center; gap: 8px; animation: toastIn .24s var(--ease);
+    pointer-events: auto; background: var(--bg-pop); border: 1px solid var(--border-strong); color: var(--text);
+    padding: 10px 14px; border-radius: 11px; font-size: 13px; box-shadow: var(--shadow-toast);
+    display: flex; align-items: center; gap: 8px; animation: toastIn .26s var(--ease); max-width: 420px;
   }
   .toast.ok { border-color: rgba(52,211,153,0.4); }
-  .toast.err { border-color: rgba(248,113,113,0.45); color: #fecaca; }
+  .toast.err { border-color: rgba(248,113,113,0.45); color: var(--err-text); }
 
   /* Projects, Memory, MCP Catalog & Collapsible Run Accordions */
   .proj-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
@@ -625,7 +751,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     transition: transform .14s ease, border-color .14s ease;
   }
   .color-swatch:hover { transform: scale(1.12); }
-  .color-swatch.active { border-color: #fff; transform: scale(1.12); }
+  .color-swatch.active { border-color: var(--text); transform: scale(1.12); }
 
   .mcp-catalog-grid {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
@@ -669,7 +795,7 @@ SPA_HTML = r"""<!DOCTYPE html>
   .run-sum-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-soft); white-space: nowrap; }
   .run-sum-prev { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
   .run-body {
-    padding: 12px 14px 14px; border-top: 1px solid var(--border); background: rgba(0,0,0,0.16);
+    padding: 12px 14px 14px; border-top: 1px solid var(--border); background: var(--bg-footer);
   }
   .run-body-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: 10px; }
 
@@ -735,25 +861,27 @@ SPA_HTML = r"""<!DOCTYPE html>
   /* Homelab Login Overlay */
   .login-overlay {
     position: fixed; inset: 0; z-index: 120; display: none; place-items: center; padding: 20px;
-    background: radial-gradient(65% 50% at 50% 0%, rgba(59,130,246,0.16), transparent 70%), rgba(9,9,11,0.96);
+    background: radial-gradient(65% 50% at 50% 0%, var(--bg-glow-1), transparent 70%), var(--bg-overlay);
     backdrop-filter: blur(12px);
   }
   .login-overlay.open { display: grid; }
   .login-card {
     width: 100%; max-width: 390px; background: var(--bg-elev); border: 1px solid var(--border-strong);
-    border-radius: 20px; padding: 26px 24px 24px; box-shadow: 0 24px 64px rgba(0,0,0,0.68);
+    border-radius: 20px; padding: 26px 24px 24px; box-shadow: var(--shadow-pop);
     display: flex; flex-direction: column; gap: 14px; animation: springPop .24s var(--ease);
   }
   .login-card h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
   .login-card p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
-  .login-err { font-size: 12.5px; color: #fecaca; background: var(--err-bg); border: 1px solid rgba(248,113,113,0.35); border-radius: 9px; padding: 8px 10px; display: none; }
+  .login-err { font-size: 12.5px; color: var(--err-text); background: var(--err-bg); border: 1px solid rgba(248,113,113,0.35); border-radius: 9px; padding: 8px 10px; display: none; }
   .login-err.show { display: block; }
 
   @keyframes fadeUp { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes msgIn { from { opacity: 0; transform: translateY(10px) scale(0.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
   @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-  @keyframes springPop { from { opacity: 0; transform: scale(0.96) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  @keyframes springPop { from { opacity: 0; transform: scale(0.95) translateY(7px); } to { opacity: 1; transform: scale(1) translateY(0); } }
   @keyframes toastIn { from { opacity: 0; transform: translateX(18px) scale(0.96); } to { opacity: 1; transform: translateX(0) scale(1); } }
   @keyframes pulseDot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+  @keyframes pulseSoft { 0%, 100% { box-shadow: 0 0 0 3px var(--err-bg); } 50% { box-shadow: 0 0 0 7px var(--err-bg); } }
   @keyframes bounceDot { 0%, 80%, 100% { opacity: 0.3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-4px); } }
   @keyframes caretBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
   @keyframes shimmerBar { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
@@ -779,6 +907,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     .tools-popover, .models-popover { left: 12px; right: 12px; width: auto; max-width: none; }
     .md table { display: block; overflow-x: auto; white-space: nowrap; }
     .history-del { opacity: 0.75; }
+    .msg-actions { opacity: 0.9; pointer-events: auto; transform: none; }
   }
   @media (max-width: 540px) {
     .rigor-segmented { grid-template-columns: repeat(2, 1fr); }
@@ -795,7 +924,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     <form class="login-card" id="loginForm">
       <div class="brand">
         <span class="brand-mark">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+          <svg class="ic" viewBox="0 0 24 24"><polygon points="12 2.5 20.5 7.25 20.5 16.75 12 21.5 3.5 16.75 3.5 7.25"/><path d="M12 2.5V8.5M20.5 7.25 15.2 10.2M3.5 7.25 8.8 10.2M12 21.5v-6M20.5 16.75l-5.3-3M3.5 16.75l5.3-3"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg>
         </span>
         <span>llmctl · Homelab</span>
       </div>
@@ -817,7 +946,7 @@ SPA_HTML = r"""<!DOCTYPE html>
     <div class="sb-top">
       <div class="brand">
         <span class="brand-mark">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+          <svg class="ic" viewBox="0 0 24 24"><polygon points="12 2.5 20.5 7.25 20.5 16.75 12 21.5 3.5 16.75 3.5 7.25"/><path d="M12 2.5V8.5M20.5 7.25 15.2 10.2M3.5 7.25 8.8 10.2M12 21.5v-6M20.5 16.75l-5.3-3M3.5 16.75l5.3-3"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg>
         </span>
         <span>llmctl</span>
       </div>
@@ -955,9 +1084,16 @@ SPA_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="topbar-right">
+        <button type="button" class="vram-live-pill" id="vramLivePill" title="Consumo real de VRAM en GPU">
+          <span class="status-dot" id="vramLiveDot"></span>
+          <span id="vramLiveText">VRAM</span>
+        </button>
         <button class="temp-btn" id="tempChatBtn" title="Chat temporal: no se guarda en el historial">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span>Temporal</span>
+        </button>
+        <button class="icon-btn" id="themeToggleBtn" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
+          <svg class="ic" id="themeToggleIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>
         <button class="icon-btn" id="refreshBtn" title="Actualizar estado">
           <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -1308,7 +1444,16 @@ SPA_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Servidores configurados</span></div>
+        <div class="mcp-search-head">
+          <div class="sb-section-title" style="padding:0;margin-bottom:0;">
+            <span>Servidores configurados</span>
+            <span class="count-pill" id="mcpFilteredCount" style="margin-left:6px;">0</span>
+          </div>
+          <div class="search-wrap">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="search-box" id="mcpSearchInput" placeholder="Buscar servidor, /comando o herramienta..." />
+          </div>
+        </div>
         <div id="mcpList"></div>
       </div>
     </section>
@@ -1573,6 +1718,12 @@ const ICONS = {
   folder: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
   plus: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   edit: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  send: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
+  stop: '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/></svg>',
+  undo: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>',
+  refresh: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+  sun: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  moon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
 };
 
 const HERO_PHRASES = [
@@ -1642,7 +1793,61 @@ const state = {
   openSchedRuns: {},
   schedRunsCache: {},
   typeTimer: null,
+  isGenerating: false,
+  chatAbortCtrl: null,
+  researchEs: null,
+  vramPollTimer: null,
+  loadingModelAlias: '',
+  mcpSearchQuery: '',
 };
+
+const DEFAULT_CHAT_PLACEHOLDER = 'Escribe un mensaje... Usa @ para adjuntar archivos/carpetas (locales o servidor) y / para MCPs o /learn';
+
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  try { localStorage.setItem('llmctl_theme', t); } catch (_) {}
+  const btn = $('themeToggleBtn');
+  if (btn) {
+    btn.innerHTML = t === 'light' ? ICONS.moon : ICONS.sun;
+    btn.title = t === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro';
+  }
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  applyTheme(cur === 'light' ? 'dark' : 'light');
+}
+
+function cleanUiError(raw) {
+  let txt = String(raw || '').trim();
+  if (!txt) return 'Ha ocurrido un error.';
+  for (const marker of ['\n\nCómo solucionarlo:', '\n\nHow to fix:']) {
+    const idx = txt.indexOf(marker);
+    if (idx > 0) txt = txt.slice(0, idx).trim();
+  }
+  txt = txt.replace(/^HTTP\s+\d{3}\s*:\s*/i, '').trim();
+  if (txt.startsWith('{') && txt.endsWith('}')) {
+    try {
+      const obj = JSON.parse(txt);
+      if (obj && typeof obj === 'object') {
+        if (obj.error && typeof obj.error === 'object' && obj.error.message) txt = String(obj.error.message).trim();
+        else if (typeof obj.error === 'string' && obj.error.trim()) txt = obj.error.trim();
+        else if (obj.message) txt = String(obj.message).trim();
+        else if (obj.detail) txt = String(obj.detail).trim();
+      }
+    } catch (_) {}
+  }
+  const low = txt.toLowerCase();
+  if (low.includes('model limit reached')) return 'Límite de modelos en memoria alcanzado. Libera el modelo actual e inténtalo de nuevo.';
+  if (low.includes('connection refused') || low.includes('errno 111') || low.includes('winerror 10061')) return 'No se pudo conectar con el servidor.';
+  if (low.includes('timed out') || low.includes('timeout')) return 'El servidor tardó demasiado en responder.';
+  if (low.includes('out of memory') || low.includes('cuda_error_out_of_memory')) return 'No hay suficiente memoria VRAM disponible.';
+  txt = txt.replace(/^(?:Error de conexión con|Connection error (?:to|with))\s+https?:\/\/\S+\s*:\s*/i, '').trim();
+  txt = txt.replace(/\[Errno\s+\d+\]\s*/ig, '').trim();
+  const firstLine = txt.split('\n').map(l => l.trim()).find(Boolean) || txt;
+  return firstLine.length > 200 ? `${firstLine.slice(0, 197).trimEnd()}...` : firstLine;
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -1704,9 +1909,10 @@ function safeUrl(u) { return /^https?:\/\//i.test(u) ? escHtml(u) : '#'; }
 function fmtCtx(n) { if (!n || n <= 0) return ''; return n >= 1024 ? `${Math.round(n / 1024)}k ctx` : `${n} ctx`; }
 
 function showToast(msg, type = 'ok') {
+  const clean = type === 'err' ? cleanUiError(msg) : String(msg || '');
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `${type === 'err' ? ICONS.x : ICONS.check}<span>${escHtml(msg)}</span>`;
+  el.innerHTML = `${type === 'err' ? ICONS.x : ICONS.check}<span>${escHtml(clean)}</span>`;
   $('toastStack').appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
@@ -1780,8 +1986,8 @@ function updateTempChatUI() {
   $('composer')?.classList.toggle('temp-mode', on);
   if (!state.drMode && $('promptInput')) {
     $('promptInput').placeholder = on
-      ? 'Chat temporal (no se guardará en el historial)...'
-      : 'Escribe un mensaje o arrastra PDF, DOCX, MD, imágenes...';
+      ? 'Chat temporal (no se guardará en el historial)... Usa @ y /'
+      : DEFAULT_CHAT_PLACEHOLDER;
   }
   updateTopModeIndicator();
 }
@@ -1891,6 +2097,9 @@ function modelSuitability(m) {
   if (m.is_hybrid_node) {
     return { cls: 'loaded', reason: `Ejecución híbrida en ${m.node_name || m.node_slug}` };
   }
+  if (m.router_status === 'loading' || state.loadingModelAlias === m.alias) {
+    return { cls: 'warn pulse', reason: 'Cargando en VRAM...' };
+  }
   const reasons = [];
   if (state.drMode && !m.deep_research_eligible) {
     reasons.push(`Falta ${(m.missing || []).join(', ')} para Deep Research`);
@@ -1908,8 +2117,77 @@ function modelSuitability(m) {
   if (reasons.length) {
     return { cls: 'warn', reason: reasons.join(' · ') };
   }
-  const active = m.alias === state.selectedModel || m.router_status === 'loaded';
-  return { cls: active ? 'loaded' : '', reason: '' };
+  const isLoaded = m.router_status === 'loaded';
+  return { cls: isLoaded ? 'loaded' : '', reason: isLoaded ? 'Cargado en VRAM' : 'Listo (sin cargar en VRAM)' };
+}
+
+function updateVramLivePill() {
+  const pill = $('vramLivePill');
+  const dot = $('vramLiveDot');
+  const txt = $('vramLiveText');
+  if (!pill || !dot || !txt) return;
+  const hw = (state.cfg && state.cfg.hardware) || {};
+  const models = (state.cfg && state.cfg.models) || [];
+  const loaded = models.filter(m => !m.is_hybrid_node && m.router_status === 'loaded');
+  const hasVram = hw.vram_total_gb > 0 && hw.vram_used_gb != null;
+  if (!hasVram && !loaded.length) {
+    pill.classList.remove('show');
+    return;
+  }
+  pill.classList.add('show');
+  pill.classList.toggle('busy', loaded.length > 0 || Boolean(state.loadingModelAlias));
+  if (state.loadingModelAlias) {
+    dot.className = 'status-dot warn pulse';
+    txt.textContent = hasVram
+      ? `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`
+      : 'Cargando...';
+  } else if (loaded.length) {
+    dot.className = 'status-dot loaded';
+    txt.textContent = hasVram
+      ? `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`
+      : `${loaded.length} en VRAM`;
+  } else {
+    dot.className = 'status-dot';
+    txt.textContent = `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB`;
+  }
+  const loadedNames = loaded.map(m => m.alias).join(', ');
+  pill.title = loadedNames ? `En VRAM: ${loadedNames}` : 'Memoria VRAM de la GPU';
+}
+
+async function refreshVramAndStatus() {
+  if (!state.cfg) return;
+  try {
+    const res = await fetch('/api/vram');
+    if (!res.ok) return;
+    const d = await res.json();
+    if (d.hardware) state.cfg.hardware = d.hardware;
+    if (typeof d.server_reachable === 'boolean') state.cfg.server_reachable = d.server_reachable;
+    if (Array.isArray(d.loaded_models)) state.cfg.loaded_models = d.loaded_models;
+    if (d.model_vram_gb) state.cfg.model_vram_gb = d.model_vram_gb;
+    const stMap = d.models_status || {};
+    const vramMap = d.model_vram_gb || {};
+    for (const m of (state.cfg.models || [])) {
+      if (m.is_hybrid_node) continue;
+      const liveSt = stMap[m.alias] || stMap[(m.alias || '').toLowerCase()];
+      if (liveSt) m.router_status = liveSt;
+      else if (Array.isArray(d.loaded_models)) {
+        m.router_status = d.loaded_models.includes(m.alias) ? 'loaded' : 'unloaded';
+      }
+      if (m.router_status === 'loaded' && vramMap[m.alias] != null) {
+        m.vram_gb = vramMap[m.alias];
+      } else if (m.router_status !== 'loaded') {
+        delete m.vram_gb;
+      }
+    }
+    renderModelsUI();
+  } catch (_) {}
+}
+
+function stopVramPolling() {
+  if (state.vramPollTimer) {
+    clearInterval(state.vramPollTimer);
+    state.vramPollTimer = null;
+  }
 }
 
 async function refreshConfigOnly() {
@@ -1922,7 +2200,11 @@ async function refreshConfigOnly() {
 }
 
 async function loadModelVram(alias, btn) {
+  state.loadingModelAlias = alias;
   if (btn) { btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Cargando...</span>`; }
+  renderModelsUI();
+  stopVramPolling();
+  state.vramPollTimer = setInterval(refreshVramAndStatus, 1100);
   try {
     const r = await fetch('/api/models/load', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1932,16 +2214,22 @@ async function loadModelVram(alias, btn) {
     if (!r.ok || !d.ok) {
       showToast(d.error || d.detail || `Error cargando ${alias}`, 'err');
     } else {
-      showToast(d.detail || `Modelo ${alias} cargado en VRAM`);
+      const vramNote = (d.model_vram_gb && d.model_vram_gb > 0)
+        ? ` (${Number(d.model_vram_gb).toFixed(1)} GiB VRAM)`
+        : (d.hardware && d.hardware.vram_used_gb != null ? ` (${Number(d.hardware.vram_used_gb).toFixed(1)} GiB VRAM)` : '');
+      showToast(`${alias} cargado en VRAM${vramNote}`);
     }
   } catch (_) {
-    showToast(`Error de red cargando ${alias}`, 'err');
+    showToast(`No se pudo cargar ${alias}`, 'err');
+  } finally {
+    stopVramPolling();
+    state.loadingModelAlias = '';
+    await refreshConfigOnly();
   }
-  await refreshConfigOnly();
 }
 
 async function unloadModelVram(alias, btn) {
-  if (btn) { btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>...</span>`; }
+  if (btn) { btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Liberando...</span>`; }
   try {
     const r = await fetch('/api/models/unload', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1949,12 +2237,12 @@ async function unloadModelVram(alias, btn) {
     });
     const d = await r.json();
     if (!r.ok || !d.ok) {
-      showToast(d.error || d.detail || `Error descargando ${alias}`, 'err');
+      showToast(d.error || d.detail || `Error liberando ${alias}`, 'err');
     } else {
-      showToast(d.detail || `Modelo ${alias} descargado de VRAM`);
+      showToast(d.detail || `${alias} liberado de VRAM`);
     }
   } catch (_) {
-    showToast(`Error de red descargando ${alias}`, 'err');
+    showToast(`No se pudo liberar ${alias}`, 'err');
   }
   await refreshConfigOnly();
 }
@@ -1973,7 +2261,7 @@ async function unloadAllVram(btn) {
       showToast(d.detail || 'VRAM liberada');
     }
   } catch (_) {
-    showToast('Error de red liberando VRAM', 'err');
+    showToast('No se pudo liberar la VRAM', 'err');
   }
   await refreshConfigOnly();
 }
@@ -1991,7 +2279,9 @@ function renderModelsUI() {
   $('activeModelDot').className = `status-dot ${curSuit.cls}`;
   $('modelPickerBtn').title = curSuit.reason
     ? `${current ? current.alias : ''} — ${curSuit.reason}`
-    : (current ? `${current.alias} (listo)` : 'Seleccionar modelo');
+    : (current ? `${current.alias}` : 'Seleccionar modelo');
+
+  updateVramLivePill();
 
   // Populate Scheduled model selector
   const schedSel = $('schedModel');
@@ -2013,16 +2303,17 @@ function renderModelsUI() {
   const vramTxt = hasVram
     ? (hw.vram_used_gb != null ? `${hw.vram_used_gb.toFixed(1)} / ${hw.vram_total_gb.toFixed(1)} GiB (${Math.round(pct)}%)` : `${hw.vram_total_gb.toFixed(1)} GiB VRAM`)
     : 'Gestión de VRAM';
-  const loadedCount = models.filter(m => m.router_status === 'loaded').length;
+  const loadedCount = models.filter(m => !m.is_hybrid_node && m.router_status === 'loaded').length;
+  const isAnyLoading = Boolean(state.loadingModelAlias) || models.some(m => m.router_status === 'loading');
   vramHead.innerHTML = `
     <div class="vram-top">
       <span class="vram-gpu" title="${escHtml(hw.gpu_name || 'GPU')}">${escHtml(hw.gpu_name || 'Memoria de modelos')}</span>
-      <button type="button" class="vram-btn unload" id="unloadAllVramBtn" ${!reachable ? 'disabled' : ''} title="Descargar todos los modelos de VRAM">Liberar VRAM</button>
+      <button type="button" class="vram-btn unload" id="unloadAllVramBtn" ${(!reachable || loadedCount === 0) ? 'disabled' : ''} title="Liberar todos los modelos de VRAM">Liberar todo</button>
     </div>
-    ${hasVram && hw.vram_used_gb != null ? `<div class="vram-bar"><div class="vram-fill ${pct >= 85 ? 'high' : ''}" style="width:${pct}%"></div></div>` : ''}
+    ${hasVram && hw.vram_used_gb != null ? `<div class="vram-bar"><div class="vram-fill ${isAnyLoading ? 'loading' : (pct >= 85 ? 'high' : '')}" style="width:${Math.max(isAnyLoading ? 12 : 0, pct)}%"></div></div>` : ''}
     <div class="vram-sub">
       <span>${escHtml(vramTxt)}</span>
-      <span>${loadedCount} en VRAM</span>
+      <span>${isAnyLoading ? 'Cargando...' : `${loadedCount} en VRAM`}</span>
     </div>`;
   const unloadAllBtn = vramHead.querySelector('#unloadAllVramBtn');
   if (unloadAllBtn) {
@@ -2034,6 +2325,7 @@ function renderModelsUI() {
     const suit = modelSuitability(m);
     const ctx = fmtCtx(m.ctx_size);
     const isLoaded = m.router_status === 'loaded';
+    const isLoading = m.router_status === 'loading' || state.loadingModelAlias === m.alias;
     const row = document.createElement('div');
     row.className = `model-row ${m.alias === state.selectedModel ? 'active' : ''}`;
     row.setAttribute('role', 'button');
@@ -2045,20 +2337,25 @@ function renderModelsUI() {
       statusBadge = `<span class="tag-soft ok">Híbrido · ${escHtml(m.node_name || m.node_slug)}</span>`;
     } else if (suit.cls === 'err') {
       statusBadge = '<span class="tag-soft err">No disponible</span>';
+    } else if (isLoading) {
+      statusBadge = '<span class="tag-soft warn">Cargando...</span>';
+    } else if (isLoaded) {
+      const vramLbl = (m.vram_gb != null && Number(m.vram_gb) > 0)
+        ? `En VRAM · ${Number(m.vram_gb).toFixed(1)} GiB`
+        : 'En VRAM';
+      statusBadge = `<span class="tag-soft ok">${escHtml(vramLbl)}</span>`;
     } else if (suit.cls === 'warn') {
       statusBadge = `<span class="tag-soft warn" title="${escHtml(suit.reason)}">Limitado</span>`;
-    } else if (isLoaded) {
-      statusBadge = '<span class="tag-soft ok">En VRAM</span>';
-    } else if (m.alias === state.selectedModel) {
-      statusBadge = '<span class="tag-soft ok">Seleccionado</span>';
     } else if (ctx) {
       statusBadge = `<span class="ctx-tag">${escHtml(ctx)}</span>`;
     }
 
     const vramActionHtml = (!m.is_hybrid_node && reachable)
-      ? (isLoaded
-        ? `<button type="button" class="vram-btn unload vram-act-btn" title="Descargar ${escHtml(m.alias)} de VRAM">Descargar</button>`
-        : `<button type="button" class="vram-btn load vram-act-btn" title="Cargar ${escHtml(m.alias)} en VRAM">Cargar</button>`)
+      ? (isLoading
+        ? `<button type="button" class="vram-btn load vram-act-btn" disabled>${ICONS.loader}<span>Cargando...</span></button>`
+        : (isLoaded
+          ? `<button type="button" class="vram-btn unload vram-act-btn" title="Liberar ${escHtml(m.alias)} de VRAM">Liberar</button>`
+          : `<button type="button" class="vram-btn load vram-act-btn" title="Cargar ${escHtml(m.alias)} en VRAM">Cargar</button>`))
       : '';
 
     row.innerHTML = `
@@ -2076,7 +2373,7 @@ function renderModelsUI() {
     row.onclick = () => selectModel(m.alias);
     row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectModel(m.alias); } };
     const actBtn = row.querySelector('.vram-act-btn');
-    if (actBtn) {
+    if (actBtn && !isLoading) {
       actBtn.onclick = (e) => {
         e.stopPropagation();
         if (isLoaded) unloadModelVram(m.alias, actBtn);
@@ -2210,7 +2507,7 @@ function setDrMode(enabled) {
   $('drStateTag').classList.toggle('on', enabled);
   $('promptInput').placeholder = enabled
     ? 'Tema de investigación profunda y/o adjunta PDF, DOCX, MD, imágenes...'
-    : (state.tempChat ? 'Chat temporal (no se guardará en el historial)...' : 'Escribe un mensaje o arrastra PDF, DOCX, MD, imágenes...');
+    : (state.tempChat ? 'Chat temporal (no se guardará en el historial)... Usa @ y /' : DEFAULT_CHAT_PLACEHOLDER);
   renderModelsUI();
   updateRigorUI();
 }
@@ -2416,7 +2713,7 @@ async function startDeepResearchFlow(topic) {
   });
   const planData = await planRes.json();
   if (!planRes.ok) {
-    planCard.innerHTML = `<div class="dr-cap-bar err">${escHtml(planData.message || planData.error)}</div>`;
+    planCard.innerHTML = `<div class="dr-cap-bar err">${escHtml(cleanUiError(planData.message || planData.error))}</div>`;
     return;
   }
   const p = planData.plan;
@@ -2455,13 +2752,15 @@ async function startDeepResearchFlow(topic) {
     });
     const startData = await startRes.json();
     if (!startRes.ok) {
-      planCard.innerHTML = `<div class="dr-cap-bar err">${escHtml(startData.message || startData.error)}</div>`;
+      planCard.innerHTML = `<div class="dr-cap-bar err">${escHtml(cleanUiError(startData.message || startData.error))}</div>`;
       return;
     }
     state.attachments = []; renderChips();
     const fill = planCard.querySelector('#pFill'), timeline = planCard.querySelector('#pTimeline'), live = planCard.querySelector('#pLive');
     let rawDraft = '';
     const es = new EventSource(`/api/research/${startData.job_id}/events`);
+    state.researchEs = es;
+    setGenerating(true);
     es.addEventListener('progress', (ev) => {
       const d = JSON.parse(ev.data);
       fill.style.width = `${Math.max(6, Math.round((d.progress || 0) * 100))}%`;
@@ -2478,20 +2777,156 @@ async function startDeepResearchFlow(topic) {
     });
     es.addEventListener('done', (ev) => {
       es.close();
+      state.researchEs = null;
+      setGenerating(false);
       const report = JSON.parse(ev.data);
       planCard.remove();
       appendReportCard(report);
       loadHistory();
+      refreshVramAndStatus();
       showToast('Investigación completada');
     });
     es.addEventListener('error', (ev) => {
       es.close();
+      state.researchEs = null;
+      setGenerating(false);
       live.classList.remove('streaming-md');
-      const msg = ev.data ? (JSON.parse(ev.data).message || 'Error') : 'Conexión SSE cerrada';
-      const errDiv = document.createElement('div'); errDiv.className = 'dr-cap-bar err'; errDiv.textContent = msg;
-      planCard.appendChild(errDiv);
+      const rawMsg = ev.data ? (JSON.parse(ev.data).message || 'Error') : 'Conexión cerrada';
+      planCard.insertAdjacentHTML('beforeend', formatErrorBoxHtml(rawMsg));
     });
   };
+}
+
+function setGenerating(active) {
+  state.isGenerating = Boolean(active);
+  const btn = $('sendBtn');
+  if (!btn) return;
+  btn.classList.toggle('stop', state.isGenerating);
+  btn.innerHTML = state.isGenerating ? ICONS.stop : ICONS.send;
+  btn.title = state.isGenerating ? 'Cancelar consulta (Esc)' : 'Enviar';
+  btn.setAttribute('aria-label', btn.title);
+  if (state.isGenerating) btn.disabled = false;
+}
+
+function cancelActiveGeneration() {
+  if (!state.isGenerating) return;
+  if (state.chatAbortCtrl) {
+    try { state.chatAbortCtrl.abort(); } catch (_) {}
+    state.chatAbortCtrl = null;
+  }
+  if (state.researchEs) {
+    try { state.researchEs.close(); } catch (_) {}
+    state.researchEs = null;
+    showToast('Investigación cancelada');
+  }
+  setGenerating(false);
+}
+
+function renderUserMsgNode(msgText, msgIndex, attachSuffix = '') {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-user-wrap';
+  wrap.dataset.msgIdx = String(msgIndex);
+  const uDiv = document.createElement('div');
+  uDiv.className = 'msg user';
+  uDiv.textContent = msgText + attachSuffix;
+  const actions = document.createElement('div');
+  actions.className = 'msg-actions';
+  const rewindBtn = document.createElement('button');
+  rewindBtn.type = 'button';
+  rewindBtn.className = 'msg-act-btn';
+  rewindBtn.title = 'Volver atrás a este mensaje y editarlo';
+  rewindBtn.innerHTML = `${ICONS.undo}<span>Volver aquí</span>`;
+  rewindBtn.onclick = () => rewindToTurn(msgIndex);
+  actions.appendChild(rewindBtn);
+  wrap.append(uDiv, actions);
+  return wrap;
+}
+
+function renderAssistantMsgNode(m, msgIndex, isLast) {
+  const aDiv = document.createElement('div');
+  aDiv.className = 'msg assistant';
+  aDiv.dataset.msgIdx = String(msgIndex);
+  const thHtml = m.thinking ? `<details class="thinking"><summary>Razonamiento</summary><pre class="th-body">${escHtml(m.thinking)}</pre></details>` : '';
+  aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(m.content || '')}</div>`;
+  const actions = document.createElement('div');
+  actions.className = 'msg-actions';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'msg-act-btn';
+  copyBtn.innerHTML = `${ICONS.copy}<span>Copiar</span>`;
+  copyBtn.onclick = () => {
+    navigator.clipboard?.writeText(m.content || '');
+    showToast('Respuesta copiada');
+  };
+  actions.appendChild(copyBtn);
+  if (isLast && msgIndex > 0 && state.messages[msgIndex - 1]?.role === 'user') {
+    const regenBtn = document.createElement('button');
+    regenBtn.type = 'button';
+    regenBtn.className = 'msg-act-btn';
+    regenBtn.title = 'Volver a generar esta respuesta';
+    regenBtn.innerHTML = `${ICONS.refresh}<span>Regenerar</span>`;
+    regenBtn.onclick = () => regenerateLastTurn(msgIndex - 1);
+    actions.appendChild(regenBtn);
+  }
+  aDiv.appendChild(actions);
+  return aDiv;
+}
+
+function renderFeedFromState() {
+  const feed = $('feed');
+  feed.innerHTML = '';
+  if (!state.messages.length) {
+    $('mainEl').classList.add('empty-state');
+    feed.innerHTML = `
+      <div class="hero" id="hero">
+        <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
+      </div>`;
+    startHeroTypewriter();
+    return;
+  }
+  exitEmptyState();
+  state.messages.forEach((m, idx) => {
+    const isLast = idx === state.messages.length - 1;
+    if (m.role === 'user') {
+      feed.appendChild(renderUserMsgNode(m.content || '', idx));
+    } else {
+      feed.appendChild(renderAssistantMsgNode(m, idx, isLast));
+    }
+  });
+  feed.scrollTop = feed.scrollHeight;
+}
+
+async function rewindToTurn(msgIndex) {
+  if (state.isGenerating) cancelActiveGeneration();
+  if (msgIndex < 0 || msgIndex >= state.messages.length) return;
+  const target = state.messages[msgIndex];
+  const prevText = target && target.role === 'user' ? String(target.content || '') : '';
+  state.messages = state.messages.slice(0, msgIndex);
+  renderFeedFromState();
+  const ta = $('promptInput');
+  if (ta) {
+    ta.value = prevText;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+  if (!state.tempChat && state.currentConvId) {
+    if (state.messages.length) {
+      await persistCurrentConversation(state.selectedModel);
+    }
+  }
+  showToast('Has vuelto atrás en la conversación');
+}
+
+async function regenerateLastTurn(userIdx) {
+  if (state.isGenerating) cancelActiveGeneration();
+  const target = state.messages[userIdx];
+  if (!target || target.role !== 'user') return;
+  const promptText = String(target.content || '');
+  state.messages = state.messages.slice(0, userIdx);
+  renderFeedFromState();
+  await sendChat(promptText);
 }
 
 async function sendChat(text) {
@@ -2499,12 +2934,11 @@ async function sendChat(text) {
   exitEmptyState();
   const model = state.selectedModel;
   const attachment_ids = state.attachments.map(a => a.id);
+  const attachSuffix = state.attachments.length ? `\nAdjuntos: ${state.attachments.map(a => a.name).join(', ')}` : '';
+  const userIdx = state.messages.length;
   state.messages.push({ role: 'user', content: text });
 
-  const uDiv = document.createElement('div');
-  uDiv.className = 'msg user';
-  uDiv.textContent = text + (state.attachments.length ? `\nAdjuntos: ${state.attachments.map(a => a.name).join(', ')}` : '');
-  $('feed').appendChild(uDiv);
+  $('feed').appendChild(renderUserMsgNode(text, userIdx, attachSuffix));
 
   const aDiv = document.createElement('div');
   aDiv.className = 'msg assistant';
@@ -2525,71 +2959,122 @@ async function sendChat(text) {
 
   state.attachments = []; renderChips();
 
-  const res = await fetch('/api/chat', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      messages: state.messages,
-      attachment_ids,
-      ephemeral: state.tempChat,
-      project_id: state.activeProjectId || '',
-      conversation_id: state.currentConvId || '',
-    }),
-  });
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '', full = '', thinking = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const parts = buf.split('\n\n'); buf = parts.pop() || '';
-    for (const blk of parts) {
-      const evLine = blk.split('\n').find(l => l.startsWith('event:'));
-      const dtLine = blk.split('\n').find(l => l.startsWith('data:'));
-      if (!evLine || !dtLine) continue;
-      const evName = evLine.slice(6).trim(), data = JSON.parse(dtLine.slice(5).trim());
-      if (evName === 'status') {
-        dots.style.display = 'none';
-        let stPill = mcpAct.querySelector('#ctx_chunk_status');
-        if (!stPill) { stPill = document.createElement('span'); stPill.id = 'ctx_chunk_status'; mcpAct.appendChild(stPill); }
-        stPill.className = 'mcp-pill';
-        stPill.innerHTML = `${ICONS.loader}<span>${escHtml(data.message || 'Procesando...')}</span>`;
-      } else if (evName === 'tool') {
-        dots.style.display = 'none';
-        const pillId = `mcp_${data.server}_${data.tool}`.replace(/[^a-zA-Z0-9_]/g, '_');
-        let pill = mcpAct.querySelector(`#${pillId}`);
-        if (!pill) { pill = document.createElement('span'); pill.id = pillId; mcpAct.appendChild(pill); }
-        pill.className = `mcp-pill ${data.status === 'done' ? 'done' : ''}`;
-        pill.innerHTML = `${data.status === 'done' ? ICONS.check : ICONS.loader}<span>MCP ${escHtml(data.server)} · ${escHtml(data.tool)}</span>`;
-      } else if (evName === 'thinking') {
-        dots.style.display = 'none';
-        const stPill = mcpAct.querySelector('#ctx_chunk_status');
-        if (stPill) { stPill.className = 'mcp-pill done'; }
-        thBox.style.display = 'block';
-        thinking += data.text || '';
-        thPre.textContent = thinking;
-      } else if (evName === 'token') {
-        dots.style.display = 'none';
-        const stPill = mcpAct.querySelector('#ctx_chunk_status');
-        if (stPill) { stPill.className = 'mcp-pill done'; }
-        mdDiv.classList.add('streaming-md');
-        full += data.text || '';
-        mdDiv.innerHTML = renderMarkdown(full);
-      } else if (evName === 'error') {
-        dots.style.display = 'none';
-        mdDiv.innerHTML = formatErrorBoxHtml(data.message);
-      }
-      $('feed').scrollTop = $('feed').scrollHeight;
+  const abortCtrl = new AbortController();
+  state.chatAbortCtrl = abortCtrl;
+  setGenerating(true);
+
+  let full = '', thinking = '', wasAborted = false, sawFirstEvent = false;
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: abortCtrl.signal,
+      body: JSON.stringify({
+        model,
+        messages: state.messages,
+        attachment_ids,
+        ephemeral: state.tempChat,
+        project_id: state.activeProjectId || '',
+        conversation_id: state.currentConvId || '',
+      }),
+    });
+    if (!res.ok) {
+      let errMsg = res.statusText || 'Error en la consulta';
+      try { const ed = await res.json(); errMsg = ed.error || ed.message || errMsg; } catch (_) {}
+      dots.style.display = 'none';
+      mdDiv.innerHTML = formatErrorBoxHtml(errMsg);
+      return;
     }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n'); buf = parts.pop() || '';
+      for (const blk of parts) {
+        const evLine = blk.split('\n').find(l => l.startsWith('event:'));
+        const dtLine = blk.split('\n').find(l => l.startsWith('data:'));
+        if (!evLine || !dtLine) continue;
+        const evName = evLine.slice(6).trim(), data = JSON.parse(dtLine.slice(5).trim());
+        if (evName === 'status') {
+          // Internal context preparation stays silent (never expose mini-prompt details to user)
+          continue;
+        }
+        if (!sawFirstEvent && (evName === 'token' || evName === 'thinking')) {
+          sawFirstEvent = true;
+          refreshVramAndStatus();
+        }
+        if (evName === 'tool') {
+          dots.style.display = 'none';
+          const pillId = `mcp_${data.server}_${data.tool}`.replace(/[^a-zA-Z0-9_]/g, '_');
+          let pill = mcpAct.querySelector(`#${pillId}`);
+          if (!pill) { pill = document.createElement('span'); pill.id = pillId; mcpAct.appendChild(pill); }
+          pill.className = `mcp-pill ${data.status === 'done' ? 'done' : ''}`;
+          pill.innerHTML = `${data.status === 'done' ? ICONS.check : ICONS.loader}<span>MCP ${escHtml(data.server)} · ${escHtml(data.tool)}</span>`;
+        } else if (evName === 'thinking') {
+          dots.style.display = 'none';
+          thBox.style.display = 'block';
+          thinking += data.text || '';
+          thPre.textContent = thinking;
+        } else if (evName === 'token') {
+          dots.style.display = 'none';
+          mdDiv.classList.add('streaming-md');
+          full += data.text || '';
+          mdDiv.innerHTML = renderMarkdown(full);
+        } else if (evName === 'error') {
+          dots.style.display = 'none';
+          mdDiv.innerHTML = formatErrorBoxHtml(data.message);
+        }
+        $('feed').scrollTop = $('feed').scrollHeight;
+      }
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      wasAborted = true;
+    } else {
+      dots.style.display = 'none';
+      mdDiv.innerHTML = formatErrorBoxHtml(err?.message || 'Error de conexión');
+    }
+  } finally {
+    state.chatAbortCtrl = null;
+    setGenerating(false);
+    dots.style.display = 'none';
+    mdDiv.classList.remove('streaming-md');
+    roleDot.classList.remove('pulse');
   }
-  dots.style.display = 'none';
-  mdDiv.classList.remove('streaming-md');
-  roleDot.classList.remove('pulse');
-  if (full) {
+
+  if (wasAborted) {
+    if (full) {
+      const stopNote = document.createElement('div');
+      stopNote.className = 'msg-stopped-tag';
+      stopNote.textContent = 'Respuesta detenida.';
+      aDiv.appendChild(stopNote);
+      state.messages.push({ role: 'assistant', content: full, thinking, model });
+      await persistCurrentConversation(model);
+    } else {
+      aDiv.remove();
+      // Restore user's prompt so they can tweak or go back immediately
+      const popped = state.messages.pop();
+      renderFeedFromState();
+      if (popped && popped.role === 'user') {
+        const ta = $('promptInput');
+        if (ta && !ta.value) {
+          ta.value = popped.content || '';
+          ta.style.height = 'auto';
+          ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+          ta.focus();
+        }
+      }
+    }
+    showToast('Consulta cancelada');
+  } else if (full) {
     state.messages.push({ role: 'assistant', content: full, thinking, model });
+    renderFeedFromState();
     await persistCurrentConversation(model);
   }
+  refreshVramAndStatus();
 }
 
 async function persistCurrentConversation(model) {
@@ -2691,41 +3176,30 @@ function renderConversationList() {
 }
 
 async function openConversation(convId) {
+  if (state.isGenerating) cancelActiveGeneration();
   const res = await fetch(`/api/conversations/${convId}`);
   if (!res.ok) return showToast('No se pudo cargar la conversación', 'err');
   const conv = await res.json();
   state.tempChat = false;
   state.currentConvId = conv.id;
   state.activeProjectId = conv.project_id || '';
-  state.messages = conv.messages || [];
+  state.messages = (conv.messages || []).map(m => ({ ...m, model: m.model || conv.model || state.selectedModel }));
   if (conv.model) state.selectedModel = conv.model;
   updateTempChatUI();
   switchView('chat');
-  exitEmptyState();
   renderModelsUI();
   renderProjectsSidebar();
   renderConversationList();
-  const feed = $('feed');
-  feed.innerHTML = '';
-  for (const m of state.messages) {
-    if (m.role === 'user') {
-      const uDiv = document.createElement('div');
-      uDiv.className = 'msg user';
-      uDiv.textContent = m.content || '';
-      feed.appendChild(uDiv);
-    } else {
-      const aDiv = document.createElement('div');
-      aDiv.className = 'msg assistant';
-      const thHtml = m.thinking ? `<details class="thinking"><summary>Razonamiento</summary><pre class="th-body">${escHtml(m.thinking)}</pre></details>` : '';
-      aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || conv.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(m.content || '')}</div>`;
-      feed.appendChild(aDiv);
-    }
-  }
-  feed.scrollTop = feed.scrollHeight;
+  renderFeedFromState();
 }
 
 async function handleSubmit() {
+  if (state.isGenerating) {
+    cancelActiveGeneration();
+    return;
+  }
   closeSlashMenu();
+  closeAtMenu();
   const txt = $('promptInput').value.trim();
   if (!txt && state.attachments.length === 0) return;
   $('promptInput').value = ''; $('promptInput').style.height = 'auto';
@@ -3199,25 +3673,42 @@ function renderMcpCatalog() {
 }
 
 function formatErrorBoxHtml(rawMsg) {
-  const txt = String(rawMsg || '').trim();
-  if (!txt) return '';
-  const idx = txt.indexOf('\n\n');
-  if (idx > 0) {
-    const head = txt.slice(0, idx).trim();
-    const fix = txt.slice(idx + 2).trim();
-    return `<div class="err-box"><div>${escHtml(head)}</div><div class="err-fix">${escHtml(fix)}</div></div>`;
-  }
-  return `<div class="err-box">${escHtml(txt)}</div>`;
+  const clean = cleanUiError(rawMsg);
+  if (!clean) return '';
+  return `<div class="err-box">${escHtml(clean)}</div>`;
 }
 
 function renderMcps() {
   const box = $('mcpList');
   box.innerHTML = '';
-  if (!state.mcpServers.length) {
+  const total = state.mcpServers.length;
+  const q = String(state.mcpSearchQuery || '').trim().toLowerCase();
+  const filtered = q
+    ? state.mcpServers.filter((s) => {
+        const toolsBlob = (s.tools || []).map(t => `${t.name || ''} ${t.description || ''}`).join(' ');
+        const haystack = [
+          s.name,
+          s.slug,
+          s.transport,
+          s.url,
+          s.command,
+          ...(s.args || []),
+          toolsBlob,
+        ].join(' ').toLowerCase();
+        return haystack.includes(q);
+      })
+    : state.mcpServers;
+  const cntEl = $('mcpFilteredCount');
+  if (cntEl) cntEl.textContent = q ? `${filtered.length}/${total}` : String(total);
+  if (!total) {
     box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">Todavía no hay servidores MCP configurados. Conecta uno del catálogo o añade uno personalizado arriba para invocarlo en el chat con <code>/nombre</code>.</div>';
     return;
   }
-  for (const s of state.mcpServers) {
+  if (!filtered.length) {
+    box.innerHTML = `<div class="card" style="color:var(--muted);font-size:13px;">No se encontraron servidores configurados que coincidan con «${escHtml(state.mcpSearchQuery)}».</div>`;
+    return;
+  }
+  for (const s of filtered) {
     const card = document.createElement('div');
     card.className = 'item-card';
     const isConnected = s.last_status === 'connected';
@@ -4130,7 +4621,7 @@ function renderNodes() {
         </div>
       </div>
       <div class="item-row-sub">${escHtml(n.api_url)}</div>
-      ${n.last_error ? `<div class="err-box">${escHtml(n.last_error)}</div>` : ''}
+      ${n.last_error ? formatErrorBoxHtml(n.last_error) : ''}
       ${modelsHtml}`;
 
     row.querySelector('.node-toggle').onchange = async (e) => {
@@ -4424,11 +4915,37 @@ $('convFilter').oninput = () => {
   state.convDebounce = setTimeout(() => { state.convLimit = 15; loadConversations(); }, 220);
 };
 
+function openNativeFilePicker() {
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.multiple = true;
+  picker.style.display = 'none';
+  document.body.appendChild(picker);
+  picker.onchange = () => {
+    if (picker.files && picker.files.length) uploadFiles(picker.files);
+    picker.remove();
+  };
+  picker.click();
+}
+
 $('tempChatBtn').onclick = () => setTempChat(!state.tempChat);
 $('tempChatMenuItem').onclick = () => { $('toolsMenu').classList.remove('open'); setTempChat(!state.tempChat); };
+$('themeToggleBtn').onclick = toggleTheme;
+$('vramLivePill').onclick = (e) => {
+  e.stopPropagation();
+  switchView('chat');
+  $('toolsMenu').classList.remove('open');
+  const open = $('modelsMenu').classList.toggle('open');
+  if (open) refreshVramAndStatus();
+};
 $('plusBtn').onclick = (e) => { e.stopPropagation(); $('modelsMenu').classList.remove('open'); $('toolsMenu').classList.toggle('open'); };
-$('modelPickerBtn').onclick = (e) => { e.stopPropagation(); $('toolsMenu').classList.remove('open'); $('modelsMenu').classList.toggle('open'); };
-$('uploadTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); $('fileInput').click(); };
+$('modelPickerBtn').onclick = (e) => {
+  e.stopPropagation();
+  $('toolsMenu').classList.remove('open');
+  const open = $('modelsMenu').classList.toggle('open');
+  if (open) refreshVramAndStatus();
+};
+$('uploadTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); openNativeFilePicker(); };
 $('uploadFolderTrigger').onclick = () => { $('toolsMenu').classList.remove('open'); $('folderInput').click(); };
 $('attachPathTrigger').onclick = () => {
   $('toolsMenu').classList.remove('open');
@@ -4439,7 +4956,13 @@ $('attachPathTrigger').onclick = () => {
   ta.setSelectionRange(ta.value.length, ta.value.length);
   updateAtMenu();
 };
-$('attachQuickBtn').onclick = () => $('fileInput').click();
+$('attachQuickBtn').onclick = () => openNativeFilePicker();
+if ($('mcpSearchInput')) {
+  $('mcpSearchInput').addEventListener('input', (e) => {
+    state.mcpSearchQuery = e.target.value || '';
+    renderMcps();
+  });
+}
 $('drToggleItem').onclick = () => { $('toolsMenu').classList.remove('open'); setDrMode(!state.drMode); };
 $('drQuickBtn').onclick = () => setDrMode(!state.drMode);
 $('drOptsToggleBtn').onclick = () => setDrPanelOpen(!state.drPanelOpen);
@@ -4693,11 +5216,17 @@ comp.addEventListener('drop', async (e) => {
 });
 document.addEventListener('click', (e) => {
   if (!$('toolsMenu').contains(e.target) && e.target !== $('plusBtn')) $('toolsMenu').classList.remove('open');
-  if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target)) $('modelsMenu').classList.remove('open');
+  if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target) && !$('vramLivePill').contains(e.target)) $('modelsMenu').classList.remove('open');
   if (!$('slashMenu').contains(e.target) && e.target !== $('promptInput')) closeSlashMenu();
   if (!$('atMenu').contains(e.target) && e.target !== $('promptInput')) closeAtMenu();
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.isGenerating && !state.atOpen && !state.slashOpen) {
+    cancelActiveGeneration();
+  }
+});
 
+applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');
 init();
 </script>
 </body>

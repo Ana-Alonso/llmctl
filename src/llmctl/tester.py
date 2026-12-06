@@ -160,15 +160,34 @@ def _parse_explicit_capabilities(preset: Preset) -> set[str]:
 
 
 def _fetch_router_models_map(
-    config: AppConfig, *, timeout: float = 1.2
+    config: AppConfig, *, timeout: float = 1.5
 ) -> dict[str, dict[str, Any]]:
-    """Best-effort fetch of live /v1/models entries keyed by model id."""
-    try:
-        data = request_json(config.models_url, token=config.api_key, timeout=timeout)
-    except (HttpError, ValueError):
-        return {}
+    """Fetch live router `/models` (fallback `/v1/models`) keyed by id and aliases."""
+    data: Any = None
+    for url in (config.router_models_url, config.models_url):
+        try:
+            data = request_json(url, token=config.api_key, timeout=timeout)
+            if isinstance(data, dict) and isinstance(data.get("data"), list):
+                break
+        except (HttpError, ValueError):
+            continue
     items = data.get("data", []) if isinstance(data, dict) else []
-    return {str(item["id"]): item for item in items if isinstance(item, dict) and item.get("id")}
+    mapping: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if mid:
+            mapping[mid] = item
+            mapping.setdefault(mid.lower(), item)
+        aliases = item.get("aliases")
+        if isinstance(aliases, list):
+            for al in aliases:
+                al_str = str(al or "").strip()
+                if al_str:
+                    mapping.setdefault(al_str, item)
+                    mapping.setdefault(al_str.lower(), item)
+    return mapping
 
 
 def inspect_model_capabilities(
@@ -257,6 +276,8 @@ def inspect_model_capabilities(
                         nxt = str(args_list[idx + 1]).strip()
                         if nxt.isdigit():
                             ctx_size = int(nxt)
+        elif isinstance(status_obj, str):
+            router_status = status_obj.strip().lower()
         if ctx_size is None:
             raw_rctx = router_model_info.get("context_length")
             if isinstance(raw_rctx, int) and raw_rctx > 0:
@@ -417,7 +438,11 @@ def list_deep_research_models(
             p.name,
             config,
             check_hf=check_hf,
-            router_model_info=router_map.get(p.name),
+            router_model_info=(
+                router_map.get(p.name)
+                or router_map.get(p.name.lower())
+                or (router_map.get(p.hf_repo) if p.hf_repo else None)
+            ),
         )
         for p in list_presets(config.models_ini)
     ]
