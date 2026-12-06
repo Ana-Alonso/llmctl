@@ -2,6 +2,21 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.19.0] - 2026-12-06
+
+### Added
+- **Models Management View in Web UI (`web_models.py`, `web_ui.py`, `web_spa.py`)**:
+  - New **Modelos** view to search Hugging Face GGUF repositories (`GET /api/models/search`), add presets with dynamic hardware-aware auto-tuning (`POST /api/models/add`), optimize existing presets (`POST /api/models/tune`), edit `models.ini` parameters inline (`PUT /api/models/<alias>`), and delete presets (`DELETE /api/models/<alias>`).
+- **Persistent Project Document Library & RAG UI (`history.py`, `rag.py`, `web_ui.py`, `web_spa.py`)**:
+  - Added `project_files` table in SQLite (`GET/POST/DELETE /api/projects/<id>/files`) with automatic RAG indexing by `project_id`, inclusion in `reindex_workspace_rag`, and physical cascade deletion.
+  - Added **Documentos del proyecto (RAG local aislado)** card in the Project workspace with multi-file upload, live RAG chunk counter, and 1-click **Reindexar**.
+- **Chat Context Indicator, Quick Session Controls & Markdown Export (`web_ui.py`, `web_spa.py`)**:
+  - Added live estimated context window indicator (`#ctxUsagePill`), quick session settings popover (`temperature` & `system_prompt`), and 1-click **Exportar conversación (.md)**.
+- **Attachment Previews in Chat Bubbles (`web_spa.py`)**:
+  - User chat bubbles now render image thumbnails and file chips both on send and when reopening saved conversations.
+- **System Health & Logs Viewer (`GET /api/system/health`, `web_models.py`, `web_spa.py`)**:
+  - New **Diagnóstico y logs** view displaying `doctor` checks, active `llama-server` slots, RAG stats, and recent server log tail.
+
 ## [0.18.0] - 2026-12-06
 
 ### Added

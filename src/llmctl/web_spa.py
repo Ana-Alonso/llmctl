@@ -735,6 +735,34 @@ SPA_HTML = r"""<!DOCTYPE html>
     margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border);
     display: flex; flex-direction: column; gap: 10px; animation: fadeUp .18s var(--ease);
   }
+  .ctx-pill {
+    font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: 99px;
+    background: var(--surface-tint); border: 1px solid var(--border); color: var(--muted);
+    white-space: nowrap; transition: color .18s ease, border-color .18s ease, background .18s ease;
+  }
+  .ctx-pill.warn { color: var(--warn); background: var(--warn-bg); border-color: rgba(251, 191, 36, 0.35); }
+  .chat-opts-pop { right: 24px; width: 320px; padding: 12px 14px; display: none; flex-direction: column; gap: 10px; }
+  .chat-opts-pop.open { display: flex; }
+  .msg-att-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .msg-att-thumb {
+    width: 64px; height: 64px; border-radius: 9px; object-fit: cover;
+    border: 1px solid var(--border-strong); display: block;
+  }
+  .msg-att-chip {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px;
+    padding: 3px 8px; border-radius: 8px; background: var(--surface-tint);
+    border: 1px solid var(--border); color: var(--text-soft);
+  }
+  .log-box {
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 11px;
+    padding: 12px 14px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55;
+    color: var(--text-body); max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  }
+  .health-check-row {
+    display: flex; align-items: center; gap: 9px; padding: 7px 0;
+    border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  .health-check-row:last-child { border-bottom: none; }
   .md code { font-family: var(--font-mono); font-size: 12.5px; background: var(--code-inline-bg); padding: 1px 5px; border-radius: 5px; }
   .md pre code { background: none; padding: 0; }
   .md table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
@@ -990,6 +1018,13 @@ SPA_HTML = r"""<!DOCTYPE html>
           <span>Nueva conversación</span>
         </span>
       </button>
+      <button class="nav-btn" id="navModels" data-view="models">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+          <span>Modelos</span>
+        </span>
+        <span class="count-pill" id="modelsNavCount">0</span>
+      </button>
       <button class="nav-btn" id="navScheduled" data-view="scheduled">
         <span class="nav-btn-left">
           <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
@@ -1025,6 +1060,12 @@ SPA_HTML = r"""<!DOCTYPE html>
         <span class="nav-btn-left">
           <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <span>Privacidad y datos</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="navHealth" data-view="health">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Diagnóstico y logs</span>
         </span>
       </button>
     </nav>
@@ -1115,6 +1156,9 @@ SPA_HTML = r"""<!DOCTYPE html>
         <button type="button" class="vram-live-pill" id="vramLivePill" title="Consumo real de VRAM en GPU">
           <span class="status-dot" id="vramLiveDot"></span>
           <span id="vramLiveText">VRAM</span>
+        </button>
+        <button type="button" class="icon-btn" id="exportChatBtn" title="Exportar conversación a Markdown (.md)" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
         </button>
         <button class="temp-btn" id="tempChatBtn" title="Chat temporal: no se guarda en el historial">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1236,6 +1280,21 @@ SPA_HTML = r"""<!DOCTYPE html>
         </div>
 
         <div class="popover models-popover" id="modelsMenu"></div>
+        <div class="popover chat-opts-pop" id="chatOptsMenu">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <strong style="font-size:12.5px;">Ajustes de esta conversación</strong>
+            <button type="button" class="btn btn-sm" id="resetChatOptsBtn">Restablecer</button>
+          </div>
+          <div class="field">
+            <label style="display:flex;justify-content:space-between;"><span>Temperatura</span><span id="chatTempVal" style="font-family:var(--font-mono);">Por defecto</span></label>
+            <input type="range" id="chatTempRange" min="0" max="1.5" step="0.05" value="0.7" />
+            <label class="chk-label" style="margin-top:2px;"><input type="checkbox" id="chatTempCustomChk" /><span>Usar temperatura personalizada</span></label>
+          </div>
+          <div class="field">
+            <label>Instrucciones rápidas de sesión (System prompt)</label>
+            <textarea class="clean-textarea" id="chatSysPromptInput" rows="3" placeholder="ej: Sé conciso, responde con ejemplos en Python..."></textarea>
+          </div>
+        </div>
         <div class="popover slash-popover" id="slashMenu"></div>
         <div class="popover slash-popover" id="atMenu"></div>
 
@@ -1259,8 +1318,12 @@ SPA_HTML = r"""<!DOCTYPE html>
               <button class="tool-pill icon-only" id="attachQuickBtn" title="Adjuntar archivos o imágenes">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
               </button>
+              <button class="tool-pill icon-only" id="chatOptsBtn" title="Temperatura e instrucciones de sesión">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              </button>
             </div>
             <div class="toolbar-right">
+              <span class="ctx-pill" id="ctxUsagePill" title="Uso estimado de la ventana de contexto del modelo"></span>
               <button class="model-trigger" id="modelPickerBtn" type="button">
                 <span class="status-dot" id="activeModelDot"></span>
                 <span class="lbl" id="activeModelLabel">Seleccionar modelo</span>
@@ -1555,6 +1618,19 @@ SPA_HTML = r"""<!DOCTYPE html>
               <textarea class="clean-textarea" id="projEditInst" rows="4" placeholder="Instrucciones persistentes para este proyecto..."></textarea>
             </div>
           </div>
+          <div class="card">
+            <div class="card-title">
+              <span>Documentos del proyecto (RAG local aislado)</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="tag-soft" id="projRagStatsBadge">RAG listo</span>
+                <button type="button" class="btn btn-sm" id="projRagReindexBtn" title="Reconstruir índice RAG">Reindexar</button>
+                <button type="button" class="btn btn-sm btn-primary" id="projDocUploadBtn">+ Subir documentos</button>
+                <input type="file" id="projDocFileInput" multiple style="display:none" />
+              </div>
+            </div>
+            <p style="margin:0 0 10px;font-size:12px;color:var(--muted);">Sube PDFs, DOCX, Markdown o código. Se indexan automáticamente en SQLite FTS5/RAG aislados para este proyecto y se recuperan solo los fragmentos relevantes en cada pregunta.</p>
+            <div id="projDocsList"></div>
+          </div>
           <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
             <span>Conversaciones de este proyecto</span>
             <span class="count-pill" id="projConvCount">0</span>
@@ -1694,6 +1770,83 @@ SPA_HTML = r"""<!DOCTYPE html>
         <div id="nodesList"></div>
       </div>
     </section>
+
+    <!-- VIEW 8: GESTIÓN DE MODELOS -->
+    <section class="view-panel" id="modelsView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Modelos locales</h1>
+            <p>Busca modelos GGUF en Hugging Face, añádelos con ajuste automático a tu hardware, optimiza presets existentes o edita sus parámetros de <code>models.ini</code>.</p>
+          </div>
+          <button type="button" class="btn" id="refreshModelsViewBtn">Actualizar</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Buscar en Hugging Face o añadir preset</span></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <input class="clean-input" id="hfSearchInput" style="flex:1;min-width:200px;" placeholder="Buscar GGUF en Hugging Face (ej: qwen3, gemma, llama)..." />
+            <label class="chk-label"><input type="checkbox" id="hfTrustedChk" checked /><span>Solo verificados</span></label>
+            <button type="button" class="btn btn-primary" id="hfSearchBtn">Buscar</button>
+          </div>
+          <div id="hfSearchResults" style="display:flex;flex-direction:column;gap:6px;"></div>
+          <div class="form-grid" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+            <div class="field">
+              <label>Repo HF (org/modelo:quant) o ruta .gguf</label>
+              <input class="clean-input" id="manualModelSpec" placeholder="ej: unsloth/Qwen3-8B-GGUF:Q4_K_M" />
+            </div>
+            <div class="field">
+              <label>Alias (opcional)</label>
+              <input class="clean-input" id="manualModelAlias" placeholder="ej: qwen3-8b" />
+            </div>
+          </div>
+          <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <label class="chk-label"><input type="checkbox" id="manualAutoTuneChk" checked /><span>Ajustar automáticamente a mi VRAM/RAM (auto-tune)</span></label>
+            <button type="button" class="btn btn-primary" id="addManualModelBtn">Añadir preset</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
+          <span>Presets configurados en models.ini</span>
+          <span class="count-pill" id="modelsManageCount">0</span>
+        </div>
+        <div id="modelsManageList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 9: DIAGNÓSTICO Y LOGS -->
+    <section class="view-panel" id="healthView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Diagnóstico y logs</h1>
+            <p>Estado en vivo del entorno, slots activos de <code>llama-server</code>, índice RAG local y últimas líneas del registro del servidor.</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="refreshHealthBtn">Actualizar</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Comprobaciones del sistema</span></div>
+          <div id="healthChecksList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Slots activos e índice RAG</span>
+            <span class="tag-soft" id="healthRagSummary">RAG</span>
+          </div>
+          <div id="healthSlotsList" style="font-size:12.5px;color:var(--text-soft);"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Últimas líneas de log</span>
+            <span class="tag-soft" id="healthLogPath" style="font-family:var(--font-mono);"></span>
+          </div>
+          <pre class="log-box" id="healthLogBox">Cargando registros...</pre>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div class="toast-stack" id="toastStack"></div>
@@ -1812,6 +1965,11 @@ const state = {
   vramPollTimer: null,
   loadingModelAlias: '',
   mcpSearchQuery: '',
+  chatTempCustom: false,
+  chatTemp: 0.7,
+  chatSystemPrompt: '',
+  managedPresets: [],
+  projectFiles: [],
 };
 
 const DEFAULT_CHAT_PLACEHOLDER = 'Escribe un mensaje... Usa @ para adjuntar archivos/carpetas (locales o servidor) y / para MCPs o /learn';
@@ -1939,15 +2097,19 @@ function switchView(view) {
   state.activeView = view;
   for (const b of document.querySelectorAll('.nav-btn')) b.classList.toggle('active', b.dataset.view === view);
   $('chatView').classList.toggle('active', view === 'chat');
+  $('modelsView').classList.toggle('active', view === 'models');
   $('scheduledView').classList.toggle('active', view === 'scheduled');
   $('mcpsView').classList.toggle('active', view === 'mcps');
   $('projectView').classList.toggle('active', view === 'project');
   $('memoryView').classList.toggle('active', view === 'memory');
   $('privacyView').classList.toggle('active', view === 'privacy');
   $('nodesView').classList.toggle('active', view === 'nodes');
+  $('healthView').classList.toggle('active', view === 'health');
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
+  if (view === 'models') loadManagedModels();
+  if (view === 'health') loadSystemHealth();
   if (view === 'scheduled') {
     $('schedNotifDot')?.classList.remove('show');
     loadSchedules();
@@ -2325,8 +2487,11 @@ function renderModelsUI() {
   $('modelPickerBtn').title = curSuit.reason
     ? `${current ? current.alias : ''} — ${curSuit.reason}`
     : (current ? `${current.alias}` : 'Seleccionar modelo');
+  const localCnt = models.filter(m => !m.is_hybrid_node).length;
+  if ($('modelsNavCount')) $('modelsNavCount').textContent = String(localCnt);
 
   updateVramLivePill();
+  updateCtxUsagePill();
 
   // Populate Scheduled model selector
   const schedSel = $('schedModel');
@@ -2481,6 +2646,16 @@ function getActiveProjectObj() {
 
 function updateTopModeIndicator() {
   const el = $('modeIndicator');
+  if (state.activeView === 'models') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `${ICONS.layers}<span>Modelos locales</span>`;
+    return;
+  }
+  if (state.activeView === 'health') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>Diagnóstico y logs</span>`;
+    return;
+  }
   if (state.activeView === 'scheduled') {
     el.className = 'mode-indicator dr-on';
     el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Tareas programadas</span>`;
@@ -2867,13 +3042,38 @@ function cancelActiveGeneration() {
   setGenerating(false);
 }
 
-function renderUserMsgNode(msgText, msgIndex, attachSuffix = '') {
+function renderUserMsgNode(msgText, msgIndex, attachSuffix = '', msgAttachments = null) {
   const wrap = document.createElement('div');
   wrap.className = 'msg-user-wrap';
   wrap.dataset.msgIdx = String(msgIndex);
   const uDiv = document.createElement('div');
   uDiv.className = 'msg user';
-  uDiv.textContent = msgText + attachSuffix;
+  const atts = Array.isArray(msgAttachments) ? msgAttachments : [];
+  if (atts.length) {
+    const bar = document.createElement('div');
+    bar.className = 'msg-att-bar';
+    for (const a of atts) {
+      if (a.kind === 'image' && a.thumbnail_url) {
+        const img = document.createElement('img');
+        img.className = 'msg-att-thumb';
+        img.src = a.thumbnail_url;
+        img.alt = a.name || 'imagen';
+        img.title = a.name || 'imagen';
+        bar.appendChild(img);
+      } else {
+        const chip = document.createElement('span');
+        chip.className = 'msg-att-chip';
+        chip.innerHTML = `${ICONS.file}<span>${escHtml(a.name || 'archivo')}</span>`;
+        bar.appendChild(chip);
+      }
+    }
+    uDiv.appendChild(bar);
+    const txtSpan = document.createElement('div');
+    txtSpan.textContent = msgText;
+    uDiv.appendChild(txtSpan);
+  } else {
+    uDiv.textContent = msgText + attachSuffix;
+  }
   const actions = document.createElement('div');
   actions.className = 'msg-actions';
   const rewindBtn = document.createElement('button');
@@ -2917,6 +3117,42 @@ function renderAssistantMsgNode(m, msgIndex, isLast) {
   return aDiv;
 }
 
+function updateCtxUsagePill() {
+  const pill = $('ctxUsagePill');
+  const expBtn = $('exportChatBtn');
+  if (expBtn) expBtn.style.display = (state.activeView === 'chat' && state.messages.length > 0) ? 'grid' : 'none';
+  if (!pill) return;
+  const cur = getSelectedModelObj();
+  const maxCtx = (cur && cur.ctx_size && cur.ctx_size > 0) ? cur.ctx_size : 8192;
+  let chars = ($('promptInput')?.value || '').length + (state.chatSystemPrompt || '').length;
+  for (const m of state.messages) chars += String(m.content || '').length + 24;
+  for (const a of state.attachments) chars += Math.min(20000, Number(a.chars || 400));
+  const estTok = Math.round(chars / 3.6);
+  const fmtT = (n) => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+  const fmtMax = maxCtx >= 1024 ? `${Math.round(maxCtx / 1024)}k` : String(maxCtx);
+  pill.textContent = `${fmtT(estTok)} / ${fmtMax}`;
+  pill.classList.toggle('warn', estTok > maxCtx * 0.72);
+  pill.title = `Contexto estimado: ~${estTok} de ${maxCtx} tokens`;
+}
+
+function exportCurrentChatMd() {
+  if (!state.messages.length) return showToast('No hay mensajes para exportar', 'err');
+  const firstUser = state.messages.find(m => m.role === 'user');
+  const title = (firstUser ? String(firstUser.content || '') : 'conversacion').replace(/\s+/g, ' ').trim().slice(0, 60) || 'conversacion';
+  const lines = [`# ${title}`, ''];
+  for (const m of state.messages) {
+    const who = m.role === 'user' ? '## Usuario' : `## Asistente (${m.model || state.selectedModel || 'llmctl'})`;
+    lines.push(who, '', String(m.content || ''), '');
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48) || 'chat'}.md`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast('Conversación exportada (.md)');
+}
+
 function renderFeedFromState() {
   const feed = $('feed');
   feed.innerHTML = '';
@@ -2927,18 +3163,20 @@ function renderFeedFromState() {
         <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
       </div>`;
     startHeroTypewriter();
+    updateCtxUsagePill();
     return;
   }
   exitEmptyState();
   state.messages.forEach((m, idx) => {
     const isLast = idx === state.messages.length - 1;
     if (m.role === 'user') {
-      feed.appendChild(renderUserMsgNode(m.content || '', idx));
+      feed.appendChild(renderUserMsgNode(m.content || '', idx, '', m.attachments || null));
     } else {
       feed.appendChild(renderAssistantMsgNode(m, idx, isLast));
     }
   });
   feed.scrollTop = feed.scrollHeight;
+  updateCtxUsagePill();
 }
 
 async function rewindToTurn(msgIndex) {
@@ -2979,11 +3217,15 @@ async function sendChat(text) {
   exitEmptyState();
   const model = state.selectedModel;
   const attachment_ids = state.attachments.map(a => a.id);
-  const attachSuffix = state.attachments.length ? `\nAdjuntos: ${state.attachments.map(a => a.name).join(', ')}` : '';
+  const attPreviews = state.attachments.map(a => ({
+    name: a.name || 'archivo',
+    kind: a.kind || 'file',
+    thumbnail_url: (a.kind === 'image' && a.thumbnail_url && a.thumbnail_url.length < 250000) ? a.thumbnail_url : '',
+  }));
   const userIdx = state.messages.length;
-  state.messages.push({ role: 'user', content: text });
+  state.messages.push({ role: 'user', content: text, ...(attPreviews.length ? { attachments: attPreviews } : {}) });
 
-  $('feed').appendChild(renderUserMsgNode(text, userIdx, attachSuffix));
+  $('feed').appendChild(renderUserMsgNode(text, userIdx, '', attPreviews));
 
   const aDiv = document.createElement('div');
   aDiv.className = 'msg assistant';
@@ -3016,11 +3258,13 @@ async function sendChat(text) {
       signal: abortCtrl.signal,
       body: JSON.stringify({
         model,
-        messages: state.messages,
+        messages: state.messages.map(m => ({ role: m.role, content: m.content })),
         attachment_ids,
         ephemeral: state.tempChat,
         project_id: state.activeProjectId || '',
         conversation_id: state.currentConvId || '',
+        ...(state.chatTempCustom ? { temperature: state.chatTemp } : {}),
+        ...(state.chatSystemPrompt.trim() ? { system_prompt: state.chatSystemPrompt.trim() } : {}),
       }),
     });
     if (!res.ok) {
@@ -4212,6 +4456,7 @@ async function openProjectWorkspace(projectId) {
   $('projEditDesc').value = proj.description || '';
   $('projEditInst').value = proj.instructions || '';
   $('projConvCount').textContent = String(convs.length);
+  loadProjectFiles(proj.id);
 
   const actBox = $('projViewActions');
   actBox.innerHTML = '';
@@ -5261,6 +5506,7 @@ $('promptInput').addEventListener('input', () => {
   const ta = $('promptInput'); ta.style.height = 'auto'; ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
   updateSlashMenu();
   updateAtMenu();
+  updateCtxUsagePill();
 });
 $('promptInput').addEventListener('keydown', (e) => {
   if (state.atOpen && state.atItems.length) {
@@ -5377,6 +5623,7 @@ document.addEventListener('click', (e) => {
   }
   if (!$('toolsMenu').contains(e.target) && e.target !== $('plusBtn')) $('toolsMenu').classList.remove('open');
   if (!$('modelsMenu').contains(e.target) && !$('modelPickerBtn').contains(e.target) && !$('vramLivePill').contains(e.target)) $('modelsMenu').classList.remove('open');
+  if ($('chatOptsMenu') && !$('chatOptsMenu').contains(e.target) && !$('chatOptsBtn').contains(e.target)) $('chatOptsMenu').classList.remove('open');
   if (!$('slashMenu').contains(e.target) && e.target !== $('promptInput')) closeSlashMenu();
   if (!$('atMenu').contains(e.target) && e.target !== $('promptInput')) closeAtMenu();
 });
@@ -5386,6 +5633,329 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/* Block 2: Chat Quick Options, Export, Project RAG Documents, Models Manager & System Health */
+$('exportChatBtn').onclick = exportCurrentChatMd;
+$('chatOptsBtn').onclick = (e) => {
+  e.stopPropagation();
+  $('toolsMenu').classList.remove('open');
+  $('modelsMenu').classList.remove('open');
+  $('chatOptsMenu').classList.toggle('open');
+};
+function syncChatOptsUI() {
+  $('chatTempCustomChk').checked = state.chatTempCustom;
+  $('chatTempRange').value = String(state.chatTemp);
+  $('chatTempRange').disabled = !state.chatTempCustom;
+  $('chatTempVal').textContent = state.chatTempCustom ? state.chatTemp.toFixed(2) : 'Por defecto';
+  $('chatSysPromptInput').value = state.chatSystemPrompt;
+  $('chatOptsBtn').classList.toggle('active', state.chatTempCustom || Boolean(state.chatSystemPrompt.trim()));
+  updateCtxUsagePill();
+}
+$('chatTempCustomChk').onchange = (e) => { state.chatTempCustom = e.target.checked; syncChatOptsUI(); };
+$('chatTempRange').oninput = (e) => { state.chatTemp = parseFloat(e.target.value); state.chatTempCustom = true; syncChatOptsUI(); };
+$('chatSysPromptInput').oninput = (e) => { state.chatSystemPrompt = e.target.value || ''; syncChatOptsUI(); };
+$('resetChatOptsBtn').onclick = () => { state.chatTempCustom = false; state.chatTemp = 0.7; state.chatSystemPrompt = ''; syncChatOptsUI(); showToast('Ajustes de sesión restablecidos'); };
+
+async function loadProjectFiles(projectId) {
+  const list = $('projDocsList');
+  if (!list || !projectId) return;
+  try {
+    const r = await fetch(`/api/projects/${projectId}/files`);
+    if (!r.ok) return;
+    const d = await r.json();
+    state.projectFiles = d.files || [];
+    const rag = d.rag || {};
+    const badge = $('projRagStatsBadge');
+    if (badge) {
+      const modeLbl = rag.mode === 'hybrid_rrf' ? 'Híbrido RRF' : 'FTS5 BM25';
+      badge.textContent = `${rag.chunks_total || 0} fragmentos · ${modeLbl}`;
+      badge.className = `tag-soft ${(rag.chunks_total || 0) > 0 ? 'ok' : ''}`;
+    }
+    list.innerHTML = '';
+    if (!state.projectFiles.length) {
+      list.innerHTML = '<div style="font-size:12.5px;color:var(--muted);">Sin documentos todavía. Sube archivos arriba para consultarlos en cualquier chat de este proyecto.</div>';
+      return;
+    }
+    for (const f of state.projectFiles) {
+      const row = document.createElement('div');
+      row.className = 'priv-row';
+      const kb = f.size_bytes ? `${Math.max(1, Math.round(f.size_bytes / 1024))} KB` : '';
+      const chars = f.char_count ? `${f.char_count.toLocaleString()} caracteres` : '';
+      row.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px;">${ICONS.file}<span>${escHtml(f.filename)}</span></div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px;">${[kb, chars].filter(Boolean).join(' · ')}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger pf-del">${ICONS.trash}</button>`;
+      row.querySelector('.pf-del').onclick = async () => {
+        await fetch(`/api/projects/${projectId}/files/${f.id}`, { method: 'DELETE' });
+        showToast(`Documento «${f.filename}» eliminado`);
+        loadProjectFiles(projectId);
+      };
+      list.appendChild(row);
+    }
+  } catch (_) {}
+}
+
+$('projDocUploadBtn').onclick = () => $('projDocFileInput').click();
+$('projDocFileInput').onchange = async (e) => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!files.length || !state.activeProjectId) return;
+  for (const file of files) {
+    try {
+      const b64 = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = reject;
+        fr.readAsDataURL(file);
+      });
+      const r = await fetch(`/api/projects/${state.activeProjectId}/files`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+      });
+      const d = await r.json();
+      if (!r.ok) { showToast(d.error || `Error subiendo ${file.name}`, 'err'); continue; }
+      showToast(`Indexado en RAG: ${file.name}`);
+    } catch (_) {
+      showToast(`No se pudo leer ${file.name}`, 'err');
+    }
+  }
+  loadProjectFiles(state.activeProjectId);
+};
+$('projRagReindexBtn').onclick = async () => {
+  const btn = $('projRagReindexBtn');
+  btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>...</span>`;
+  try {
+    const r = await fetch('/api/rag/reindex', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const d = await r.json();
+    if (!r.ok) showToast(d.error || 'Error reindexando RAG', 'err');
+    else showToast(`Índice RAG actualizado (${d.stats?.chunks_total || d.summary?.total_chunks || 0} fragmentos)`);
+  } catch (_) { showToast('Error reindexando RAG', 'err'); }
+  btn.disabled = false; btn.textContent = 'Reindexar';
+  if (state.activeProjectId) loadProjectFiles(state.activeProjectId);
+};
+
+async function loadManagedModels() {
+  const box = $('modelsManageList');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/models/presets');
+    if (!r.ok) return;
+    const d = await r.json();
+    state.managedPresets = d.presets || [];
+    if ($('modelsManageCount')) $('modelsManageCount').textContent = String(state.managedPresets.length);
+    if ($('modelsNavCount')) $('modelsNavCount').textContent = String(state.managedPresets.length);
+    renderManagedModels();
+  } catch (_) {}
+}
+
+function renderManagedModels() {
+  const box = $('modelsManageList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.managedPresets.length) {
+    box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay modelos configurados todavía. Busca uno en Hugging Face arriba para añadirlo.</div>';
+    return;
+  }
+  for (const m of state.managedPresets) {
+    const opts = m.options || {};
+    const isLoaded = m.router_status === 'loaded';
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    const srcText = m.hf_repo || m.model_path || 'Preset local';
+    card.innerHTML = `
+      <div class="item-top">
+        <div>
+          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="status-dot ${isLoaded ? 'loaded' : ''}"></span>
+            <span>${escHtml(m.alias)}</span>
+            ${isLoaded ? '<span class="tag-soft ok">En VRAM</span>' : ''}
+            ${m.ctx_size ? `<span class="tag-soft">${escHtml(fmtCtx(m.ctx_size))}</span>` : ''}
+          </div>
+          <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-top:4px;">${escHtml(srcText)}</div>
+          <div class="model-caps" style="margin-top:6px;">${capChipsHtml(m)}</div>
+        </div>
+        <div class="item-actions">
+          <button type="button" class="btn btn-sm mod-vram">${isLoaded ? 'Liberar' : 'Cargar'}</button>
+          <button type="button" class="btn btn-sm mod-tune" title="Calcular ajuste óptimo a tu hardware">Auto-tune</button>
+          <button type="button" class="btn btn-sm mod-edit">${ICONS.edit}<span>Editar</span></button>
+          <button type="button" class="btn btn-sm btn-danger mod-del">${ICONS.trash}</button>
+        </div>
+      </div>
+      <div class="mcp-edit-panel mod-edit-panel" style="display:none;">
+        <div class="form-grid" style="margin-top:0;">
+          <div class="field"><label>ctx-size</label><input class="clean-input mod-ed-ctx" value="${escHtml(opts['ctx-size'] || '')}" placeholder="ej: 32768" /></div>
+          <div class="field"><label>n-gpu-layers</label><input class="clean-input mod-ed-ngl" value="${escHtml(opts['n-gpu-layers'] || '')}" placeholder="ej: 99" /></div>
+          <div class="field"><label>temp</label><input class="clean-input mod-ed-temp" value="${escHtml(opts['temp'] || '')}" placeholder="ej: 0.7" /></div>
+          <div class="field"><label>threads</label><input class="clean-input mod-ed-thr" value="${escHtml(opts['threads'] || '')}" placeholder="ej: 8" /></div>
+          <div class="field"><label>cache-type-k / v</label><input class="clean-input mod-ed-kv" value="${escHtml(opts['cache-type-k'] || '')}" placeholder="f16, q8_0, q4_0" /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm mod-ed-cancel">Cancelar</button>
+          <button type="button" class="btn btn-sm btn-primary mod-ed-save">Guardar en models.ini</button>
+        </div>
+      </div>`;
+    card.querySelector('.mod-vram').onclick = async (e) => {
+      if (isLoaded) await unloadModelVram(m.alias, e.currentTarget);
+      else await loadModelVram(m.alias, e.currentTarget);
+      loadManagedModels();
+    };
+    card.querySelector('.mod-tune').onclick = async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true; b.innerHTML = `${ICONS.loader}<span>...</span>`;
+      const r = await fetch('/api/models/tune', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ alias: m.alias, apply: true }),
+      });
+      const d = await r.json();
+      b.disabled = false; b.textContent = 'Auto-tune';
+      if (!r.ok) return showToast(d.error || 'No se pudo optimizar', 'err');
+      showToast(`${m.alias} optimizado (${d.fit_status || 'OK'})`);
+      loadManagedModels();
+      refreshConfigOnly();
+    };
+    const panel = card.querySelector('.mod-edit-panel');
+    card.querySelector('.mod-edit').onclick = () => { panel.style.display = panel.style.display === 'none' ? 'flex' : 'none'; };
+    card.querySelector('.mod-ed-cancel').onclick = () => { panel.style.display = 'none'; };
+    card.querySelector('.mod-ed-save').onclick = async () => {
+      const kv = card.querySelector('.mod-ed-kv').value.trim();
+      const options = {
+        'ctx-size': card.querySelector('.mod-ed-ctx').value.trim(),
+        'n-gpu-layers': card.querySelector('.mod-ed-ngl').value.trim(),
+        'temp': card.querySelector('.mod-ed-temp').value.trim(),
+        'threads': card.querySelector('.mod-ed-thr').value.trim(),
+        'cache-type-k': kv,
+        'cache-type-v': kv,
+      };
+      const r = await fetch(`/api/models/${encodeURIComponent(m.alias)}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ options }),
+      });
+      const d = await r.json();
+      if (!r.ok) return showToast(d.error || 'Error guardando preset', 'err');
+      showToast(`Parámetros de ${m.alias} actualizados`);
+      loadManagedModels();
+      refreshConfigOnly();
+    };
+    card.querySelector('.mod-del').onclick = async () => {
+      if (!confirm(`¿Eliminar el preset «${m.alias}» de models.ini?`)) return;
+      const r = await fetch(`/api/models/${encodeURIComponent(m.alias)}`, { method: 'DELETE' });
+      const d = await r.json();
+      if (!r.ok) return showToast(d.error || 'Error eliminando preset', 'err');
+      showToast(`Preset ${m.alias} eliminado`);
+      loadManagedModels();
+      refreshConfigOnly();
+    };
+    box.appendChild(card);
+  }
+}
+
+async function searchHfModels() {
+  const q = $('hfSearchInput').value.trim();
+  const trusted = $('hfTrustedChk').checked ? '1' : '0';
+  const btn = $('hfSearchBtn');
+  const box = $('hfSearchResults');
+  btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Buscando...</span>`;
+  box.innerHTML = '';
+  try {
+    const r = await fetch(`/api/models/search?q=${encodeURIComponent(q)}&trusted=${trusted}&limit=10`);
+    const d = await r.json();
+    if (!r.ok) { showToast(d.error || 'Error consultando Hugging Face', 'err'); return; }
+    const results = d.results || [];
+    if (!results.length) {
+      box.innerHTML = '<div style="font-size:12.5px;color:var(--muted);">Sin resultados GGUF para esa búsqueda.</div>';
+      return;
+    }
+    for (const item of results) {
+      const row = document.createElement('div');
+      row.className = 'priv-row';
+      row.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>${escHtml(item.repo_id)}</span>
+            ${item.trusted ? '<span class="tag-soft ok">Verificado</span>' : ''}
+            ${item.profile ? `<span class="tag-soft">${escHtml(item.profile)}</span>` : ''}
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px;">${Number(item.downloads || 0).toLocaleString()} descargas · ${Number(item.likes || 0).toLocaleString()} likes</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary hf-add-btn">Añadir</button>`;
+      row.querySelector('.hf-add-btn').onclick = async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true; b.innerHTML = `${ICONS.loader}<span>Añadiendo...</span>`;
+        const res = await fetch('/api/models/add', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hf_repo: item.repo_id, alias: item.suggested_alias, auto_tune: true }),
+        });
+        const data = await res.json();
+        b.disabled = false; b.textContent = 'Añadir';
+        if (!res.ok) return showToast(data.error || 'Error añadiendo modelo', 'err');
+        const fit = data.tuning?.fit_status ? ` (${data.tuning.fit_status})` : '';
+        showToast(`Preset ${data.preset.name} añadido${fit}`);
+        loadManagedModels();
+        refreshConfigOnly();
+      };
+      box.appendChild(row);
+    }
+  } catch (_) {
+    showToast('Error consultando Hugging Face', 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Buscar';
+  }
+}
+
+$('hfSearchBtn').onclick = searchHfModels;
+$('hfSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchHfModels(); } });
+$('refreshModelsViewBtn').onclick = () => { loadManagedModels(); refreshConfigOnly(); };
+$('addManualModelBtn').onclick = async () => {
+  const spec = $('manualModelSpec').value.trim();
+  const alias = $('manualModelAlias').value.trim();
+  const auto_tune = $('manualAutoTuneChk').checked;
+  if (!spec) return showToast('Indica un repositorio HF o una ruta .gguf', 'err');
+  const isLocal = spec.startsWith('/') || spec.startsWith('~') || spec.endsWith('.gguf');
+  const btn = $('addManualModelBtn');
+  btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Añadiendo...</span>`;
+  try {
+    const r = await fetch('/api/models/add', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(isLocal ? { model_path: spec, alias, auto_tune } : { hf_repo: spec, alias, auto_tune }),
+    });
+    const d = await r.json();
+    if (!r.ok) return showToast(d.error || 'Error añadiendo preset', 'err');
+    $('manualModelSpec').value = ''; $('manualModelAlias').value = '';
+    showToast(`Preset ${d.preset.name} añadido`);
+    loadManagedModels();
+    refreshConfigOnly();
+  } finally {
+    btn.disabled = false; btn.textContent = 'Añadir preset';
+  }
+};
+
+async function loadSystemHealth() {
+  try {
+    const r = await fetch('/api/system/health?lines=80');
+    if (!r.ok) return;
+    const d = await r.json();
+    const chkBox = $('healthChecksList');
+    chkBox.innerHTML = '';
+    for (const c of (d.checks || [])) {
+      const cls = c.status === 'ok' ? 'loaded' : (c.status === 'warn' ? 'warn' : (c.status === 'error' ? 'err' : ''));
+      const row = document.createElement('div');
+      row.className = 'health-check-row';
+      row.innerHTML = `<span class="status-dot ${cls}"></span><strong style="min-width:120px;font-size:12px;">${escHtml(c.name)}</strong><span>${escHtml(c.message)}</span>`;
+      chkBox.appendChild(row);
+    }
+    const rag = d.rag || {};
+    $('healthRagSummary').textContent = `RAG: ${rag.chunks_total || 0} fragmentos (${rag.mode || 'fts5_bm25'})`;
+    const slots = d.slots || [];
+    $('healthSlotsList').innerHTML = slots.length
+      ? slots.map((s, idx) => `<div>Slot #${s.id ?? idx}: <strong>${s.is_processing ? 'Procesando' : 'Libre'}</strong> · ctx ${s.n_ctx || '-'}</div>`).join('')
+      : '<div style="color:var(--muted);">Sin slots activos reportados por llama-server ahora mismo.</div>';
+    $('healthLogPath').textContent = d.log_path || 'Sin archivo de log';
+    $('healthLogBox').textContent = (d.logs && d.logs.length) ? d.logs.join('\n') : 'No hay líneas recientes de log disponibles.';
+  } catch (_) {}
+}
+$('refreshHealthBtn').onclick = () => { loadSystemHealth(); showToast('Diagnóstico actualizado'); };
+
+syncChatOptsUI();
 applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');
 init();
 </script>
