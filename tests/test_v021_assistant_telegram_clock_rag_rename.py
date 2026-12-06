@@ -90,6 +90,19 @@ def test_clock_settings_and_once_schedule(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         save_clock_settings(cfg, timezone="Invalid/Not_A_Zone")
 
+    # Simulate Windows without tzdata installed: UTC, Europe/Madrid & UTC+02:00 must still work
+    from zoneinfo import ZoneInfoNotFoundError
+
+    with patch("llmctl.scheduler.ZoneInfo", side_effect=ZoneInfoNotFoundError("no tzdata")):
+        win_utc = save_clock_settings(cfg, timezone="UTC", offset_minutes=0)
+        assert win_utc["timezone"] == "UTC"
+        win_mad = save_clock_settings(cfg, timezone="Europe/Madrid", offset_minutes=0)
+        assert win_mad["timezone"] == "Europe/Madrid"
+        win_off = save_clock_settings(cfg, timezone="UTC+02:00", offset_minutes=0)
+        assert win_off["timezone"] == "UTC+02:00"
+        with pytest.raises(ValueError):
+            save_clock_settings(cfg, timezone="Invalid/Not_A_Zone")
+
     expr, label = build_schedule_expr("once", run_date="2026-12-20", time_hhmm="14:30")
     assert expr == "@once 2026-12-20 14:30"
     assert "2026-12-20" in label

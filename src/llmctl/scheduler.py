@@ -11,7 +11,8 @@ import threading
 import time
 from collections.abc import Generator, Iterable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import timezone as dt_timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -271,6 +272,50 @@ COMMON_TIMEZONES: tuple[str, ...] = (
 )
 
 
+_FALLBACK_TZ_OFFSETS_MIN: dict[str, int] = {
+    "UTC": 0,
+    "GMT": 0,
+    "Etc/UTC": 0,
+    "Europe/London": 0,
+    "Europe/Madrid": 60,
+    "Europe/Paris": 60,
+    "Europe/Berlin": 60,
+    "America/New_York": -300,
+    "America/Chicago": -360,
+    "America/Denver": -420,
+    "America/Los_Angeles": -480,
+    "America/Mexico_City": -360,
+    "America/Bogota": -300,
+    "America/Argentina/Buenos_Aires": -180,
+    "Asia/Tokyo": 540,
+}
+
+_UTC_OFFSET_RE = re.compile(r"^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$", re.IGNORECASE)
+
+
+def _resolve_tzinfo(tz_name: str) -> tzinfo | None:
+    """Resolve an IANA timezone or UTC offset (zero-dep fallback for Windows without tzdata)."""
+    clean = tz_name.strip()
+    if not clean or clean.lower() == "local":
+        return None
+    if clean.upper() in {"UTC", "GMT", "ETC/UTC", "Z"}:
+        return UTC
+    m_off = _UTC_OFFSET_RE.match(clean)
+    if m_off:
+        sign = 1 if m_off.group(1) == "+" else -1
+        hrs = int(m_off.group(2))
+        mins = int(m_off.group(3) or 0)
+        if 0 <= hrs <= 14 and 0 <= mins < 60:
+            return dt_timezone(timedelta(minutes=sign * (hrs * 60 + mins)), name=clean.upper())
+        raise ValueError(f"Zona horaria inválida: '{clean}'.")
+    try:
+        return ZoneInfo(clean)
+    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+        if clean in _FALLBACK_TZ_OFFSETS_MIN:
+            return dt_timezone(timedelta(minutes=_FALLBACK_TZ_OFFSETS_MIN[clean]), name=clean)
+        raise ValueError(f"Zona horaria inválida: '{clean}'.") from exc
+
+
 def clock_settings_path(config: AppConfig) -> Path:
     """Return the JSON file storing scheduler timezone & clock offset preferences."""
     return config.state_dir / "clock.json"
@@ -279,8 +324,9 @@ def clock_settings_path(config: AppConfig) -> Path:
 def _compute_effective_now(tz_name: str, offset_minutes: int) -> datetime:
     if tz_name:
         try:
-            base = datetime.now(ZoneInfo(tz_name))
-        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            tz = _resolve_tzinfo(tz_name)
+            base = datetime.now(tz) if tz is not None else datetime.now().astimezone()
+        except ValueError:
             base = datetime.now().astimezone()
     else:
         base = datetime.now().astimezone()
@@ -328,10 +374,7 @@ def save_clock_settings(
     if tz_name.lower() == "local":
         tz_name = ""
     if tz_name:
-        try:
-            ZoneInfo(tz_name)
-        except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-            raise ValueError(f"Zona horaria inválida: '{tz_name}'.") from exc
+        _resolve_tzinfo(tz_name)
 
     offset_min = int(cur["offset_minutes"])
     if target_iso and target_iso.strip():
