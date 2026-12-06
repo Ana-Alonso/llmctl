@@ -361,14 +361,57 @@ def install_llama_server(
     }
     (base_dir / "installed.json").write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
     set_config_server_binary(config.config_file, final_bin)
+    config.server_binary = final_bin
+
+    service_started = False
+    service_msg = ""
+    port_reassigned_msg = ""
+    if install_dir is None and config.backend != "remote":
+        try:
+            from llmctl.config import ensure_available_server_ports
+            from llmctl.service import select_backend
+
+            old_port = config.port
+            changed_ports, _new_port, new_up = ensure_available_server_ports(config)
+            if changed_ports:
+                port_reassigned_msg = (
+                    f"El puerto {old_port} estaba ocupado por otro servicio. "
+                    f"Configurado automáticamente en {config.api_root} "
+                    f"(interno :{new_up}; cámbialo con 'llmctl config --port <puerto>')."
+                )
+            backend = select_backend(config)
+            if hasattr(backend, "install"):
+                backend.install()
+            res = backend.start()
+            service_started = bool(res.ok)
+            service_msg = res.message
+        except Exception as exc:
+            service_msg = str(exc)
 
     if console.json_mode:
         console.emit_json(
-            {"installed": True, **meta_payload, "config_file": str(config.config_file)}
+            {
+                "installed": True,
+                **meta_payload,
+                "config_file": str(config.config_file),
+                "api_root": config.api_root,
+                "port": config.port,
+                "service_started": service_started,
+                "service_message": service_msg,
+            }
         )
     else:
         console.ok(f"llama-server {choice.tag} instalado en {final_bin}.")
         console.info(f"Ruta guardada automáticamente en {config.config_file}.")
+        if port_reassigned_msg:
+            console.warn(port_reassigned_msg)
+        if service_started:
+            console.ok(service_msg or "Servicio llama-server iniciado en segundo plano.")
+        elif service_msg:
+            console.warn(
+                f"Binario instalado, pero no se pudo arrancar el servicio automáticamente: "
+                f"{service_msg}"
+            )
     return 0
 
 

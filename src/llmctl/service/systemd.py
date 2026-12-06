@@ -276,6 +276,10 @@ class SystemdBackend(ServiceBackend):
         )
 
     def restart(self) -> ServiceActionResult:
+        if not self.unit_path.exists() or (
+            self.config.web_proxy and not self.web_unit_path.exists()
+        ):
+            return self.start()
         proc = self._run_systemctl("restart", "llama-server")
         if proc.returncode != 0:
             return ServiceActionResult(

@@ -311,3 +311,341 @@ def test_cli_banner_updated_help_and_single_llama_server_installer() -> None:
     assert "llmctl server install" in sh_src
     assert "XDG_STATE_HOME" in sh_src
     assert "llmctl server install" in ps_src
+
+
+def test_systemd_restart_auto_installs_missing_unit_and_html_error_diagnosis(
+    tmp_path: Path,
+) -> None:
+    import io
+    import subprocess
+    import zipfile
+
+    from llmctl.http_client import HttpError, request_json
+    from llmctl.server_installer import install_llama_server
+    from llmctl.service.base import ServiceActionResult
+    from llmctl.service.systemd import SystemdBackend
+    from llmctl.ui import Console
+
+    # 1. SystemdBackend.restart() auto-installs missing unit via start()
+    cfg = _make_cfg(tmp_path, "sysd")
+    fake_bin = tmp_path / "llama-server"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    cfg.server_binary = fake_bin
+    unit_dir = tmp_path / "systemd_units"
+    backend = SystemdBackend(cfg, unit_dir=unit_dir)
+    ok_proc = subprocess.CompletedProcess(args=["systemctl"], returncode=0, stdout="", stderr="")
+    with patch.object(backend, "_run_systemctl", return_value=ok_proc) as sc_mock:
+        res = backend.restart()
+    assert res.ok is True
+    assert backend.unit_path.is_file()
+    called_cmds = [c.args for c in sc_mock.call_args_list]
+    assert ("daemon-reload",) in called_cmds
+    assert ("start", "llama-server") in called_cmds
+
+    # 2. request_json converts <!DOCTYPE html> response into a clean diagnostic HttpError
+    class _FakeHtmlResp:
+        status = 200
+
+        def __enter__(self) -> _FakeHtmlResp:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b"<!DOCTYPE html><html><body>Other service</body></html>"
+
+    with (
+        patch("llmctl.http_client.urllib.request.urlopen", return_value=_FakeHtmlResp()),
+        pytest.raises(HttpError, match="devolvió HTML en lugar de JSON"),
+    ):
+        request_json("http://127.0.0.1:8080/models/load", method="POST", payload={"model": "x"})
+
+    # 3. install_llama_server auto-installs and starts background service
+    cfg2 = _make_cfg(tmp_path, "autostart")
+    cfg2.sys_platform = "linux"
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("build/llama-server", b"#!/bin/sh\necho ok\n")
+    fake_rel = {
+        "tag_name": "b13037",
+        "assets": [
+            {
+                "name": "llama-b13037-bin-ubuntu-x64.zip",
+                "browser_download_url": "https://example.test/llama.zip",
+                "size": len(zbuf.getvalue()),
+            }
+        ],
+    }
+    fake_svc = type(
+        "_FakeSvc",
+        (),
+        {
+            "installed": False,
+            "started": False,
+            "install": lambda self: (
+                setattr(self, "installed", True)
+                or ServiceActionResult(ok=True, message="installed", backend="systemd")
+            ),
+            "start": lambda self: (
+                setattr(self, "started", True)
+                or ServiceActionResult(ok=True, message="running in background", backend="systemd")
+            ),
+        },
+    )()
+    out_buf = io.StringIO()
+    con = Console(color_mode="never", stdout=out_buf, stderr=io.StringIO())
+    with (
+        patch("llmctl.server_installer.fetch_release_info", return_value=fake_rel),
+        patch("llmctl.server_installer.download_bytes", return_value=zbuf.getvalue()),
+        patch("llmctl.server_installer.platform.machine", return_value="x86_64"),
+        patch("llmctl.service.select_backend", return_value=fake_svc),
+    ):
+        rc = install_llama_server(cfg2, con, backend_pref="cpu")
+    assert rc == 0
+    assert fake_svc.installed is True
+    assert fake_svc.started is True
+    assert "running in background" in out_buf.getvalue()
+
+
+def test_port_conflict_auto_reassignment_and_cli_config_port(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import socket
+
+    from llmctl.config import ensure_available_server_ports
+
+    cfg = _make_cfg(tmp_path, "ports")
+    # Occupy a real ephemeral local port with a foreign TCP listener
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        busy_port = blocker.getsockname()[1]
+        cfg.port = busy_port
+        cfg.web_upstream_port = busy_port + 1
+        cfg.api_root = f"http://127.0.0.1:{busy_port}"
+
+        with patch("llmctl.config.is_llmctl_listening_on", return_value=False):
+            changed, new_port, new_up = ensure_available_server_ports(cfg)
+        assert changed is True
+        assert new_port != busy_port
+        assert new_up != new_port
+        assert cfg.api_root == f"http://127.0.0.1:{new_port}"
+
+    # CLI `llmctl config --host 127.0.0.1 --port 8090 --no-restart --json`
+    with patch("llmctl.cli.load_config", return_value=cfg):
+        rc = cli_main(["--json", "config", "--host", "127.0.0.1", "--port", "8090", "--no-restart"])
+    assert rc == 0
+    out_obj = json.loads(capsys.readouterr().out)
+    assert out_obj["ok"] is True
+    assert out_obj["host"] == "127.0.0.1"
+    assert out_obj["port"] == 8090
+    assert out_obj["web_upstream_port"] == 8091
+    assert out_obj["api_root"] == "http://127.0.0.1:8090"
+
+
+def test_ssh_sessions_parse_classify_protect_and_cli_close(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from llmctl.ssh_sessions import (
+        close_ssh_connection,
+        match_ssh_connections,
+        parse_ps_ssh_lines,
+    )
+
+    sample_ps = [
+        "  100     1 root     5-01:00:00 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups",
+        "  200   100 root       00:40:00 sshd: demo@pts/0 [priv]",
+        "  201   200 demo       00:40:00 sshd: demo@pts/0",
+        (
+            "  301   100 demo       00:12:34 "
+            "/usr/bin/ssh -N -R 127.0.0.1:18081:127.0.0.1:8080 -p 2222 demo@homelab"
+        ),
+        "  302   100 demo       00:05:10 ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 demo@central",
+        "  303   100 demo       00:01:05 ssh -l admin box.local",
+        "  304   100 demo       01:00:00 /usr/bin/ssh-agent -D",
+        "  305   100 demo       00:00:01 ssh -V",
+    ]
+    conns = parse_ps_ssh_lines(sample_ps, ancestor_pids={201})
+    by_pid = {c.pid: c for c in conns}
+    assert set(by_pid.keys()) == {201, 301, 302, 303}
+    assert by_pid[301].kind == "bridge"
+    assert by_pid[301].forwards == ["-R 127.0.0.1:18081:127.0.0.1:8080"]
+    assert by_pid[301].target == "demo@homelab (:2222)"
+    assert by_pid[302].kind == "tunnel"
+    assert by_pid[302].forwards == ["-L 127.0.0.1:8080:127.0.0.1:8080"]
+    assert by_pid[303].kind == "client"
+    assert by_pid[303].target == "admin@box.local"
+    assert by_pid[201].kind == "incoming"
+    assert by_pid[201].is_current_session is True
+
+    # Filters: tunnels_only & no_incoming
+    tunnels = parse_ps_ssh_lines(sample_ps, ancestor_pids={201}, tunnels_only=True)
+    assert [c.pid for c in tunnels] == [301, 302]
+    no_inc = parse_ps_ssh_lines(sample_ps, ancestor_pids={201}, include_incoming=False)
+    assert [c.pid for c in no_inc] == [301, 302, 303]
+
+    # Matching by PID and substring
+    matched, unmatched = match_ssh_connections(["301", "central", "nope"], conns)
+    assert [c.pid for c in matched] == [301, 302]
+    assert unmatched == ["nope"]
+
+    # Safety guards: refuse non-SSH PID and protect current session unless --force
+    non_ssh = close_ssh_connection(999999, connections=conns)
+    assert non_ssh["ok"] is False
+    protected = close_ssh_connection(201, force=False, connections=conns)
+    assert protected["ok"] is False
+    assert protected.get("protected") is True
+
+    # Closing a verified SSH tunnel cleanly + error paths (already closed, PermissionError, SIGKILL)
+    killed_signals: list[tuple[int, int]] = []
+
+    def _fake_kill(pid: int, sig: int) -> None:
+        killed_signals.append((pid, sig))
+
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "linux"),
+        patch("llmctl.ssh_sessions.os.kill", side_effect=_fake_kill),
+        patch("llmctl.ssh_sessions._is_pid_alive", return_value=False),
+    ):
+        res_ok = close_ssh_connection(301, connections=conns)
+    assert res_ok["ok"] is True
+    assert killed_signals and killed_signals[0][0] == 301
+
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "linux"),
+        patch("llmctl.ssh_sessions.os.kill", side_effect=ProcessLookupError),
+    ):
+        res_gone = close_ssh_connection(302, connections=conns)
+    assert res_gone["ok"] is True
+    assert res_gone.get("already_closed") is True
+
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "linux"),
+        patch("llmctl.ssh_sessions.os.kill", side_effect=PermissionError),
+    ):
+        res_perm = close_ssh_connection(303, connections=conns)
+    assert res_perm["ok"] is False
+    assert "permisos" in res_perm["error"].lower()
+
+    forced_sigs: list[int] = []
+    mono_vals = iter([0.0, 2.0])
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "linux"),
+        patch("llmctl.ssh_sessions.os.kill", side_effect=lambda _p, s: forced_sigs.append(int(s))),
+        patch("llmctl.ssh_sessions._is_pid_alive", return_value=True),
+        patch("llmctl.ssh_sessions.time.monotonic", side_effect=lambda: next(mono_vals, 5.0)),
+    ):
+        res_force = close_ssh_connection(301, force=True, connections=conns)
+    assert res_force["ok"] is True
+    assert len(forced_sigs) == 2  # SIGTERM then SIGKILL
+
+    # list_ssh_connections delegates cleanly to `ps` on POSIX
+    from types import SimpleNamespace
+
+    from llmctl.ssh_sessions import list_ssh_connections
+
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "linux"),
+        patch(
+            "llmctl.ssh_sessions.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="\n".join(sample_ps)),
+        ),
+    ):
+        listed = list_ssh_connections()
+    assert len(listed) == 4
+
+    # Windows discovery & close paths (mocked so they run on all CI OSes)
+    win_json = json.dumps(
+        [
+            {
+                "ProcessId": 401,
+                "ParentProcessId": 10,
+                "CommandLine": "ssh.exe -N -R 127.0.0.1:18081:127.0.0.1:8080 demo@central",
+            },
+            {
+                "ProcessId": 402,
+                "ParentProcessId": 10,
+                "CommandLine": "ssh.exe -N -L 127.0.0.1:8080:127.0.0.1:8080 demo@central",
+            },
+        ]
+    )
+    with (
+        patch("llmctl.ssh_sessions.sys.platform", "win32"),
+        patch(
+            "llmctl.ssh_sessions.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout=win_json, stderr=""),
+        ),
+    ):
+        win_conns = list_ssh_connections(tunnels_only=True)
+        assert [c.pid for c in win_conns] == [401, 402]
+        assert win_conns[0].kind == "bridge"
+        assert win_conns[1].kind == "tunnel"
+        res_win = close_ssh_connection(401, force=True, connections=win_conns)
+        assert res_win["ok"] is True
+
+    # CLI: `llmctl --json ssh ls`, empty list, human list, close PID, unmatched, and `--all`
+    cfg = _make_cfg(tmp_path, "sshcli")
+    with (
+        patch("llmctl.cli.load_config", return_value=cfg),
+        patch("llmctl.ssh_sessions.list_ssh_connections", return_value=[]),
+    ):
+        assert cli_main(["ssh"]) == 0
+        assert "No hay conexiones" in capsys.readouterr().out
+        assert cli_main(["--json", "ssh", "close", "--all"]) == 0
+        assert json.loads(capsys.readouterr().out)["closed"] == []
+
+    with (
+        patch("llmctl.cli.load_config", return_value=cfg),
+        patch("llmctl.ssh_sessions.list_ssh_connections", return_value=conns),
+    ):
+        rc_ls = cli_main(["--json", "ssh", "ls"])
+        assert rc_ls == 0
+        out_ls = json.loads(capsys.readouterr().out)
+        assert out_ls["ok"] is True
+        assert out_ls["count"] == 4
+
+        rc_human = cli_main(["ssh"])
+        assert rc_human == 0
+        txt_human = capsys.readouterr().out
+        assert "demo@homelab" in txt_human
+        assert "301" in txt_human
+
+        rc_miss = cli_main(["--json", "ssh", "close", "no-existe"])
+        assert rc_miss == 1
+        assert json.loads(capsys.readouterr().out)["unmatched"] == ["no-existe"]
+
+        # Non-TTY close with no args prints usage error cleanly
+        with patch("llmctl.cli_workspace.sys.stdin.isatty", return_value=False):
+            rc_noarg = cli_main(["ssh", "close"])
+            assert rc_noarg == 1
+            capsys.readouterr()
+
+        # Non-force timeout when process stays alive returns clear error
+        mono_vals2 = iter([0.0, 2.0])
+        with (
+            patch("llmctl.ssh_sessions.sys.platform", "linux"),
+            patch("llmctl.ssh_sessions.os.kill", return_value=None),
+            patch("llmctl.ssh_sessions._is_pid_alive", return_value=True),
+            patch("llmctl.ssh_sessions.time.monotonic", side_effect=lambda: next(mono_vals2, 5.0)),
+        ):
+            res_stuck = close_ssh_connection(301, force=False, connections=conns)
+            assert res_stuck["ok"] is False
+            assert "--force" in res_stuck["error"]
+
+        with patch(
+            "llmctl.ssh_sessions.close_ssh_connection",
+            return_value={"ok": True, "pid": 301, "target": "demo@homelab (:2222)"},
+        ):
+            rc_cl = cli_main(["--json", "ssh", "close", "301"])
+            assert rc_cl == 0
+            out_cl = json.loads(capsys.readouterr().out)
+            assert out_cl["ok"] is True
+            assert len(out_cl["closed"]) == 1
+
+            # `--all` skips current session (201) automatically without --force
+            rc_all = cli_main(["--json", "ssh", "close", "--all"])
+            assert rc_all == 0
+            out_all = json.loads(capsys.readouterr().out)
+            assert out_all["ok"] is True
+            assert len(out_all["closed"]) == 3

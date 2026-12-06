@@ -7,6 +7,7 @@ import contextlib
 import shlex
 import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -1505,3 +1506,228 @@ def run_uninstall_cmd(config: AppConfig, console: Console, args: argparse.Namesp
             )
         )
     return 0
+
+
+# ── SSH connections inspector & closer (`llmctl ssh`) ────────────────────────
+
+_SSH_KIND_LABELS: dict[str, tuple[str, str]] = {
+    "bridge": ("puente (-R)", "bridge (-R)"),
+    "tunnel": ("túnel (-L/-D)", "tunnel (-L/-D)"),
+    "client": ("cliente SSH", "SSH client"),
+    "incoming": ("sesión entrante", "incoming SSH"),
+}
+
+
+def run_ssh_cmd(_config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl ssh [ls|close]`."""
+    from llmctl.ssh_sessions import (
+        close_ssh_connection,
+        list_ssh_connections,
+        match_ssh_connections,
+    )
+    from llmctl.ui import SelectOption
+
+    action = getattr(args, "ssh_cmd", None) or "ls"
+    tunnels_only = bool(getattr(args, "tunnels_only", False))
+    include_incoming = not bool(getattr(args, "no_incoming", False))
+
+    if action in {"ls", "list", "ps", "status"}:
+        conns = list_ssh_connections(
+            include_incoming=include_incoming,
+            tunnels_only=tunnels_only,
+        )
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "ok": True,
+                    "count": len(conns),
+                    "connections": [c.to_dict() for c in conns],
+                }
+            )
+            return 0
+        console.header(tr("Conexiones SSH activas", "Active SSH connections"))
+        if not conns:
+            console.info(
+                tr(
+                    "No hay conexiones ni túneles SSH abiertos ahora mismo.",
+                    "No open SSH connections or tunnels right now.",
+                )
+            )
+            return 0
+        rows: list[list[str]] = []
+        for c in conns:
+            es_lbl, en_lbl = _SSH_KIND_LABELS.get(c.kind, (c.kind, c.kind))
+            kind_txt = tr(es_lbl, en_lbl)
+            if c.is_current_session:
+                kind_txt += tr(" (actual)", " (current)")
+            detail = ", ".join(c.forwards) if c.forwards else "-"
+            rows.append([str(c.pid), kind_txt, c.user, c.target, detail, c.elapsed])
+        console.print_table(
+            [
+                "PID",
+                tr("TIPO", "TYPE"),
+                tr("USUARIO", "USER"),
+                tr("DESTINO", "TARGET"),
+                tr("TÚNEL / DETALLE", "TUNNEL / DETAIL"),
+                tr("TIEMPO", "ELAPSED"),
+            ],
+            rows,
+        )
+        console.info(
+            tr(
+                "Para cerrar una conexión: llmctl ssh close <PID|destino>  "
+                "(o llmctl ssh close --all --tunnels)",
+                "To close a connection: llmctl ssh close <PID|target>  "
+                "(or llmctl ssh close --all --tunnels)",
+            )
+        )
+        return 0
+
+    if action in {"close", "kill", "stop", "rm"}:
+        force = bool(getattr(args, "force", False))
+        close_all = bool(getattr(args, "close_all", False))
+        refs = list(getattr(args, "refs", None) or [])
+        conns = list_ssh_connections(
+            include_incoming=include_incoming,
+            tunnels_only=tunnels_only,
+        )
+        if not conns:
+            if console.json_mode:
+                console.emit_json({"ok": True, "closed": [], "failed": []})
+            else:
+                console.info(
+                    tr(
+                        "No hay conexiones SSH abiertas que cerrar.",
+                        "No open SSH connections to close.",
+                    )
+                )
+            return 0
+
+        targets = []
+        unmatched: list[str] = []
+        if close_all:
+            targets = [c for c in conns if force or not c.is_current_session]
+            if not targets:
+                msg = tr(
+                    "Solo está abierta tu sesión SSH actual "
+                    "(protegida; usa --force para cerrarla).",
+                    "Only your current SSH session is open (protected; pass --force to close it).",
+                )
+                if console.json_mode:
+                    console.emit_json({"ok": False, "error": msg, "closed": [], "failed": []})
+                else:
+                    console.warn(msg)
+                return 1
+        elif refs:
+            targets, unmatched = match_ssh_connections(refs, conns)
+        elif not console.json_mode and sys.stdin.isatty() and console.stdout.isatty():
+            selectable = [c for c in conns if force or not c.is_current_session]
+            if not selectable:
+                console.warn(
+                    tr(
+                        "Solo está abierta tu sesión SSH actual (protegida; usa --force).",
+                        "Only your current SSH session is open (protected; use --force).",
+                    )
+                )
+                return 1
+            opts = [
+                SelectOption(
+                    label=f"PID {c.pid} · {c.kind} · {c.target}",
+                    value=str(c.pid),
+                    description=", ".join(c.forwards) if c.forwards else c.elapsed,
+                )
+                for c in selectable
+            ]
+            picked = console.select(
+                tr("Elige la conexión SSH que quieres cerrar", "Select SSH connection to close"),
+                opts,
+                default_index=0,
+            )
+            if not picked:
+                console.info(tr("Cancelado.", "Cancelled."))
+                return 0
+            targets, _ = match_ssh_connections([picked], conns)
+        else:
+            console.error(
+                tr(
+                    "Indica uno o más PIDs/destinos, o usa --all (ej: llmctl ssh close 12345).",
+                    "Provide one or more PIDs/targets, or use --all (e.g. llmctl ssh close 12345).",
+                )
+            )
+            return 1
+
+        if unmatched and not console.json_mode:
+            console.warn(
+                tr(
+                    "Sin coincidencia para: {u}",
+                    "No matching SSH connection for: {u}",
+                    u=", ".join(unmatched),
+                )
+            )
+        if not targets:
+            if console.json_mode:
+                console.emit_json({"ok": False, "unmatched": unmatched, "closed": [], "failed": []})
+            else:
+                console.error(
+                    tr(
+                        "No se encontró ninguna conexión SSH coincidente.",
+                        "No matching SSH connection found.",
+                    )
+                )
+            return 1
+
+        if (
+            (close_all or len(targets) > 1)
+            and not console.assume_yes
+            and not console.json_mode
+            and sys.stdin.isatty()
+        ):
+            summary = ", ".join(f"PID {c.pid} ({c.target})" for c in targets[:5])
+            if len(targets) > 5:
+                summary += f" (+{len(targets) - 5})"
+            if not console.confirm(
+                tr(
+                    "¿Cerrar {n} conexión(es) SSH: {s}?",
+                    "Close {n} SSH connection(s): {s}?",
+                    n=len(targets),
+                    s=summary,
+                ),
+                default=False,
+            ):
+                console.info(tr("Cancelado.", "Cancelled."))
+                return 0
+
+        closed: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        for conn in targets:
+            res = close_ssh_connection(conn.pid, force=force, connections=conns)
+            if res.get("ok"):
+                closed.append(res)
+                if not console.json_mode:
+                    console.ok(
+                        tr(
+                            "Conexión SSH cerrada: PID {pid} ({t}).",
+                            "SSH connection closed: PID {pid} ({t}).",
+                            pid=conn.pid,
+                            t=conn.target,
+                        )
+                    )
+            else:
+                failed.append(res)
+                if not console.json_mode:
+                    console.error(str(res.get("error") or f"No se pudo cerrar PID {conn.pid}."))
+
+        ok_all = len(failed) == 0 and len(unmatched) == 0
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "ok": ok_all,
+                    "closed": closed,
+                    "failed": failed,
+                    "unmatched": unmatched,
+                }
+            )
+        return 0 if ok_all else 1
+
+    console.error(f"Subcomando ssh desconocido: {action}")
+    return 1

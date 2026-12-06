@@ -8,6 +8,7 @@ import hmac
 import os
 import secrets
 import shutil
+import socket
 import sys
 import tomllib
 from collections.abc import Mapping
@@ -683,6 +684,134 @@ def set_config_server_binary(config_file: Path, binary_path: Path) -> None:
     server_sec["binary"] = str(binary_path)
     raw["server"] = server_sec
     _save_toml_file(config_file, raw)
+
+
+_WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})  # noqa: S104
+
+
+def is_port_free(host: str, port: int) -> bool:
+    """Return True when TCP *port* can be bound cleanly on *host* (no listener active)."""
+    bind_host = "127.0.0.1" if host.strip() in _WILDCARD_BIND_HOSTS else host.strip()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind((bind_host, int(port)))
+            return True
+    except OSError:
+        return False
+
+
+def is_llmctl_listening_on(port: int, *, timeout: float = 0.6) -> bool:
+    """Return True if an existing llmctl or llama-server instance answers JSON on *port*."""
+    import contextlib
+    import json
+    import urllib.request
+
+    for ep in ("/api/auth/status", "/health"):
+        with (
+            contextlib.suppress(Exception),
+            urllib.request.urlopen(f"http://127.0.0.1:{int(port)}{ep}", timeout=timeout) as r,
+        ):
+            raw = r.read().decode("utf-8", errors="replace").strip()
+            if raw.startswith("{"):
+                data = json.loads(raw)
+                if isinstance(data, dict) and (
+                    "auth_required" in data or "status" in data or "ok" in data
+                ):
+                    return True
+    return False
+
+
+def find_free_port(
+    host: str,
+    start_port: int,
+    *,
+    exclude: set[int] | None = None,
+    max_scan: int = 50,
+) -> int:
+    """Find the first free TCP port starting at *start_port* not in *exclude*."""
+    skip = exclude or set()
+    base = max(1024, min(65000, int(start_port)))
+    for cand in range(base, min(65535, base + max_scan + 1)):
+        if cand in skip:
+            continue
+        if is_port_free(host, cand):
+            return cand
+    raise OSError(f"No se encontró ningún puerto libre entre {base} y {base + max_scan}.")
+
+
+def set_config_server_endpoint(
+    config_file: Path,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    upstream_port: int | None = None,
+) -> dict[str, Any]:
+    """Persist [server] host/port/web_upstream_port/api_root atomically in config.toml."""
+    raw = _load_toml_file(config_file)
+    server_sec = dict(_toml_section(raw, "server"))
+    eff_host = (
+        host.strip() if host and host.strip() else str(server_sec.get("host") or DEFAULT_HOST)
+    )
+    old_port = int(server_sec.get("port") or DEFAULT_PORT)
+    eff_port = int(port) if port is not None else old_port
+    if not (1 <= eff_port <= 65535):
+        raise ValueError("El puerto debe estar entre 1 y 65535.")
+    if upstream_port is not None:
+        eff_up = int(upstream_port)
+    else:
+        raw_up = server_sec.get("web_upstream_port")
+        if raw_up is None or (port is not None and abs(int(raw_up) - old_port) <= 1):
+            eff_up = eff_port + 1 if eff_port < 65535 else eff_port - 1
+        else:
+            eff_up = int(raw_up)
+    if not (1 <= eff_up <= 65535) or eff_up == eff_port:
+        eff_up = eff_port + 1 if eff_port < 65535 else eff_port - 1
+    api_host = "127.0.0.1" if eff_host in _WILDCARD_BIND_HOSTS else eff_host
+    api_root = f"http://{api_host}:{eff_port}"
+
+    server_sec["host"] = eff_host
+    server_sec["port"] = eff_port
+    server_sec["web_upstream_port"] = eff_up
+    server_sec["api_root"] = api_root
+    raw["server"] = server_sec
+    _save_toml_file(config_file, raw)
+    return {
+        "host": eff_host,
+        "port": eff_port,
+        "web_upstream_port": eff_up,
+        "api_root": api_root,
+    }
+
+
+def ensure_available_server_ports(config: AppConfig) -> tuple[bool, int, int]:
+    """If configured ports are occupied by another app, switch automatically to free ports."""
+    new_port = config.port
+    new_up = config.web_upstream_port
+    changed = False
+
+    if not is_port_free(config.host, new_port) and not is_llmctl_listening_on(new_port):
+        new_port = find_free_port(config.host, new_port + 1, exclude={new_up})
+        changed = True
+
+    if config.web_proxy and (
+        changed
+        or new_up == new_port
+        or (not is_port_free("127.0.0.1", new_up) and not is_llmctl_listening_on(new_up))
+    ):
+        new_up = find_free_port("127.0.0.1", new_port + 1, exclude={new_port})
+        changed = True
+
+    if changed:
+        saved = set_config_server_endpoint(
+            config.config_file,
+            host=config.host,
+            port=new_port,
+            upstream_port=new_up,
+        )
+        config.port = int(saved["port"])
+        config.web_upstream_port = int(saved["web_upstream_port"])
+        config.api_root = str(saved["api_root"])
+    return changed, config.port, config.web_upstream_port
 
 
 def hash_web_password(password: str, *, iterations: int = 200_000) -> str:
