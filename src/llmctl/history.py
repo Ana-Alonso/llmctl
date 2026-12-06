@@ -83,9 +83,47 @@ CREATE TABLE IF NOT EXISTS conversation_summaries (
     compacted_count INTEGER NOT NULL DEFAULT 0,
     summary_text TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS project_files (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    content TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_files_proj ON project_files (project_id);
 """
 
 CONVERSATION_RETENTION_DAYS = 90
+
+
+@dataclass
+class ProjectFile:
+    """One persistent document attached to an isolated project (indexed into local RAG)."""
+
+    id: str
+    project_id: str
+    created_at: str
+    filename: str
+    size_bytes: int
+    char_count: int
+    content: str = ""
+
+    def to_dict(self, *, include_content: bool = False) -> dict[str, object]:
+        data: dict[str, object] = {
+            "id": self.id,
+            "project_id": self.project_id,
+            "created_at": self.created_at,
+            "filename": self.filename,
+            "size_bytes": self.size_bytes,
+            "char_count": self.char_count,
+        }
+        if include_content:
+            data["content"] = self.content
+        return data
 
 
 @dataclass
@@ -890,6 +928,7 @@ def delete_project(
                 conn.execute(
                     "UPDATE web_conversations SET project_id = '' WHERE project_id = ?", (pid,)
                 )
+            conn.execute("DELETE FROM project_files WHERE project_id = ?", (pid,))
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (pid,))
             deleted = cur.rowcount > 0
     except (sqlite3.Error, OSError):
@@ -903,6 +942,117 @@ def delete_project(
         from llmctl.user_context import delete_user_facts_by_conv_ids
 
         delete_user_facts_by_conv_ids(config, conv_ids)
+    return deleted
+
+
+def add_project_file(
+    config: AppConfig,
+    project_id: str,
+    filename: str,
+    content: str,
+    *,
+    size_bytes: int = 0,
+) -> ProjectFile:
+    """Persist one extracted document into an isolated project and index it in local RAG."""
+    pid = project_id.strip()
+    clean_name = Path(filename.strip() or "documento.txt").name[:160]
+    clean_text = content.strip()
+    if not pid or get_project(config, pid) is None:
+        raise KeyError("Proyecto no encontrado.")
+    if not clean_text:
+        raise ValueError("El documento no contiene texto legible.")
+
+    fid = f"pf_{uuid.uuid4().hex[:12]}"
+    now = _utc_now()
+    eff_bytes = int(size_bytes) if size_bytes > 0 else len(clean_text.encode("utf-8"))
+    with _connect(history_db_path(config)) as conn:
+        conn.execute(
+            """
+            INSERT INTO project_files (id, project_id, created_at, filename, size_bytes, char_count, content)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,  # noqa: E501
+            (fid, pid, now, clean_name, eff_bytes, len(clean_text), clean_text),
+        )
+    with contextlib.suppress(Exception):
+        from llmctl.rag import index_document
+
+        index_document(
+            config,
+            project_id=pid,
+            source_type="project_file",
+            source_id=fid,
+            title=clean_name,
+            text=clean_text,
+        )
+    return ProjectFile(
+        id=fid,
+        project_id=pid,
+        created_at=now,
+        filename=clean_name,
+        size_bytes=eff_bytes,
+        char_count=len(clean_text),
+        content=clean_text,
+    )
+
+
+def list_project_files(
+    config: AppConfig,
+    project_id: str,
+    *,
+    include_content: bool = False,
+) -> list[ProjectFile]:
+    """Return persistent documents attached to *project_id* (newest first)."""
+    pid = project_id.strip()
+    db_path = history_db_path(config)
+    if not pid or not db_path.is_file():
+        return []
+    cols = (
+        "id, project_id, created_at, filename, size_bytes, char_count, content"
+        if include_content
+        else "id, project_id, created_at, filename, size_bytes, char_count"
+    )
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute(
+                f"SELECT {cols} FROM project_files WHERE project_id = ? ORDER BY created_at DESC",  # noqa: S608
+                (pid,),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return []
+    return [
+        ProjectFile(
+            id=str(r[0]),
+            project_id=str(r[1]),
+            created_at=str(r[2]),
+            filename=str(r[3]),
+            size_bytes=int(r[4] or 0),
+            char_count=int(r[5] or 0),
+            content=str(r[6] or "") if include_content else "",
+        )
+        for r in rows
+    ]
+
+
+def delete_project_file(config: AppConfig, project_id: str, file_id: str) -> bool:
+    """Delete one persistent project document and remove its RAG chunks."""
+    pid = project_id.strip()
+    fid = file_id.strip()
+    db_path = history_db_path(config)
+    if not pid or not fid or not db_path.is_file():
+        return False
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute(
+                "DELETE FROM project_files WHERE id = ? AND project_id = ?", (fid, pid)
+            )
+            deleted = cur.rowcount > 0
+    except (sqlite3.Error, OSError):
+        return False
+    if deleted:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import delete_source_chunks
+
+            delete_source_chunks(config, source_type="project_file", source_id=fid)
     return deleted
 
 

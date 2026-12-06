@@ -55,16 +55,19 @@ from llmctl.exporter import build_docx_bytes
 from llmctl.hardware import detect_hardware
 from llmctl.history import (
     CONVERSATION_RETENTION_DAYS,
+    add_project_file,
     build_project_context_prompt,
     count_research_reports,
     count_web_conversations,
     create_project,
     delete_project,
+    delete_project_file,
     delete_research_report,
     delete_web_conversation,
     get_project,
     get_research_report,
     get_web_conversation,
+    list_project_files,
     list_projects,
     list_research_reports,
     list_web_conversations,
@@ -165,6 +168,16 @@ from llmctl.user_context import (
     load_user_memory,
     parse_learn_command,
     set_user_memory_enabled,
+)
+from llmctl.web_models import (
+    add_preset_from_web,
+    collect_system_health,
+    list_managed_presets,
+    remove_preset_from_web,
+    safe_web_error,
+    search_hf_gguf_models,
+    tune_preset_from_web,
+    update_preset_options_from_web,
 )
 from llmctl.web_search import RIGOR_PROFILES
 from llmctl.web_spa import FAVICON_SVG, SPA_HTML
@@ -621,6 +634,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_mcp:
                 self._handle_mcp_update(m_mcp.group(1), body)
                 return
+            m_mod = re.match(r"^/api/models/([^/]+)$", path)
+            if m_mod:
+                alias = urllib.parse.unquote(m_mod.group(1))
+                opts_val = body.get("options")
+                raw_opts: dict[str, Any] = opts_val if isinstance(opts_val, dict) else body
+                try:
+                    res = update_preset_options_from_web(state.config, alias, raw_opts)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                except (ValueError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_GET(self) -> None:
@@ -959,6 +987,58 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     bus.unsubscribe(sub_q)
                 return
 
+            if path == "/api/models/presets":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "presets": list_managed_presets(state.config, check_router=True),
+                        "hardware": _compact_hardware_vram(),
+                    },
+                )
+                return
+
+            if path == "/api/models/search":
+                q_hf = (qs.get("q") or [""])[0]
+                trusted_only = (qs.get("trusted") or ["0"])[0] in {"1", "true", "yes"}
+                try:
+                    lim = max(1, min(25, int((qs.get("limit") or ["12"])[0])))
+                except ValueError:
+                    lim = 12
+                try:
+                    results = search_hf_gguf_models(
+                        state.config, q_hf, limit=lim, only_trusted=trusted_only
+                    )
+                except (HttpError, ValueError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"results": results})
+                return
+
+            if path == "/api/system/health":
+                try:
+                    lines_n = max(10, min(200, int((qs.get("lines") or ["80"])[0])))
+                except ValueError:
+                    lines_n = 80
+                self._send_json(
+                    HTTPStatus.OK, collect_system_health(state.config, log_lines=lines_n)
+                )
+                return
+
+            m_pfiles = re.match(r"^/api/projects/([A-Za-z0-9_-]+)/files$", path)
+            if m_pfiles:
+                pid = m_pfiles.group(1)
+                files = list_project_files(state.config, pid)
+                from llmctl.rag import get_rag_stats
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "files": [f.to_dict() for f in files],
+                        "rag": get_rag_stats(state.config),
+                    },
+                )
+                return
+
             if path == "/api/research/history":
                 q_term = (qs.get("q", [""])[0] or "").strip() or None
                 try:
@@ -1079,10 +1159,29 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 removed = delete_user_fact(state.config, m_mem.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_pfile_del = re.match(
+                r"^/api/projects/([A-Za-z0-9_-]+)/files/([A-Za-z0-9_-]+)$", parsed.path
+            )
+            if m_pfile_del:
+                removed = delete_project_file(
+                    state.config, m_pfile_del.group(1), m_pfile_del.group(2)
+                )
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
             m_proj_del = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", parsed.path)
             if m_proj_del:
                 removed = delete_project(state.config, m_proj_del.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_mod_del = re.match(r"^/api/models/([^/]+)$", parsed.path)
+            if m_mod_del:
+                alias = urllib.parse.unquote(m_mod_del.group(1))
+                try:
+                    res = remove_preset_from_web(state.config, alias)
+                except (KeyError, FileNotFoundError) as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
                 return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", parsed.path)
             if m_mcp:
@@ -1243,6 +1342,75 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Empty markdown"})
                     return
                 self._send_report_download(md, title=title, subtitle=subtitle, fmt=fmt)
+                return
+
+            if path == "/api/models/add":
+                try:
+                    res = add_preset_from_web(
+                        state.config,
+                        hf_repo=str(body.get("hf_repo") or ""),
+                        model_path=str(body.get("model_path") or ""),
+                        alias=str(body.get("alias") or ""),
+                        auto_tune=bool(body.get("auto_tune", True)),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                except (HttpError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.CREATED, res)
+                return
+
+            if path == "/api/models/tune":
+                alias = str(body.get("alias") or body.get("model") or "").strip()
+                raw_ctx = body.get("ctx_size")
+                ctx_opt: int | None = None
+                if raw_ctx is not None and str(raw_ctx).strip():
+                    try:
+                        ctx_opt = int(str(raw_ctx).strip())
+                    except ValueError:
+                        ctx_opt = None
+                try:
+                    res = tune_preset_from_web(
+                        state.config, alias, ctx_size=ctx_opt, apply=bool(body.get("apply", True))
+                    )
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                except (ValueError, HttpError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            m_pfile_add = re.match(r"^/api/projects/([A-Za-z0-9_-]+)/files$", path)
+            if m_pfile_add:
+                pid = m_pfile_add.group(1)
+                filename = str(body.get("filename") or "documento.txt").strip()
+                content_b64 = str(body.get("content_b64") or "").strip()
+                raw_text = str(body.get("text") or "").strip()
+                size_b = 0
+                if content_b64:
+                    if "," in content_b64 and content_b64.startswith("data:"):
+                        content_b64 = content_b64.split(",", 1)[1]
+                    try:
+                        raw_bytes = base64.b64decode(content_b64, validate=True)
+                        size_b = len(raw_bytes)
+                        extracted = extract_attachments_from_bytes(filename, raw_bytes)
+                    except (ValueError, AttachmentError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                        return
+                    raw_text = "\n\n".join(a.text for a in extracted if a.text.strip())
+                try:
+                    pf = add_project_file(state.config, pid, filename, raw_text, size_bytes=size_b)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.CREATED, {"file": pf.to_dict()})
                 return
 
             if path == "/api/models/load":
@@ -1735,8 +1903,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             # 45% history, 15% reply headroom based on the active model's real ctx-size.
             ctx_budget = compute_context_budget(resolve_model_ctx_size(infer_cfg, infer_model))
 
-            # Inject isolated project RAG context and/or learned user memory (skipped in temp chats)
+            custom_sys = str(body.get("system_prompt") or "").strip()
+            custom_temp: float | None = None
+            raw_temp = body.get("temperature")
+            if raw_temp is not None and str(raw_temp).strip() != "":
+                with contextlib.suppress(TypeError, ValueError):
+                    custom_temp = max(0.0, min(2.0, float(raw_temp)))
+
+            # Inject custom session prompt, isolated project RAG context, and learned user memory
             sys_blocks: list[str] = []
+            if custom_sys:
+                sys_blocks.append(custom_sys[:4000])
             if project_id:
                 proj_ctx = build_project_context_prompt(
                     state.config,
@@ -1888,6 +2065,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "messages": messages,
                         "stream": True,
                     }
+                    if custom_temp is not None:
+                        req_payload["temperature"] = custom_temp
                     # On the last round after tool loops, omit tools to force final answer
                     if mcp_tools and round_idx < max_rounds - 1:
                         req_payload["tools"] = mcp_tools

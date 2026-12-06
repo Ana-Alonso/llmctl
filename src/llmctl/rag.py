@@ -580,14 +580,15 @@ def reindex_workspace_rag(
     compute_embeddings: bool = False,
     requester: Callable[..., Any] = request_json,
 ) -> dict[str, int]:
-    """Rebuild the local RAG index from all projects, project conversations, and user memory."""
-    from llmctl.history import list_projects, list_web_conversations
+    """Rebuild the local RAG index from all projects, files, project conversations, and memory."""
+    from llmctl.history import list_project_files, list_projects, list_web_conversations
     from llmctl.user_context import load_user_memory
 
     embed_model = detect_embedding_model(config) if compute_embeddings else None
     clear_rag_index(config)
 
     proj_chunks = 0
+    file_chunks = 0
     conv_chunks = 0
     mem_chunks = 0
 
@@ -604,6 +605,18 @@ def reindex_workspace_rag(
                 embed_model=embed_model,
                 requester=requester,
             )
+        for pfile in list_project_files(config, proj.id, include_content=True):
+            if pfile.content.strip():
+                file_chunks += index_document(
+                    config,
+                    project_id=proj.id,
+                    source_type="project_file",
+                    source_id=pfile.id,
+                    title=pfile.filename,
+                    text=pfile.content,
+                    embed_model=embed_model,
+                    requester=requester,
+                )
         for conv in list_web_conversations(config, limit=2000, project_id=proj.id):
             conv_text = "\n\n".join(
                 f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
@@ -637,7 +650,8 @@ def reindex_workspace_rag(
 
     return {
         "project_chunks": proj_chunks,
+        "file_chunks": file_chunks,
         "conversation_chunks": conv_chunks,
         "memory_chunks": mem_chunks,
-        "total_chunks": proj_chunks + conv_chunks + mem_chunks,
+        "total_chunks": proj_chunks + file_chunks + conv_chunks + mem_chunks,
     }
