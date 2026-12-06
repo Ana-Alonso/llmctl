@@ -271,12 +271,61 @@ class Console:
         """Print unconditionally (even under --quiet) for machine-readable output."""
         print(text, file=self.stdout)
 
+    def banner(
+        self,
+        version: str,
+        subtitle: str = "",
+        *,
+        badges: Sequence[str] = (),
+    ) -> None:
+        """Render a crisp, color-aware ASCII/Unicode brand banner for interactive CLI views."""
+        if self.quiet or self.json_mode:
+            return
+        if self.unicode:
+            art = [
+                "  ██╗     ██╗     ███╗   ███╗ ██████╗████████╗██╗     ",
+                "  ██║     ██║     ████╗ ████║██╔════╝╚══██╔══╝██║     ",
+                "  ██║     ██║     ██╔████╔██║██║        ██║   ██║     ",
+                "  ██║     ██║     ██║╚██╔╝██║██║        ██║   ██║     ",
+                "  ███████╗███████╗██║ ╚═╝ ██║╚██████╗   ██║   ███████╗",
+                "  ╚══════╝╚══════╝╚═╝     ╚═╝ ╚═════╝   ╚═╝   ╚══════╝",
+            ]
+            width = max(len(ln) for ln in art) + 2
+            top = f"╭{'─' * width}╮"
+            bot = f"╰{'─' * width}╯"
+            self.line(self.dim(top))
+            for idx, ln in enumerate(art):
+                styled = self.bold(self.cyan(ln)) if idx < 4 else self.bold(self.green(ln))
+                self.line(f"{self.dim('│')} {styled} {self.dim('│')}")
+            meta = f"  v{version}" + (f" · {subtitle}" if subtitle else "")
+            if badges:
+                meta += " · " + " · ".join(badges)
+            if len(meta) > width - 2:
+                meta = meta[: width - 3] + "…"
+            pad = " " * max(0, width - 2 - len(meta))
+            self.line(f"{self.dim('│')} {self.dim(meta)}{pad} {self.dim('│')}")
+            self.line(self.dim(bot))
+        else:
+            art_ascii = [
+                "  _ _                _   _ ",
+                " | | |_ __ ___   ___| |_| |",
+                " | | | '_ ` _ \\ / __| __| |",
+                " | | | | | | | | (__| |_| |",
+                " |_|_|_| |_| |_|\\___|\\__|_|",
+            ]
+            for ln in art_ascii:
+                self.line(self.bold(self.cyan(ln)))
+            meta = f"  llmctl v{version}" + (f" - {subtitle}" if subtitle else "")
+            self.line(self.dim(meta))
+        self.line("")
+
     def header(self, title: str) -> None:
         if self.quiet:
             return
         rule = "─" if self.unicode else "-"
+        prefix = "▸ " if self.unicode else ""
         bar = rule * min(max(len(title) + 4, 24), terminal_width() - 2)
-        self.line(self.bold(self.cyan(title)))
+        self.line(self.bold(self.cyan(f"{prefix}{title}")))
         self.line(self.dim(bar))
 
     def ok(self, message: str) -> None:

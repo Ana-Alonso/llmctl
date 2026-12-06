@@ -53,6 +53,7 @@
         <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
       </button>
     </div>
+    <button type="button" id="sidebarNodeBadge" style="display:none;margin:0 12px 8px;padding:7px 10px;border-radius:10px;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.12);color:var(--text);font-size:11.5px;text-align:left;cursor:pointer;line-height:1.35;" title="Este equipo actúa como nodo híbrido conectado a un servidor central"></button>
 
     <nav class="sb-nav">
       <button class="nav-btn nav-btn-new active" id="navChat" data-view="chat">
@@ -863,6 +864,66 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn" id="propagateUpdateBtn" title="Propaga la última versión de llmctl por SSH a todos los nodos activos">Propagar actualización (SSH)</button>
             <button type="button" class="btn" id="refreshNodesBtn">Comprobar nodos</button>
+          </div>
+        </div>
+
+        <div class="card" id="thisDeviceRoleCard">
+          <div class="card-title">
+            <span>Rol de este dispositivo</span>
+            <span class="tag-soft" id="thisDeviceRoleBadge">Servidor central / independiente</span>
+          </div>
+          <div id="nodeLinkedStatusBox" style="display:none;">
+            <p id="nodeLinkedSummary" style="font-size:13px;margin:0 0 10px 0;line-height:1.5;"></p>
+            <div id="nodeLocalDataSummary" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <a id="openCentralServerLink" class="btn btn-primary" href="#" target="_blank" rel="noopener" style="text-decoration:none;">Abrir servidor central</a>
+              <button type="button" class="btn" id="transferNodeDataBtn">Transferir datos al servidor central</button>
+              <button type="button" class="btn btn-sm btn-danger" id="unlinkNodeBtn">Desvincular nodo</button>
+            </div>
+            <div id="nodeTransferPanel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+              <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;">
+                Empaqueta y transfiere todas las BBDD y JSON locales de este nodo (conversaciones, proyectos, memoria, tareas programadas, comandos <code>/</code> y conectores MCP) directamente al servidor central.
+              </p>
+              <div class="form-grid" style="margin-top:0;">
+                <div class="field">
+                  <label>Contraseña del servidor central (solo si tiene login activo)</label>
+                  <input class="clean-input" type="password" id="nodeTransferPassword" placeholder="Vacío si no exige contraseña" />
+                </div>
+                <div class="field" style="justify-content:flex-end;">
+                  <label class="chk-label" style="margin-top:20px;">
+                    <input type="checkbox" id="nodeTransferPurgeChk" />
+                    <span>Limpiar copia local en este nodo tras confirmar el envío</span>
+                  </label>
+                </div>
+              </div>
+              <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;">
+                <button type="button" class="btn btn-sm" id="cancelTransferNodeDataBtn">Cancelar</button>
+                <button type="button" class="btn btn-primary" id="confirmTransferNodeDataBtn">Confirmar transferencia al central</button>
+              </div>
+              <div id="nodeTransferResult" style="display:none;margin-top:10px;font-size:12px;line-height:1.5;"></div>
+            </div>
+          </div>
+          <div id="nodeUnlinkedBox">
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
+              Si este equipo es tu <strong>portátil o PC secundario</strong> y quieres usarlo como nodo de inferencia conectado a un servidor central, vincúlalo aquí para ver su estado de conexión y transferir tus datos al central en 1 clic:
+            </p>
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field">
+                <label>Alias de este nodo</label>
+                <input class="clean-input" id="nodeLinkNameInput" placeholder="ej: portatil" />
+              </div>
+              <div class="field">
+                <label>URL del servidor central (Web UI)</label>
+                <input class="clean-input" id="nodeLinkCentralUrlInput" placeholder="ej: http://192.168.1.50:8080" />
+              </div>
+              <div class="field">
+                <label>SSH del servidor central (opcional)</label>
+                <input class="clean-input" id="nodeLinkCentralSshInput" placeholder="ej: usuario@servidor" />
+              </div>
+            </div>
+            <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn btn-primary" id="saveNodeLinkBtn">Vincular este equipo como nodo</button>
+            </div>
           </div>
         </div>
 

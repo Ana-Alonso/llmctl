@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from llmctl.config import LOOPBACK_HOSTS, AppConfig
-from llmctl.nodes import InferenceNode, load_nodes, resolve_inference_target
+from llmctl.nodes import (
+    InferenceNode,
+    load_node_link,
+    load_nodes,
+    resolve_inference_target,
+)
 from llmctl.presets import atomic_write_text
 
 WS_LIST_DIR_FN = "ws__list_dir"
@@ -162,13 +167,19 @@ def detect_host_node_context(
 
     nodes = load_nodes(config)
     self_node = _match_self_in_nodes(nodes, local_names)
+    node_link = load_node_link(config)
 
     # Determine host role cleanly:
+    # 0. Explicit local node_link.json -> this device is definitively a linked node
     # 1. Remote backend / remote API root -> this CLI is a node or remote client
     # 2. Homelab enabled (or hosting registered remote nodes locally) -> central server
     # 3. Matched itself as a registered node -> node_client
     # 4. Otherwise -> local standalone machine
-    if config.backend == "remote" or is_remote_api:
+    if node_link is not None:
+        host_role = "node_client"
+        is_node = True
+        node_label = f"{node_link.node_name} → {node_link.central_url}"
+    elif config.backend == "remote" or is_remote_api:
         host_role = "node_client"
         is_node = True
         node_label = self_node.name if self_node else (homelab_host or api_host)

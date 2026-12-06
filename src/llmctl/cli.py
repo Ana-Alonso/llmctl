@@ -133,6 +133,14 @@ ALL_KNOWN_COMMANDS = [
     "mcp",
     "schedule",
     "notify",
+    "rag",
+    "node",
+    "push",
+    "slash",
+    "commands",
+    "code",
+    "update",
+    "uninstall",
     "service",
     "profile",
     "server",
@@ -254,10 +262,19 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
             tr("Interacción y pruebas", "Interaction & testing"),
             [
                 (
-                    "chat [alias]",
+                    "chat | code [alias]",
                     tr(
-                        "Chat en terminal (SSE, --image, -f archivo, --no-think, REPL)",
-                        "Terminal chat (SSE, --image, -f file, --no-think, REPL)",
+                        "Chat y agente de código CLI (lee/edita archivos del directorio, "
+                        "@ruta, detecta nodo/central)",
+                        "Terminal chat & CLI coding agent (read/edit workspace files, "
+                        "@path, host/node detection)",
+                    ),
+                ),
+                (
+                    "slash [acción]",
+                    tr(
+                        "Comandos / personalizados de chat y Telegram (ls, add, rm)",
+                        "Custom / slash commands for chat & Telegram (ls, add, rm)",
                     ),
                 ),
                 (
@@ -378,8 +395,8 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "config",
                     tr(
-                        "Editar models.ini (--app, --show, --set-homelab)",
-                        "Edit models.ini (--app, --show, --set-homelab)",
+                        "Editar models.ini (--app, --show, --models-max, --set-homelab)",
+                        "Edit models.ini (--app, --show, --models-max, --set-homelab)",
                     ),
                 ),
                 (
@@ -392,8 +409,9 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "node [acción]",
                     tr(
-                        "Modo híbrido: nodos remotos/portátil o puente SSH (ls, add, bridge, rm)",
-                        "Hybrid mode: remote/laptop nodes or SSH bridge (ls, add, bridge, rm)",
+                        "Modo híbrido: ls, add, edit, test, bridge, link, unlink, "
+                        "transfer-data, rm",
+                        "Hybrid mode: ls, add, edit, test, bridge, link, unlink, transfer-data, rm",
                     ),
                 ),
                 (
@@ -448,8 +466,8 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "schedule [acción]",
                     tr(
-                        "Gestionar tareas programadas (ls, add, run, runs, on/off, rm)",
-                        "Manage scheduled tasks (ls, add, run, runs, on/off, rm)",
+                        "Tareas programadas (ls, add --offline-policy, run, runs, on/off, rm)",
+                        "Scheduled tasks (ls, add --offline-policy, run, runs, on/off, rm)",
                     ),
                 ),
                 (
@@ -476,8 +494,22 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "server",
                     tr(
-                        "Instalar o actualizar binarios oficiales de llama.cpp",
-                        "Install or update official llama.cpp binaries",
+                        "Instalar/actualizar llama.cpp (vía llama.app o GitHub Releases)",
+                        "Install/update llama.cpp (via llama.app or GitHub Releases)",
+                    ),
+                ),
+                (
+                    "update",
+                    tr(
+                        "Actualizar llmctl en local o propagar a nodos por SSH (--check, --nodes)",
+                        "Update llmctl locally or propagate to nodes via SSH (--check, --nodes)",
+                    ),
+                ),
+                (
+                    "uninstall",
+                    tr(
+                        "Detener servicios y desinstalar llmctl limpiamente (--purge-data)",
+                        "Stop services and cleanly uninstall llmctl (--purge-data)",
                     ),
                 ),
             ],
@@ -563,13 +595,12 @@ class FriendlyArgumentParser(argparse.ArgumentParser):
 
 
 def render_grouped_help(console: Console) -> None:
-    """Print clean categorized help with usage, global flags, and examples."""
+    """Print stylized banner, categorized help, global flags, and examples."""
     subtitle = tr(
-        "— Gestor CLI multiplataforma para llama-server y modelos GGUF",
-        "— Cross-platform CLI for llama-server router presets & GGUF models",
+        "Local AI Control Plane · Zero Telemetry",
+        "Local AI Control Plane · Zero Telemetry",
     )
-    console.line(f"{console.bold(console.cyan(f'llmctl {__version__}'))} {console.dim(subtitle)}")
-    console.line("")
+    console.banner(__version__, subtitle)
     console.line(f"{console.bold(tr('Uso:', 'Usage:'))}")
     console.line(
         tr(
@@ -581,9 +612,10 @@ def render_grouped_help(console: Console) -> None:
     console.line("")
 
     for group_title, items in _help_groups():
-        console.line(console.bold(console.cyan(group_title)))
+        bullet = "▸ " if console.unicode else "> "
+        console.line(console.bold(console.cyan(f"{bullet}{group_title}")))
         for cmd_col, desc in items:
-            console.line(f"  {console.bold(f'{cmd_col:<20}')}  {desc}")
+            console.line(f"  {console.bold(f'{cmd_col:<22}')}  {desc}")
         console.line("")
 
     console.line(console.bold(console.cyan(tr("Opciones globales", "Global options"))))
@@ -641,6 +673,30 @@ def render_grouped_help(console: Console) -> None:
             tr(
                 '  llmctl chat qwen -f main.py "revisa este código"',
                 '  llmctl chat qwen -f main.py "review this code"',
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl code                     # chat/agente CLI en el directorio actual",
+                "  llmctl code                     # CLI coding agent in current directory",
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl node link http://ip:8080 # vincular este equipo como nodo híbrido",
+                "  llmctl node link http://ip:8080 # link this device as a hybrid node",
+            )
+        )
+    )
+    console.line(
+        console.dim(
+            tr(
+                "  llmctl update --nodes           # actualizar local y propagar a nodos SSH",
+                "  llmctl update --nodes           # update local & propagate to SSH nodes",
             )
         )
     )
@@ -1712,6 +1768,52 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Puerto loopback a abrir en el servidor remoto (default: 18081)",
     )
     p_node_br.add_argument("--ssh-port", type=int, help="Puerto SSH del servidor (default: 22)")
+    p_node_br.add_argument(
+        "--name",
+        dest="bridge_node_name",
+        default="",
+        help="Alias con el que se identifica este nodo (default: hostname)",
+    )
+    p_node_br.add_argument(
+        "--central-url",
+        dest="bridge_central_url",
+        default="",
+        help="URL Web UI del servidor central (default: http://<host-ssh>:8080)",
+    )
+    p_node_lnk = node_sub.add_parser(
+        "link",
+        parents=[shared],
+        help="Vincular este equipo como nodo híbrido de un servidor central",
+    )
+    p_node_lnk.add_argument(
+        "central_url", help="URL del servidor central (ej: http://192.168.1.50:8080)"
+    )
+    p_node_lnk.add_argument("--name", default="", help="Nombre/alias de este nodo")
+    p_node_lnk.add_argument(
+        "--ssh", dest="central_ssh", default="", help="SSH del servidor central"
+    )
+    p_node_lnk.add_argument("--ssh-port", type=int, default=22, help="Puerto SSH (default: 22)")
+    node_sub.add_parser(
+        "unlink",
+        parents=[shared],
+        help="Desvincular este equipo del servidor central (vuelve a modo independiente)",
+    )
+    p_node_tx = node_sub.add_parser(
+        "transfer-data",
+        parents=[shared],
+        help="Transferir chats, proyectos, memoria, tareas, MCPs y comandos / al servidor central",
+    )
+    p_node_tx.add_argument(
+        "--central-url", default="", help="URL del servidor central (usa el vinculado si se omite)"
+    )
+    p_node_tx.add_argument(
+        "--password", dest="central_password", default="", help="Contraseña del servidor central"
+    )
+    p_node_tx.add_argument(
+        "--purge-local",
+        action="store_true",
+        help="Borrar las copias locales en este nodo tras confirmar la transferencia",
+    )
 
     # slash (custom / slash commands)
     p_slash = sub.add_parser(
@@ -3251,6 +3353,7 @@ def _cmd_skill(config: AppConfig, console: Console, args: argparse.Namespace) ->
 
 
 def _run_interactive_menu(config: AppConfig, console: Console) -> int:
+    console.banner(__version__, tr("Menú interactivo", "Interactive menu"))
     options = [
         SelectOption(label="Buscar / añadir modelos", value="add", description="llmctl add -i"),
         SelectOption(label="Borrar un modelo", value="rm", description="llmctl rm -i"),
