@@ -15,12 +15,15 @@ from llmctl.config import AppConfig
 from llmctl.context_paths import default_allowed_roots
 from llmctl.doctor import collect_diagnostics
 from llmctl.gguf import (
+    KV_CACHE_BYTES_PER_ELEM,
     GgufError,
+    GgufInfo,
     estimate_vram_fit,
     inspect_hf_repo_gguf,
     parse_gguf_header,
     recommend_preset_updates,
     resolve_preset_gguf,
+    simulate_preset_memory_fit,
 )
 from llmctl.hardware import HardwareInfo, detect_hardware
 from llmctl.hf import TRUSTED_ORGS, default_alias_for_repo, extract_profile
@@ -129,68 +132,37 @@ def mark_preset_tuned(config: AppConfig, alias: str, options: dict[str, str]) ->
 
 
 def compute_hardware_edit_limits(hw: HardwareInfo | None = None) -> dict[str, Any]:
-    """Compute hardware-aware validation bounds for editing model parameters."""
+    """Return real detected host hardware telemetry for exact model validation (no fake tables)."""
     if hw is None:
-        try:
-            hw = detect_hardware()
-        except Exception:
-            hw = None
-    if hw is None:
-        return {
-            "has_gpu": True,
-            "gpu_name": "",
-            "vram_total_gb": 0.0,
-            "ram_total_gb": 0.0,
-            "cpu_cores": 4,
-            "cpu_threads": max(1, os.cpu_count() or 8),
-            "min_ctx_size": 256,
-            "max_ctx_size": 65536,
-            "min_ngl": -1,
-            "max_ngl": 999,
-            "min_threads": 1,
-            "max_threads": max(1, os.cpu_count() or 8),
-            "min_batch_size": 32,
-            "max_batch_size": 4096,
-            "allowed_kv_types": list(_ALLOWED_KV_TYPES),
-        }
+        hw = detect_hardware()
 
     has_gpu = bool(hw.gpus) and hw.vram_total_gb > 0
-    vram_gb = round(float(hw.vram_total_gb), 2)
-    ram_gb = round(float(hw.ram_total_gb), 1)
-    cpu_cores = max(1, int(hw.cpu_cores_physical or 1))
-    cpu_threads = max(cpu_cores, int(hw.cpu_cores_logical or os.cpu_count() or cpu_cores))
+    vram_total = round(float(hw.vram_total_gb), 2)
+    vram_safe = round(float(hw.vram_safe_gb), 2)
+    ram_total = round(float(hw.ram_total_gb), 2)
+    ram_avail = (
+        round(float(hw.ram_available_gb), 2) if hw.ram_available_gb is not None else ram_total
+    )
+    ram_usable = round(float(hw.ram_usable_gb), 2)
+    cpu_cores = max(1, int(hw.cpu_cores_physical))
+    cpu_threads = max(cpu_cores, int(hw.cpu_cores_logical))
 
-    eff_mem = vram_gb if (has_gpu and not hw.unified_memory) else max(vram_gb, ram_gb * 0.75)
-    if eff_mem <= 0:
-        max_ctx = 65536
-    elif eff_mem <= 6.5:
-        max_ctx = 16384
-    elif eff_mem <= 12.5:
-        max_ctx = 32768
-    elif eff_mem <= 24.5:
-        max_ctx = 65536
-    elif eff_mem <= 48.5:
-        max_ctx = 131072
-    else:
-        max_ctx = 262144
-
-    max_batch = 4096 if (eff_mem <= 0 or eff_mem >= 16.0) else 2048
     return {
         "has_gpu": has_gpu,
         "gpu_name": hw.gpus[0].name if hw.gpus else "",
-        "vram_total_gb": vram_gb,
-        "ram_total_gb": ram_gb,
+        "vram_total_gb": vram_total,
+        "vram_safe_gb": vram_safe,
+        "ram_total_gb": ram_total,
+        "ram_available_gb": ram_avail,
+        "ram_usable_gb": ram_usable,
+        "unified_memory": bool(hw.unified_memory),
         "cpu_cores": cpu_cores,
         "cpu_threads": cpu_threads,
         "min_ctx_size": 256,
-        "max_ctx_size": max_ctx,
-        "min_ngl": -1 if has_gpu else 0,
-        "max_ngl": 999 if has_gpu else 0,
         "min_threads": 1,
         "max_threads": cpu_threads,
-        "min_batch_size": 32,
-        "max_batch_size": max_batch,
         "allowed_kv_types": list(_ALLOWED_KV_TYPES),
+        "kv_bytes_per_elem": dict(KV_CACHE_BYTES_PER_ELEM),
     }
 
 
@@ -199,10 +171,16 @@ def validate_preset_options_for_hardware(
     *,
     hw: HardwareInfo | None = None,
     existing_options: dict[str, str] | None = None,
-) -> list[str]:
-    """Validate edited model parameters against host hardware capabilities."""
-    limits = compute_hardware_edit_limits(hw)
+    ginfo: GgufInfo | None = None,
+) -> tuple[list[str], list[str]]:
+    """Validate edited model parameters against REAL host hardware and GGUF header metadata.
+
+    Returns `(errors, warnings)` where `errors` block saving and `warnings` inform tradeoffs.
+    """
+    real_hw = hw if hw is not None else detect_hardware()
+    limits = compute_hardware_edit_limits(real_hw)
     errors: list[str] = []
+    warnings: list[str] = []
 
     def _parse_int(key: str, raw: str) -> int | None:
         try:
@@ -218,38 +196,43 @@ def validate_preset_options_for_hardware(
             errors.append(f"{key} debe ser un número válido.")
             return None
 
-    if updates.get("ctx-size") is not None:
-        val = _parse_int("ctx-size", str(updates["ctx-size"]))
-        if val is not None:
-            if val < limits["min_ctx_size"]:
-                errors.append(f"ctx-size mínimo permitido: {limits['min_ctx_size']}.")
-            elif val > limits["max_ctx_size"]:
-                mem_hint = (
-                    f"{limits['vram_total_gb']} GB VRAM"
-                    if limits["has_gpu"]
-                    else f"{limits['ram_total_gb']} GB RAM"
-                )
-                errors.append(
-                    f"ctx-size ({val}) supera el límite seguro para este hardware "
-                    f"({limits['max_ctx_size']} con {mem_hint})."
-                )
+    def _effective_str(key: str) -> str | None:
+        if key in updates:
+            return updates[key]
+        if existing_options and existing_options.get(key):
+            return existing_options[key]
+        return None
 
+    parsed_ctx: int | None = None
+    if updates.get("ctx-size") is not None:
+        parsed_ctx = _parse_int("ctx-size", str(updates["ctx-size"]))
+        if parsed_ctx is not None and parsed_ctx < limits["min_ctx_size"]:
+            errors.append(f"ctx-size mínimo permitido: {limits['min_ctx_size']}.")
+    else:
+        raw_existing_ctx = _effective_str("ctx-size")
+        if raw_existing_ctx:
+            with contextlib.suppress(ValueError):
+                parsed_ctx = int(raw_existing_ctx)
+
+    parsed_ngl: int | None = None
     if updates.get("n-gpu-layers") is not None:
-        val = _parse_int("n-gpu-layers", str(updates["n-gpu-layers"]))
-        if val is not None:
-            if not limits["has_gpu"] and val != 0:
+        parsed_ngl = _parse_int("n-gpu-layers", str(updates["n-gpu-layers"]))
+        if parsed_ngl is not None:
+            if not limits["has_gpu"] and parsed_ngl != 0:
                 errors.append("Este equipo no tiene GPU dedicada: n-gpu-layers debe ser 0.")
-            elif val < limits["min_ngl"] or val > limits["max_ngl"]:
-                errors.append(
-                    f"n-gpu-layers debe estar entre {limits['min_ngl']} y {limits['max_ngl']}."
-                )
+            elif parsed_ngl < -1:
+                errors.append("n-gpu-layers debe ser -1 (todas las capas) o >= 0.")
+    else:
+        raw_existing_ngl = _effective_str("n-gpu-layers")
+        if raw_existing_ngl:
+            with contextlib.suppress(ValueError):
+                parsed_ngl = int(raw_existing_ngl)
 
     if updates.get("threads") is not None:
         val = _parse_int("threads", str(updates["threads"]))
         if val is not None and (val < 1 or val > limits["max_threads"]):
             errors.append(
-                f"threads debe estar entre 1 y {limits['max_threads']} "
-                f"(hilos disponibles en esta CPU)."
+                f"threads debe estar entre 1 y {limits['max_threads']} (hilos reales de esta CPU)."
             )
 
     if updates.get("temp") is not None:
@@ -270,13 +253,8 @@ def validate_preset_options_for_hardware(
     eff_batch: int | None = None
     if updates.get("batch-size") is not None:
         eff_batch = _parse_int("batch-size", str(updates["batch-size"]))
-        if eff_batch is not None and not (
-            limits["min_batch_size"] <= eff_batch <= limits["max_batch_size"]
-        ):
-            errors.append(
-                f"batch-size debe estar entre {limits['min_batch_size']} "
-                f"y {limits['max_batch_size']} para este hardware."
-            )
+        if eff_batch is not None and eff_batch < 32:
+            errors.append("batch-size mínimo permitido: 32.")
     elif existing_options and existing_options.get("batch-size"):
         with contextlib.suppress(ValueError):
             eff_batch = int(existing_options["batch-size"])
@@ -284,11 +262,8 @@ def validate_preset_options_for_hardware(
     if updates.get("ubatch-size") is not None:
         uval = _parse_int("ubatch-size", str(updates["ubatch-size"]))
         if uval is not None:
-            if not (limits["min_batch_size"] <= uval <= limits["max_batch_size"]):
-                errors.append(
-                    f"ubatch-size debe estar entre {limits['min_batch_size']} "
-                    f"y {limits['max_batch_size']}."
-                )
+            if uval < 32:
+                errors.append("ubatch-size mínimo permitido: 32.")
             elif eff_batch is not None and uval > eff_batch:
                 errors.append(f"ubatch-size ({uval}) no puede superar a batch-size ({eff_batch}).")
 
@@ -311,7 +286,22 @@ def validate_preset_options_for_hardware(
         if val is not None and val < 0:
             errors.append("n-cpu-moe debe ser mayor o igual que 0.")
 
-    return errors
+    # Exact real-hardware + GGUF header memory fit check (zero approximation tables)
+    if ginfo is not None and not errors:
+        eff_ctx = parsed_ctx if parsed_ctx is not None else min(8192, ginfo.context_length or 8192)
+        eff_ngl = parsed_ngl if parsed_ngl is not None else (-1 if limits["has_gpu"] else 0)
+        eff_kv = (_effective_str("cache-type-k") or "f16").strip().lower()
+        sim = simulate_preset_memory_fit(
+            ginfo,
+            real_hw,
+            ctx_size=eff_ctx,
+            n_gpu_layers=eff_ngl,
+            kv_type=eff_kv,
+        )
+        errors.extend(sim.errors)
+        warnings.extend(sim.warnings)
+
+    return errors, warnings
 
 
 def is_preset_auto_tuned(
@@ -319,14 +309,19 @@ def is_preset_auto_tuned(
     preset: Preset,
     *,
     hw: HardwareInfo | None = None,
+    ginfo: GgufInfo | None = None,
     tuned_registry: dict[str, str] | None = None,
 ) -> bool:
     """Return True if *preset* currently matches its hardware auto-tuned parameters."""
-    gguf_path = resolve_preset_gguf(preset, config.hf_cache)
-    if gguf_path is not None and hw is not None:
+    local_info = ginfo
+    if local_info is None and hw is not None:
+        gguf_path = resolve_preset_gguf(preset, config.hf_cache)
+        if gguf_path is not None:
+            with contextlib.suppress(GgufError, OSError, ValueError):
+                local_info = parse_gguf_header(gguf_path)
+    if local_info is not None and hw is not None:
         try:
-            ginfo = parse_gguf_header(gguf_path)
-            rec = recommend_preset_updates(estimate_vram_fit(ginfo, hw))
+            rec = recommend_preset_updates(estimate_vram_fit(local_info, hw))
             rec_matches = all(
                 str(preset.options.get(k, "")).strip().lower() == str(v).strip().lower()
                 for k, v in rec.items()
@@ -344,7 +339,7 @@ def is_preset_auto_tuned(
 
 
 def list_managed_presets(config: AppConfig, *, check_router: bool = True) -> list[dict[str, Any]]:
-    """Return all models.ini presets enriched with capabilities, options, and auto-tune state."""
+    """Return all models.ini presets enriched with capabilities, options, GGUF meta, and tune."""
     presets = list_presets(config.models_ini)
     caps_by_name = {
         c.alias: c.to_dict()
@@ -357,6 +352,24 @@ def list_managed_presets(config: AppConfig, *, check_router: bool = True) -> lis
     rows: list[dict[str, Any]] = []
     for p in presets:
         cap = caps_by_name.get(p.name) or {}
+        ginfo: GgufInfo | None = None
+        gguf_path = resolve_preset_gguf(p, config.hf_cache)
+        if gguf_path is not None:
+            with contextlib.suppress(GgufError, OSError, ValueError):
+                ginfo = parse_gguf_header(gguf_path)
+        gguf_meta: dict[str, Any] | None = (
+            {
+                "weights_gb": round(ginfo.weights_gb, 3),
+                "block_count": ginfo.block_count,
+                "context_length": ginfo.context_length,
+                "head_count_kv": ginfo.head_count_kv,
+                "head_dim": ginfo.head_dim,
+                "is_moe": ginfo.is_moe,
+                "architecture": ginfo.architecture,
+            }
+            if ginfo is not None
+            else None
+        )
         rows.append(
             {
                 "alias": p.name,
@@ -374,7 +387,10 @@ def list_managed_presets(config: AppConfig, *, check_router: bool = True) -> lis
                 "embed": bool(cap.get("embed", False)),
                 "is_moe": bool(cap.get("is_moe", False)),
                 "quant": str(cap.get("quant") or ""),
-                "is_tuned": is_preset_auto_tuned(config, p, hw=hw, tuned_registry=tuned_reg),
+                "is_tuned": is_preset_auto_tuned(
+                    config, p, hw=hw, ginfo=ginfo, tuned_registry=tuned_reg
+                ),
+                "gguf_meta": gguf_meta,
             }
         )
     return rows
@@ -606,13 +622,22 @@ def update_preset_options_from_web(
             updates[key] = val_str
     if not updates:
         raise ValueError("No se enviaron parámetros válidos para actualizar.")
-    validation_errors = validate_preset_options_for_hardware(
-        updates, existing_options=existing.options
+    ginfo: GgufInfo | None = None
+    gguf_path = resolve_preset_gguf(existing, config.hf_cache)
+    if gguf_path is not None:
+        with contextlib.suppress(GgufError, OSError, ValueError):
+            ginfo = parse_gguf_header(gguf_path)
+    validation_errors, validation_warnings = validate_preset_options_for_hardware(
+        updates, existing_options=existing.options, ginfo=ginfo
     )
     if validation_errors:
         raise ValueError(" · ".join(validation_errors))
     preset = set_preset_options(config.models_ini, clean_alias, updates)
-    return {"preset": preset.to_dict(), "updated_keys": sorted(updates)}
+    return {
+        "preset": preset.to_dict(),
+        "updated_keys": sorted(updates),
+        "warnings": validation_warnings,
+    }
 
 
 def remove_preset_from_web(config: AppConfig, alias: str) -> dict[str, Any]:
