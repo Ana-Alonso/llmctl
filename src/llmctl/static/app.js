@@ -1652,6 +1652,11 @@ async function sendChat(text) {
     await persistCurrentConversation(model);
   }
   refreshVramAndStatus();
+  if (state.pendingVersionReload) {
+    state.pendingVersionReload = false;
+    showToast('Actualizando a la nueva versión de llmctl...', 'ok');
+    setTimeout(() => window.location.reload(), 600);
+  }
 }
 
 async function persistCurrentConversation(model) {
@@ -2102,17 +2107,103 @@ async function loadNotifications() {
   } catch (_) {}
 }
 
+const _liveRefreshTimers = {};
+function scheduleLiveRefresh(key, fn, delayMs = 140) {
+  if (_liveRefreshTimers[key]) clearTimeout(_liveRefreshTimers[key]);
+  _liveRefreshTimers[key] = setTimeout(() => {
+    delete _liveRefreshTimers[key];
+    try { fn(); } catch (_) {}
+  }, delayMs);
+}
+
+function isEditingModelCard() {
+  const box = $('modelsManageList');
+  if (!box) return false;
+  for (const p of box.querySelectorAll('.mod-edit-panel')) {
+    if (p.style.display && p.style.display !== 'none') return true;
+  }
+  return false;
+}
+
+function syncActiveViewLive() {
+  if (state.isGenerating) return;
+  scheduleLiveRefresh('cfg_vram', () => {
+    refreshConfigOnly();
+    refreshVramAndStatus();
+  }, 80);
+  if (state.activeView === 'models' && !isEditingModelCard()) {
+    scheduleLiveRefresh('models', () => loadManagedModels(), 100);
+  } else if (state.activeView === 'scheduled') {
+    scheduleLiveRefresh('scheduled', () => loadSchedules(), 100);
+  } else if (state.activeView === 'mcps') {
+    scheduleLiveRefresh('mcps', () => loadMcps(), 100);
+  } else if (state.activeView === 'nodes') {
+    scheduleLiveRefresh('nodes', () => loadNodes(), 100);
+  } else if (state.activeView === 'memory') {
+    scheduleLiveRefresh('memory', () => loadMemory(), 100);
+  } else if (state.activeView === 'health') {
+    scheduleLiveRefresh('health', () => loadSystemHealth(), 120);
+  } else if (state.activeView === 'privacy') {
+    scheduleLiveRefresh('privacy', () => loadPrivacy(), 120);
+  }
+  scheduleLiveRefresh('sidebar_convs', () => loadConversations(), 160);
+  scheduleLiveRefresh('sidebar_projs', () => loadProjects(), 160);
+}
+
 function connectNotificationStream() {
   if (state.notifEs) return;
+  if (state.notifReconnectTimer) {
+    clearTimeout(state.notifReconnectTimer);
+    state.notifReconnectTimer = null;
+  }
   try {
     const es = new EventSource('/api/notifications/events');
     state.notifEs = es;
+    es.addEventListener('ready', (ev) => {
+      state.notifBackoffMs = 1200;
+      const d = JSON.parse(ev.data || '{}');
+      const prevBoot = state.serverBootId || '';
+      const prevVer = state.serverVersion || '';
+      if (d.boot_id) state.serverBootId = d.boot_id;
+      if (d.version) state.serverVersion = d.version;
+      if (prevBoot && d.boot_id && d.boot_id !== prevBoot) {
+        if (prevVer && d.version && d.version !== prevVer) {
+          if (!state.isGenerating) {
+            showToast(`Actualizando a llmctl ${d.version}...`, 'ok');
+            setTimeout(() => window.location.reload(), 450);
+            return;
+          }
+          state.pendingVersionReload = true;
+        } else {
+          showToast('Conectado de nuevo con llmctl', 'ok');
+          syncActiveViewLive();
+        }
+      } else if (state.wasSseDisconnected) {
+        state.wasSseDisconnected = false;
+        syncActiveViewLive();
+      }
+    });
+    es.onerror = () => {
+      if (state.notifEs === es) {
+        try { es.close(); } catch (_) {}
+        state.notifEs = null;
+      }
+      state.wasSseDisconnected = true;
+      const waitMs = Math.min(4000, Number(state.notifBackoffMs || 1200));
+      state.notifBackoffMs = Math.min(4000, Math.round(waitMs * 1.5));
+      if (!state.notifReconnectTimer) {
+        state.notifReconnectTimer = setTimeout(() => {
+          state.notifReconnectTimer = null;
+          connectNotificationStream();
+        }, waitMs);
+      }
+    };
     es.addEventListener('scheduled_done', (ev) => {
       const d = JSON.parse(ev.data || '{}');
       const ok = d.status === 'ok';
       showToast(`Programado: ${d.title || 'Tarea'} (${ok ? 'OK' : 'Error'})`, ok ? 'ok' : 'err');
       if (state.activeView !== 'scheduled') $('schedNotifDot')?.classList.add('show');
-      else loadSchedules();
+      else scheduleLiveRefresh('scheduled', () => loadSchedules(), 120);
       if (('Notification' in window) && Notification.permission === 'granted' && (!state.notifCfg || state.notifCfg.browser_push_enabled !== false)) {
         try {
           const n = new Notification(`llmctl · ${d.title || 'Tarea ejecutada'}`, {
@@ -2123,21 +2214,64 @@ function connectNotificationStream() {
         } catch (_) {}
       }
     });
+    es.addEventListener('models_updated', () => {
+      scheduleLiveRefresh('cfg_vram', () => {
+        refreshConfigOnly();
+        refreshVramAndStatus();
+      }, 100);
+      if (!isEditingModelCard()) {
+        scheduleLiveRefresh('models', () => loadManagedModels(), 120);
+      }
+    });
     es.addEventListener('memory_updated', (ev) => {
       const d = JSON.parse(ev.data || '{}');
-      loadMemory();
+      scheduleLiveRefresh('memory', () => loadMemory(), 120);
       if (d.added > 0) {
         showToast(`Memoria actualizada (+${d.added})`);
       }
     });
     es.addEventListener('schedule_updated', () => {
-      loadSchedules();
+      scheduleLiveRefresh('scheduled', () => loadSchedules(), 120);
     });
     es.addEventListener('mcp_updated', () => {
-      loadMcps();
+      scheduleLiveRefresh('mcps', () => loadMcps(), 120);
+    });
+    es.addEventListener('nodes_updated', () => {
+      scheduleLiveRefresh('nodes', () => {
+        loadNodes();
+        refreshConfigOnly();
+      }, 120);
+    });
+    es.addEventListener('conversations_updated', () => {
+      scheduleLiveRefresh('sidebar_convs', () => loadConversations(), 150);
+    });
+    es.addEventListener('projects_updated', (ev) => {
+      const d = JSON.parse(ev.data || '{}');
+      scheduleLiveRefresh('sidebar_projs', () => {
+        loadProjects();
+        if (d.project_id && state.openProjectFolders && state.openProjectFolders[d.project_id]) {
+          loadProjectFolderConversations(d.project_id);
+        }
+        if (state.activeView === 'project' && state.activeProjectId && (!d.project_id || d.project_id === state.activeProjectId)) {
+          loadProjectFiles(state.activeProjectId);
+        }
+      }, 150);
     });
   } catch (_) {}
 }
+
+let _lastFocusSyncAt = 0;
+function triggerFocusLiveSync() {
+  const now = Date.now();
+  if (now - _lastFocusSyncAt < 2500) return;
+  _lastFocusSyncAt = now;
+  if (!state.notifEs) connectNotificationStream();
+  syncActiveViewLive();
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) triggerFocusLiveSync();
+});
+window.addEventListener('focus', triggerFocusLiveSync);
 
 /* MCP Connectors View */
 function parseKeyValLines(raw) {
@@ -4360,9 +4494,15 @@ function renderManagedModels() {
     };
     card.querySelector('.mod-del').onclick = async () => {
       if (!confirm(`¿Eliminar el preset «${m.alias}» de models.ini?`)) return;
+      card.style.opacity = '0.45';
       const r = await fetch(`/api/models/${encodeURIComponent(m.alias)}`, { method: 'DELETE' });
       const d = await r.json();
-      if (!r.ok) return showToast(d.error || 'Error eliminando preset', 'err');
+      if (!r.ok) {
+        card.style.opacity = '1';
+        return showToast(d.error || 'Error eliminando preset', 'err');
+      }
+      state.managedPresets = state.managedPresets.filter(x => x.alias !== m.alias);
+      renderManagedModels();
       showToast(`Preset ${m.alias} eliminado`);
       loadManagedModels();
       refreshConfigOnly();

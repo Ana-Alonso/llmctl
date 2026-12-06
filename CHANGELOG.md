@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.23.0] - 2026-12-06
+
+### Added
+- **Real-Time Live Sync & Automatic Hot Reload (`live_sync.py`, `notifications.py`, `web_ui.py`, `telegram_bot.py`, `static/app.js`)**:
+  - Added `StateWatcherDaemon` watching `models.ini`, `config.toml`, `mcp_servers.json`, `nodes.json`, `schedules.db`, `clock.json`, `user_memory.json`, and live router loaded-model changes whenever browser clients are connected, broadcasting typed SSE events automatically.
+  - Added `publish_live_event` across all Web UI and Telegram mutations (`models_updated`, `schedule_updated`, `mcp_updated`, `nodes_updated`, `conversations_updated`, `projects_updated`, `memory_updated`) so open tabs update immediately without pressing F5.
+  - Added `boot_id` and `version` to the SSE `ready` handshake with resilient auto-reconnection, seamless hot-reload on `llmctl restart` / version upgrades, tab focus/visibility resync, and optimistic instant UI updates.
+
 ## [0.22.1] - 2026-12-06
 
 ### Added
