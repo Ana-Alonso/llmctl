@@ -27,11 +27,14 @@ from llmctl.history import build_project_context_prompt, record_chat_turn
 from llmctl.http_client import HttpError, request_json, stream_sse_json
 from llmctl.i18n import tr
 from llmctl.mcp_client import (
+    SEARCH_TOOLS_FN_NAME,
     McpError,
     build_openai_tools_from_mcps,
     call_mcp_tool,
+    execute_search_tools_call,
     load_mcp_servers,
     parse_slash_mcp_command,
+    route_mcp_tools,
 )
 from llmctl.nodes import InferenceNode, load_nodes
 from llmctl.presets import list_presets
@@ -265,38 +268,50 @@ def _run_cli_mcp_slash_if_matched(
     config: AppConfig,
     *,
     messages: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, tuple[Any, str]]]:
-    """If the last user message invokes `/<mcp>`, strip prefix and return scoped tools."""
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, tuple[Any, str]],
+    dict[str, dict[str, Any]],
+]:
+    """If the last user message invokes `/<mcp>`, strip prefix and route scoped tools."""
     if not messages or messages[-1].get("role") != "user":
-        return messages, [], {}
+        return messages, [], {}, {}
     raw_txt = _message_plain_text(messages[-1].get("content", ""))
     if not raw_txt.strip().startswith("/"):
-        return messages, [], {}
+        return messages, [], {}, {}
     servers = load_mcp_servers(config)
     srv, tool_name, rest = parse_slash_mcp_command(raw_txt, servers)
     if srv is None:
-        return messages, [], {}
+        return messages, [], {}, {}
 
     updated = [dict(m) for m in messages]
     if isinstance(updated[-1].get("content"), str):
         updated[-1]["content"] = rest or f"Usa {srv.name}"
-    tools, dispatch = build_openai_tools_from_mcps([srv])
+    all_by_name: dict[str, dict[str, Any]] = {}
+    catalog_hint = ""
     if tool_name:
+        tools, dispatch = build_openai_tools_from_mcps([srv])
         tools = [
             t
             for t in tools
             if dispatch.get(str((t.get("function") or {}).get("name") or ""), (None, ""))[1]
             == tool_name
         ]
+    else:
+        tools, dispatch, all_by_name, catalog_hint = route_mcp_tools(
+            [srv], rest or raw_txt, direct_limit=16, top_k=10
+        )
     hint = (
         f"El usuario invocó el conector MCP «{srv.name}». Tienes acceso a sus herramientas "
         "disponibles: decide cuáles necesitas llamar para responder con datos reales."
+        + (f"\n\n{catalog_hint}" if catalog_hint else "")
     )
     if updated and updated[0].get("role") == "system":
         updated[0]["content"] = f"{updated[0]['content']}\n\n{hint}"
     else:
         updated.insert(0, {"role": "system", "content": hint})
-    return updated, tools, dispatch
+    return updated, tools, dispatch, all_by_name
 
 
 def _send_turn(
@@ -311,7 +326,7 @@ def _send_turn(
     show_thinking: bool = True,
 ) -> tuple[str, str, TurnStats] | None:
     """Send one chat turn and print streaming (or complete) output."""
-    turn_messages, mcp_tools, mcp_dispatch = _run_cli_mcp_slash_if_matched(
+    turn_messages, mcp_tools, mcp_dispatch, all_mcp_by_name = _run_cli_mcp_slash_if_matched(
         config, messages=messages
     )
 
@@ -384,17 +399,25 @@ def _send_turn(
                     )
                 except (json.JSONDecodeError, TypeError, ValueError):
                     parsed_args = {}
-                target_pair = mcp_dispatch.get(fn_name)
-                if not target_pair:
-                    tool_out = json.dumps({"error": f"Unknown tool: {fn_name}"})
+                if fn_name == SEARCH_TOOLS_FN_NAME:
+                    tool_out = execute_search_tools_call(
+                        str(parsed_args.get("query") or ""),
+                        all_mcp_by_name,
+                        mcp_tools,
+                        limit=int(parsed_args.get("limit") or 8),
+                    )
                 else:
-                    srv_obj, real_name = target_pair
-                    if not console.json_mode:
-                        console.info(f"MCP {srv_obj.name} · {real_name}...")
-                    try:
-                        tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
-                    except McpError as mexc:
-                        tool_out = json.dumps({"error": str(mexc)})
+                    target_pair = mcp_dispatch.get(fn_name)
+                    if not target_pair:
+                        tool_out = json.dumps({"error": f"Unknown tool: {fn_name}"})
+                    else:
+                        srv_obj, real_name = target_pair
+                        if not console.json_mode:
+                            console.info(f"MCP {srv_obj.name} · {real_name}...")
+                        try:
+                            tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
+                        except McpError as mexc:
+                            tool_out = json.dumps({"error": str(mexc)})
                 fitted_messages.append(
                     {
                         "role": "tool",

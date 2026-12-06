@@ -2,6 +2,20 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.16.0] - 2026-12-06
+
+### Added
+- **Local Hybrid RAG Engine (`rag.py`, `llmctl rag`, `/api/rag/{stats,reindex}`)**:
+  - **Level 1 (always available, 0 extra VRAM)**: SQLite FTS5 + BM25 (`<5 ms` retrieval) indexing project conversations, project instructions, and user memory facts in `rag.db` (`0600`, `PRAGMA secure_delete = ON`) with strict `project_id` isolation and automatic cascading physical deletion.
+  - **Level 2 (optional when an embedding preset exists in `models.ini`)**: dense float32 embeddings (`array('f')` BLOBs) via llama-server `/v1/embeddings` fused with BM25 via Reciprocal Rank Fusion (RRF).
+- **Dynamic Context Budget Manager & Persistent Rolling Summaries (`context_budget.py`, `history.py`)**:
+  - Resolves real `ctx-size` per model (`models.ini` + GGUF header fallback) and allocates dynamic token budgets: **15% instructions/memory, 25% project RAG/attachments, 45% recent history, 15% response headroom**.
+  - Incrementally compacts evicted conversation turns into a persistent rolling summary stored in SQLite (`conversation_summaries`), avoiding redundant re-summarization across turns while keeping full cascade deletion.
+- **Lazy MCP Tool Routing & `llmctl__search_tools` Meta-Tool (`mcp_client.py`, `web_ui.py`, `chat.py`)**:
+  - Passes all tools directly when total MCP tools `<= 10`; when `> 10`, routes the top-K most relevant tools by pure-Python BM25 similarity and attaches `llmctl__search_tools` to dynamically activate additional tools on demand without burning thousands of schema tokens per turn.
+- **Model-Ordered Scheduler Queue, Concurrency Limit & Configurable Run Retention (`scheduler.py`)**:
+  - Groups due scheduled tasks by `model` (prioritizing models already loaded in VRAM) to eliminate unnecessary VRAM reloads, enforces a configurable concurrency limit (`max_concurrent=1` by default), and enforces per-task run retention (`max_runs`, `--max-runs`, default `50`) with physical pruning.
+
 ## [0.15.0] - 2026-12-05
 
 ### Added

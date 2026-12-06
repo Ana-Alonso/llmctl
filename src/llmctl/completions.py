@@ -43,6 +43,7 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("data", "Control total de tus datos: info, exportar ZIP, importar o purgar"),
     ("learn", "Guardar un recuerdo en tu memoria personal"),
     ("memory", "Gestionar memoria del usuario (ls, add, rm, clear, on, off)"),
+    ("rag", "Gestionar índice RAG híbrido local (stats, reindex, search)"),
     ("project", "Gestionar proyectos aislados (ls, create, show, edit, rm)"),
     ("mcp", "Gestionar conectores MCP (ls, catalog, add, connect, on, off, rm)"),
     ("schedule", "Gestionar tareas programadas (ls, add, run, runs, on, off, rm)"),

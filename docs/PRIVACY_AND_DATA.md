@@ -12,7 +12,8 @@ Puedes ver las rutas exactas y el tamaño real en disco en cualquier momento des
 
 | Archivo | Contenido | Permisos |
 | :--- | :--- | :--- |
-| `history.db` (SQLite) | Conversaciones Web, proyectos aislados, informes Deep Research, chats CLI y benchmarks. | `0600` + `secure_delete = ON` |
+| `history.db` (SQLite) | Conversaciones Web, resúmenes rodantes, proyectos aislados, informes Deep Research, chats CLI y benchmarks. | `0600` + `secure_delete = ON` |
+| `rag.db` (SQLite FTS5) | Índice RAG híbrido local (BM25 + embeddings opcionales `array('f')`) aislado por `project_id`. | `0600` + `secure_delete = ON` |
 | `schedules.db` (SQLite) | Tareas programadas y su historial de ejecuciones. | `0600` + `secure_delete = ON` |
 | `user_memory.json` | Recuerdos aprendidos sobre tus preferencias (desactivable; nunca guarda nada en Chats temporales). | `0600` |
 | `mcp_servers.json` | Servidores MCP configurados y caché de sus herramientas. | `0600` |
@@ -50,10 +51,15 @@ Cuando borras algo en `llmctl`, **desaparece de las bases de datos y de los cont
 
 ---
 
-## 4. Prompts y documentos largos (`> ctx_size`)
+## 4. RAG híbrido local, Presupuesto Dinámico de Contexto y Contexto Largo
 
-Si pegas un texto enorme, adjuntas un documento largo o mantienes una conversación extensa que supera el `ctx-size` configurado de tu modelo:
-
-1. `llmctl` detecta automáticamente el límite real de contexto del preset activo en `models.ini`.
-2. Si el historial previo es largo, compacta los turnos antiguos en un resumen progresivo.
-3. Si el prompt/documento actual supera la ventana disponible, lo divide limpiamente por párrafos en **mini-prompts** que sí caben en `ctx_size`, procesa cada parte (mostrándote el progreso en tiempo real: `procesando mini-prompt 1/4...`) y sintetiza la respuesta final completa sin errores de desbordamiento de contexto.
+1. **RAG híbrido local (`rag.db` — SQLite FTS5 + Embeddings opcionales)**:
+   - **Nivel 1 (siempre activo, 0 VRAM extra):** indexa automáticamente conversaciones de proyecto, instrucciones y memoria personal con **SQLite FTS5 + BM25** (`<5 ms`).
+   - **Nivel 2 (opcional si tienes un modelo de embeddings en `models.ini`):** usa `/v1/embeddings` de `llama-server` y combina resultados con **Reciprocal Rank Fusion (RRF)**.
+   - Respeta siempre el aislamiento estricto por `project_id` y borra físicamente los chunks al eliminar un chat o proyecto.
+   - Comandos CLI: `llmctl rag stats`, `llmctl rag reindex [--embed]`, `llmctl rag search "<consulta>" [-p proyecto]`.
+2. **Presupuesto dinámico por modelo (Context Budget Manager)**:
+   - Calcula automáticamente el `ctx-size` real del modelo activo (`models.ini` o cabecera GGUF) y reparte la ventana: **15% instrucciones/memoria · 25% RAG del proyecto/adjuntos · 45% historial reciente · 15% margen de respuesta**.
+   - Si una conversación supera su presupuesto de historial, compacta incrementalmente la cola antigua en un **resumen rodante persistido en SQLite** (`conversation_summaries`).
+3. **Prompts y documentos largos (`> ctx_size`)**:
+   - Si el prompt/documento actual sigue superando la ventana disponible, lo divide limpiamente en **mini-prompts** (Map-Reduce) mostrando el progreso en vivo antes de sintetizar la respuesta final.

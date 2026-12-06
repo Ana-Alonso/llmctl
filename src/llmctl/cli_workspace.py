@@ -659,6 +659,7 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
                 schedule_label=label,
                 mode="chat",
                 model=args.model or "",
+                max_runs=int(getattr(args, "max_runs", 50) or 50),
             )
         except ValueError as exc:
             console.error(str(exc))
@@ -1033,5 +1034,77 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         )
         proc = subprocess.run(argv, check=False)
         return int(proc.returncode)
+
+    return 1
+
+
+# ── Local Hybrid RAG ─────────────────────────────────────────────────────────
+
+
+def run_rag_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl rag [stats|reindex|search]`."""
+    from llmctl.rag import get_rag_stats, reindex_workspace_rag, search_rag
+
+    action = getattr(args, "rag_cmd", None) or "stats"
+
+    if action == "stats":
+        stats = get_rag_stats(config)
+        if console.json_mode:
+            console.emit_json(stats)
+            return 0
+        console.header(tr("Índice RAG híbrido local", "Local hybrid RAG index"))
+        console.info(
+            f"Modo: {stats['mode']} · Chunks: {stats['chunks_total']} · "
+            f"Embeddings: {stats['embeddings_total']} · "
+            f"Modelo embed: {stats['embed_model'] or 'ninguno (solo FTS5 BM25)'}"
+        )
+        console.info(f"Archivo: {stats['db_path']}")
+        return 0
+
+    if action == "reindex":
+        res = reindex_workspace_rag(config, compute_embeddings=bool(args.embed))
+        if console.json_mode:
+            console.emit_json({"ok": True, **res})
+        else:
+            console.ok(
+                tr(
+                    "RAG reconstruido ({tot} chunks: {p} proyectos, {c} chats, {m} memoria).",
+                    "RAG index rebuilt ({tot} chunks: {p} projects, {c} chats, {m} memory).",
+                    tot=res["total_chunks"],
+                    p=res["project_chunks"],
+                    c=res["conversation_chunks"],
+                    m=res["memory_chunks"],
+                )
+            )
+        return 0
+
+    if action == "search":
+        q = " ".join(args.query).strip()
+        pid: str | None = None
+        if args.rag_project:
+            proj = resolve_project_ref(config, args.rag_project)
+            if proj is None:
+                console.error(tr("Proyecto no encontrado.", "Project not found."))
+                return 1
+            pid = proj.id
+        hits = search_rag(
+            config,
+            q,
+            project_id=pid,
+            top_k=int(args.limit or 6),
+            use_embeddings=not args.no_embed,
+        )
+        if console.json_mode:
+            console.emit_json({"query": q, "hits": [h.to_dict() for h in hits]})
+            return 0
+        console.header(tr("Resultados RAG ({n})", "RAG results ({n})", n=len(hits)))
+        if not hits:
+            console.info(tr("Sin coincidencias.", "No matches found."))
+            return 0
+        rows = [
+            [h.method, h.source_type, h.title[:28], f"{h.score:.4f}", h.content[:60]] for h in hits
+        ]
+        console.print_table(["MODO", "ORIGEN", "TÍTULO", "SCORE", "EXTRACTO"], rows)
+        return 0
 
     return 1
