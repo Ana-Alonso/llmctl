@@ -150,6 +150,21 @@ def compute_hardware_edit_limits(hw: HardwareInfo | None = None) -> dict[str, An
     ram_usable = round(float(hw.ram_usable_gb), 2)
     cpu_cores = max(1, int(hw.cpu_cores_physical))
     cpu_threads = max(cpu_cores, int(hw.cpu_cores_logical))
+    if has_gpu and not hw.unified_memory:
+        memory_mode = "vram"
+        memory_label = "VRAM"
+        effective_usable_gb = vram_safe
+        effective_total_gb = vram_total
+    elif has_gpu and hw.unified_memory:
+        memory_mode = "unified"
+        memory_label = "Memoria unificada"
+        effective_usable_gb = vram_safe
+        effective_total_gb = vram_total
+    else:
+        memory_mode = "ram"
+        memory_label = "RAM (CPU)"
+        effective_usable_gb = ram_usable
+        effective_total_gb = ram_total
 
     return {
         "has_gpu": has_gpu,
@@ -160,6 +175,10 @@ def compute_hardware_edit_limits(hw: HardwareInfo | None = None) -> dict[str, An
         "ram_available_gb": ram_avail,
         "ram_usable_gb": ram_usable,
         "unified_memory": bool(hw.unified_memory),
+        "memory_mode": memory_mode,
+        "memory_label": memory_label,
+        "effective_usable_gb": round(effective_usable_gb, 2),
+        "effective_total_gb": round(effective_total_gb, 2),
         "cpu_cores": cpu_cores,
         "cpu_threads": cpu_threads,
         "min_ctx_size": 256,
@@ -661,6 +680,256 @@ def update_models_max_from_web(config: AppConfig, models_max: int) -> dict[str, 
     saved = set_config_models_max(config.config_file, models_max)
     config.models_max = saved
     return {"models_max": saved}
+
+
+def recommend_parallel_models(
+    config: AppConfig,
+    *,
+    hw: HardwareInfo | None = None,
+    managed_presets: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Recommend how many models can safely stay loaded in parallel on this real hardware."""
+    real_hw = hw if hw is not None else detect_hardware()
+    limits = compute_hardware_edit_limits(real_hw)
+    usable_gb = float(limits["effective_usable_gb"])
+    total_gb = float(limits["effective_total_gb"])
+    memory_mode = str(limits["memory_mode"])
+    memory_label = str(limits["memory_label"])
+
+    # Gather real model footprints from managed_presets or local GGUF headers
+    footprints: list[float] = []
+    if managed_presets:
+        for item in managed_presets:
+            sim = item.get("memory_fit")
+            if isinstance(sim, dict) and sim.get("total_gb"):
+                footprints.append(float(sim["total_gb"]))
+            elif item.get("size_gb"):
+                footprints.append(round(float(item["size_gb"]) * 1.18, 2))
+    else:
+        for preset in list_presets(config.models_ini):
+            gguf = resolve_preset_gguf(preset, config.hf_cache)
+            if gguf is not None and gguf.is_file():
+                with contextlib.suppress(OSError):
+                    sz_gb = gguf.stat().st_size / (1024**3)
+                    if sz_gb > 0:
+                        footprints.append(round(sz_gb * 1.18, 2))
+
+    if footprints:
+        footprints.sort()
+        # Median footprint represents a typical model on this machine
+        mid = footprints[len(footprints) // 2]
+        by_median = int(usable_gb // max(1.0, mid))
+        # Also count how many of the smallest configured models fit simultaneously
+        acc = 0.0
+        fit_count = 0
+        for fp in footprints:
+            if acc + fp <= usable_gb:
+                acc += fp
+                fit_count += 1
+            else:
+                break
+        recommended = max(1, min(8, max(by_median, fit_count)))
+        basis = f"{usable_gb:.1f} GB de {memory_label} usable (consumo típico ~{mid:.1f} GB/modelo)"
+    else:
+        if usable_gb < 12.0:
+            recommended = 1
+        elif usable_gb < 24.0:
+            recommended = 2
+        elif usable_gb < 48.0:
+            recommended = 3
+        else:
+            recommended = min(6, max(1, int(usable_gb // 14.0)))
+        basis = f"{usable_gb:.1f} GB de {memory_label} usable"
+
+    # CPU-only machines contend heavily for memory bandwidth & threads, so cap safely at 2
+    if memory_mode == "ram":
+        recommended = min(recommended, 2)
+
+    exceeds = config.models_max > recommended
+    if exceeds:
+        advice = (
+            f"⚠️ Tienes configurado {config.models_max} modelos en paralelo, pero para este "
+            f"equipo ({basis}) se recomienda como máximo {recommended} para evitar saturación "
+            f"de {memory_label}."
+        )
+    else:
+        advice = f"Recomendado para este hardware: hasta {recommended} modelo(s) ({basis})."
+
+    return {
+        "recommended_models_max": recommended,
+        "current_models_max": config.models_max,
+        "exceeds_recommended": exceeds,
+        "memory_mode": memory_mode,
+        "memory_label": memory_label,
+        "usable_gb": round(usable_gb, 2),
+        "total_gb": round(total_gb, 2),
+        "ram_available_gb": float(limits["ram_available_gb"]),
+        "advice": advice,
+    }
+
+
+def _inspect_router_models(
+    config: AppConfig, *, timeout: float = 1.5
+) -> tuple[bool, set[str], set[str]]:
+    """Query `/models` and return `(router_ok, known_models, loaded_models)`."""
+    try:
+        data = request_json(config.router_models_url, token=config.api_key, timeout=timeout)
+    except Exception:
+        return False, set(), set()
+    items = data.get("data", []) if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        return False, set(), set()
+    known: set[str] = set()
+    loaded: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid:
+            continue
+        known.add(mid)
+        st = item.get("status")
+        val = str(st.get("value") or "").lower() if isinstance(st, dict) else str(st or "").lower()
+        if val == "loaded":
+            loaded.add(mid)
+    return True, known, loaded
+
+
+def _list_loaded_router_models(config: AppConfig, *, timeout: float = 1.5) -> set[str]:
+    """Return aliases currently marked `loaded` on the local llama-server router."""
+    _, _, loaded = _inspect_router_models(config, timeout=timeout)
+    return loaded
+
+
+def _active_slot_models(config: AppConfig, *, timeout: float = 1.0) -> set[str]:
+    """Return model aliases currently executing an active generation slot."""
+    try:
+        slots = fetch_server_slots(config, timeout=timeout)
+    except Exception:
+        return set()
+    active: set[str] = set()
+    for slot in slots:
+        if not isinstance(slot, dict) or not slot.get("is_processing"):
+            continue
+        mid = str(slot.get("model") or slot.get("id_model") or "").strip()
+        if mid:
+            active.add(mid)
+    return active
+
+
+def enforce_memory_safety_before_run(
+    config: AppConfig,
+    target_model: str,
+    *,
+    hw: HardwareInfo | None = None,
+) -> dict[str, Any]:
+    """Safety-first guard: unload inactive loaded models when >1 are loaded under memory pressure.
+
+    Protects both GPU (dedicated VRAM) and CPU-only / unified hosts (system RAM) so running
+    a task or chat never triggers OOM or runaway swap when multiple models are loaded.
+    """
+    clean_target = target_model.strip()
+    loaded = _list_loaded_router_models(config)
+    if len(loaded) <= 1 and (not clean_target or clean_target in loaded):
+        return {"unloaded": [], "pressure": "", "reason": ""}
+
+    real_hw = hw if hw is not None else detect_hardware()
+    ram_total = float(real_hw.ram_total_gb or 0.0)
+    ram_avail = (
+        float(real_hw.ram_available_gb) if real_hw.ram_available_gb is not None else ram_total
+    )
+    ram_low_threshold = max(2.5, ram_total * 0.15) if ram_total > 0 else 2.5
+    ram_high_pressure = ram_total > 0 and ram_avail < ram_low_threshold
+
+    vram_high_pressure = False
+    if (
+        not real_hw.unified_memory
+        and real_hw.vram_total_gb > 0
+        and real_hw.vram_used_gb is not None
+    ):
+        vram_free = max(0.0, float(real_hw.vram_total_gb) - float(real_hw.vram_used_gb))
+        vram_high_pressure = vram_free < max(1.5, float(real_hw.vram_total_gb) * 0.12)
+
+    over_limit = len(loaded) > max(1, int(config.models_max))
+    need_room_for_new = (
+        bool(clean_target)
+        and clean_target not in loaded
+        and (
+            len(loaded) >= max(1, int(config.models_max)) or ram_high_pressure or vram_high_pressure
+        )
+    )
+
+    if not (
+        (len(loaded) > 1 and (ram_high_pressure or vram_high_pressure or over_limit))
+        or need_room_for_new
+    ):
+        return {"unloaded": [], "pressure": "", "reason": ""}
+
+    active_models = _active_slot_models(config)
+    candidates = [m for m in sorted(loaded) if m != clean_target and m not in active_models]
+    unloaded: list[str] = []
+    for alias in candidates:
+        ok, _ = unload_model_via_api(config, alias)
+        if ok:
+            unloaded.append(alias)
+
+    pressure_kind = (
+        "ram"
+        if ram_high_pressure
+        else (
+            "vram" if vram_high_pressure else ("limit" if over_limit or need_room_for_new else "")
+        )
+    )
+    reason = ""
+    if unloaded:
+        mem_desc = (
+            f"RAM libre baja ({ram_avail:.1f} GB)"
+            if pressure_kind == "ram"
+            else ("VRAM justa" if pressure_kind == "vram" else "límite de modelos en paralelo")
+        )
+        reason = (
+            f"Seguridad de memoria ({mem_desc}): descargado(s) "
+            f"{', '.join(unloaded)} por estar inactivo(s)."
+        )
+    return {"unloaded": unloaded, "pressure": pressure_kind, "reason": reason}
+
+
+def ensure_model_loaded_for_chat(
+    config: AppConfig,
+    target_model: str,
+    *,
+    hw: HardwareInfo | None = None,
+) -> dict[str, Any]:
+    """Run safety-first memory guard and auto-load *target_model* if router reports it unloaded."""
+    clean_target = target_model.strip()
+    if not clean_target:
+        return {"ok": False, "loaded_now": False, "unloaded": [], "notice": ""}
+    router_ok, known, loaded = _inspect_router_models(config)
+    if not router_ok:
+        return {"ok": True, "loaded_now": False, "unloaded": [], "notice": ""}
+    safety = enforce_memory_safety_before_run(config, clean_target, hw=hw)
+    if clean_target in loaded:
+        return {
+            "ok": True,
+            "loaded_now": False,
+            "unloaded": safety["unloaded"],
+            "notice": safety["reason"],
+        }
+    if known and clean_target not in known:
+        return {
+            "ok": True,
+            "loaded_now": False,
+            "unloaded": safety["unloaded"],
+            "notice": safety["reason"],
+        }
+    ok, detail = load_model_via_api(config, clean_target)
+    return {
+        "ok": bool(ok),
+        "loaded_now": bool(ok),
+        "unloaded": safety["unloaded"],
+        "notice": safety["reason"],
+        "detail": detail,
+    }
 
 
 def remove_preset_from_web(config: AppConfig, alias: str) -> dict[str, Any]:

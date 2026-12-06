@@ -5,6 +5,8 @@
 
 param(
     [switch]$Uninstall,
+    [switch]$KeepOllama,
+    [switch]$NoServer,
     [string]$RepoUrl = "https://github.com/Ana-Alonso/llmctl.git"
 )
 
@@ -81,10 +83,33 @@ Write-Host ""
 Write-Host "Instalacion completada."
 if (Get-Command llmctl -ErrorAction SilentlyContinue) {
     llmctl --version
+    if (-not $KeepOllama -and $env:LLMCTL_KEEP_OLLAMA -ne "1") {
+        $ollamaSvc = Get-Service -Name "Ollama*" -ErrorAction SilentlyContinue
+        if ($ollamaSvc) {
+            Write-Host "Ollama detectado. Deteniendo y deshabilitando para evitar conflictos con llama-server..."
+            try {
+                Stop-Service -Name $ollamaSvc.Name -Force -ErrorAction SilentlyContinue
+                Set-Service -Name $ollamaSvc.Name -StartupType Disabled -ErrorAction SilentlyContinue
+            } catch {}
+        }
+        $ollamaProc = Get-Process -Name "ollama*" -ErrorAction SilentlyContinue
+        if ($ollamaProc) {
+            Write-Host "Deteniendo proceso activo de Ollama..."
+            Stop-Process -Name "ollama*" -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $NoServer -and $env:LLMCTL_SKIP_SERVER -ne "1") {
+        if (-not (Get-Command llama-server -ErrorAction SilentlyContinue)) {
+            Write-Host "Instalando binario oficial de llama-server adaptado a tu hardware..."
+            try { llmctl server install } catch { Write-Warning "No se pudo descargar llama-server; ejecuta: llmctl server install" }
+        }
+        try { llmctl on } catch { Write-Warning "No se pudo arrancar llama-server; revisa con: llmctl doctor" }
+    }
     llmctl doctor
     Write-Host ""
+    Write-Host "Desinstalar en cualquier momento con: llmctl uninstall"
     Write-Host "Activa el autocompletado en PowerShell anadiendo a tu `$PROFILE:"
     Write-Host "  llmctl completion powershell | Out-String | Invoke-Expression"
 } else {
-    Write-Host "Reinicia tu terminal PowerShell para cargar PATH y ejecuta: llmctl doctor"
+    Write-Host "Reinicia tu terminal PowerShell para cargar PATH y ejecuta: llmctl server install && llmctl on"
 }
