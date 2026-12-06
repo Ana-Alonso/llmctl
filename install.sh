@@ -11,6 +11,12 @@ if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
   fi
 fi
 
+VENV_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/venv"
+LOCAL_BIN="$HOME/.local/bin"
+
+# Ensure user tool directories are visible during this run (e.g. existing uv/pipx installs)
+export PATH="$LOCAL_BIN:$HOME/.cargo/bin:$PATH"
+
 MODE="install"
 case "${1:-}" in
   --link|--editable|-e) MODE="editable" ;;
@@ -22,7 +28,7 @@ Uso:
     curl -fsSL https://raw.githubusercontent.com/Ana-Alonso/llmctl/main/install.sh | bash
 
   Desde un repositorio local:
-    ./install.sh              Instala llmctl con uv tool, pipx o pip --user
+    ./install.sh              Instala llmctl automáticamente (usa/instala uv, pipx o venv aislado)
     ./install.sh --link       Instalación editable apuntando al repo local
     ./install.sh --uninstall  Desinstala llmctl (conserva models.ini, config.toml y caché)
 HELP
@@ -40,6 +46,18 @@ if [[ "$MODE" == "uninstall" ]]; then
     pipx uninstall llmctl-cli 2>/dev/null || true
     pipx uninstall llmctl 2>/dev/null || true
   fi
+  for bin_name in llmctl llmctl-hf llmctl-rm; do
+    link_path="$LOCAL_BIN/$bin_name"
+    if [[ -L "$link_path" ]]; then
+      link_target="$(readlink "$link_path" 2>/dev/null || true)"
+      if [[ "$link_target" == "$VENV_DIR/"* ]]; then
+        rm -f "$link_path"
+      fi
+    fi
+  done
+  if [[ -d "$VENV_DIR" ]]; then
+    rm -rf "$VENV_DIR"
+  fi
   python3 -m pip uninstall -y llmctl-cli llmctl 2>/dev/null || true
   echo "llmctl desinstalado (models.ini, config.toml y caché intactos)."
   exit 0
@@ -55,28 +73,73 @@ else
   fi
 fi
 
-echo "Instalando llmctl desde ${TARGET}..."
+bootstrap_uv() {
+  if [[ "${LLMCTL_NO_AUTO_UV:-0}" == "1" ]]; then
+    return 1
+  fi
+  echo "No se encontró 'uv' ni 'pipx'. Instalando 'uv' automáticamente en $LOCAL_BIN (sin sudo)..."
+  if command -v curl >/dev/null 2>&1; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh || return 1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- https://astral.sh/uv/install.sh | sh || return 1
+  else
+    return 1
+  fi
+  export PATH="$LOCAL_BIN:$HOME/.cargo/bin:$PATH"
+  command -v uv >/dev/null 2>&1
+}
 
-if command -v uv >/dev/null 2>&1; then
+install_with_uv() {
   if [[ "$MODE" == "editable" ]]; then
     uv tool install --force --editable "$TARGET"
   else
     uv tool install --force "$TARGET"
   fi
+}
+
+install_with_isolated_venv() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    return 1
+  fi
+  echo "Creando entorno virtual aislado en $VENV_DIR (compatible con PEP 668)..."
+  mkdir -p "$(dirname "$VENV_DIR")" "$LOCAL_BIN"
+  if ! python3 -m venv "$VENV_DIR" 2>/dev/null; then
+    echo "" >&2
+    echo "Error: no se pudo crear un entorno virtual con 'python3 -m venv'." >&2
+    echo "En Debian/Ubuntu instala el soporte de entornos virtuales o pipx y vuelve a ejecutar:" >&2
+    echo "  sudo apt update && sudo apt install -y python3-venv" >&2
+    echo "O instala uv directamente:" >&2
+    echo "  curl -LsSf https://astral.sh/uv/install.sh | sh" >&2
+    return 1
+  fi
+  if [[ "$MODE" == "editable" ]]; then
+    "$VENV_DIR/bin/pip" install --upgrade --no-build-isolation --editable "$TARGET"
+  else
+    "$VENV_DIR/bin/pip" install --upgrade "$TARGET"
+  fi
+  for bin_name in llmctl llmctl-hf llmctl-rm; do
+    if [[ -x "$VENV_DIR/bin/$bin_name" ]]; then
+      ln -sf "$VENV_DIR/bin/$bin_name" "$LOCAL_BIN/$bin_name"
+    fi
+  done
+}
+
+echo "Instalando llmctl desde ${TARGET}..."
+
+if command -v uv >/dev/null 2>&1; then
+  install_with_uv
 elif command -v pipx >/dev/null 2>&1; then
   if [[ "$MODE" == "editable" ]]; then
     pipx install --force --editable "$TARGET"
   else
     pipx install --force "$TARGET"
   fi
-elif command -v python3 >/dev/null 2>&1; then
-  if [[ "$MODE" == "editable" ]]; then
-    python3 -m pip install --user --no-build-isolation --editable "$TARGET"
-  else
-    python3 -m pip install --user --upgrade "$TARGET"
-  fi
+elif bootstrap_uv; then
+  install_with_uv
+elif install_with_isolated_venv; then
+  :
 else
-  echo "Error: se requiere 'uv', 'pipx' o 'python3' (>= 3.11) instalado." >&2
+  echo "Error: no se pudo instalar llmctl. Instala 'uv' (https://docs.astral.sh/uv/) o 'python3-venv' y vuelve a intentarlo." >&2
   exit 1
 fi
 
@@ -91,5 +154,5 @@ if command -v llmctl >/dev/null 2>&1; then
   echo "  Zsh:        llmctl completion zsh > ~/.zsh/completions/_llmctl"
   echo "  Fish:       llmctl completion fish > ~/.config/fish/completions/llmctl.fish"
 else
-  echo "Añade ~/.local/bin a tu PATH y ejecuta: llmctl doctor"
+  echo "Añade $LOCAL_BIN a tu PATH (por ejemplo en ~/.bashrc o ~/.zshrc) y ejecuta: llmctl doctor"
 fi

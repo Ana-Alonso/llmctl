@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.27.1] - 2026-12-06
+
+### Fixed
+- **PEP 668 `externally-managed-environment` Installer Fix (`install.sh`, `install.ps1`)**:
+  - Updated `install.sh` and `install.ps1` to automatically bootstrap `uv` (no `sudo`, provides `uvx` for MCPs and manages Python >= 3.11) when neither `uv` nor `pipx` is installed.
+  - Replaced the bare system `pip install --user` fallback with an isolated per-user virtual environment (`~/.local/share/llmctl/venv` + symlinks in `~/.local/bin`) so Debian 12 / Ubuntu 24.04+ (Python 3.12 PEP 668) installations succeed cleanly without `--break-system-packages`.
+  - Updated `--uninstall` / `-Uninstall` to remove the managed venv and symlinks cleanly.
+
 ## [0.27.0] - 2026-12-06
 
 ### Added

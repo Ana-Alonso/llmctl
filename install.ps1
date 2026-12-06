@@ -10,6 +10,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$LocalBin = Join-Path $HOME ".local\bin"
+$CargoBin = Join-Path $HOME ".cargo\bin"
+$VenvDir = Join-Path ($env:LOCALAPPDATA) "llmctl\venv"
+$env:Path = "$LocalBin;$CargoBin;$env:Path"
+
 if ($Uninstall) {
     Write-Host "Desinstalando llmctl..."
     if (Get-Command uv -ErrorAction SilentlyContinue) {
@@ -19,6 +24,9 @@ if ($Uninstall) {
     if (Get-Command pipx -ErrorAction SilentlyContinue) {
         pipx uninstall llmctl-cli 2>$null
         pipx uninstall llmctl 2>$null
+    }
+    if (Test-Path $VenvDir) {
+        Remove-Item -Recurse -Force $VenvDir
     }
     if (Get-Command py -ErrorAction SilentlyContinue) {
         py -3 -m pip uninstall -y llmctl-cli llmctl 2>$null
@@ -34,16 +42,36 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "pyproject.toml"))) {
     $Target = $PSScriptRoot
 }
 
+function Try-BootstrapUv {
+    if ($env:LLMCTL_NO_AUTO_UV -eq "1") {
+        return $false
+    }
+    Write-Host "No se encontro 'uv' ni 'pipx'. Instalando 'uv' automaticamente..."
+    try {
+        irm https://astral.sh/uv/install.ps1 | iex
+        $env:Path = "$LocalBin;$CargoBin;$env:Path"
+        return [bool](Get-Command uv -ErrorAction SilentlyContinue)
+    } catch {
+        return $false
+    }
+}
+
 Write-Host "Instalando llmctl desde $Target..."
 
 if (Get-Command uv -ErrorAction SilentlyContinue) {
     uv tool install --force $Target
 } elseif (Get-Command pipx -ErrorAction SilentlyContinue) {
     pipx install --force $Target
+} elseif (Try-BootstrapUv) {
+    uv tool install --force $Target
 } elseif (Get-Command py -ErrorAction SilentlyContinue) {
-    py -3 -m pip install --user --upgrade $Target
+    py -3 -m venv $VenvDir
+    & (Join-Path $VenvDir "Scripts\pip.exe") install --upgrade $Target
+    $env:Path = "$(Join-Path $VenvDir 'Scripts');$env:Path"
 } elseif (Get-Command python -ErrorAction SilentlyContinue) {
-    python -m pip install --user --upgrade $Target
+    python -m venv $VenvDir
+    & (Join-Path $VenvDir "Scripts\pip.exe") install --upgrade $Target
+    $env:Path = "$(Join-Path $VenvDir 'Scripts');$env:Path"
 } else {
     Write-Error "Se requiere 'uv', 'pipx' o Python >= 3.11 instalado. Instala uv con: irm https://astral.sh/uv/install.ps1 | iex"
     exit 1

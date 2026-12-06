@@ -7,6 +7,6 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     __version__ = version("llmctl-cli")
 except PackageNotFoundError:  # pragma: no cover
-    __version__ = "0.27.0"
+    __version__ = "0.27.1"
 
 __all__ = ["__version__"]
