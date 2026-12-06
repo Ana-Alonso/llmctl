@@ -21,12 +21,16 @@ from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.history import history_db_path
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
-from llmctl.nodes import resolve_inference_target
+from llmctl.nodes import probe_node_models, resolve_inference_target
 from llmctl.notifications import dispatch_task_notifications
+from llmctl.presets import list_presets
 from llmctl.research import CapabilityGateError, run_deep_research, strip_thinking_tags
+from llmctl.service.base import load_model_via_api
+from llmctl.top import fetch_server_slots
 
 DEFAULT_MAX_RUNS_PER_TASK = 50
 DEFAULT_SCHEDULER_CONCURRENCY = 1
+VALID_OFFLINE_POLICIES = frozenset({"fallback", "defer", "skip"})
 
 _SCHED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -44,7 +48,9 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     last_run_at TEXT NOT NULL DEFAULT '',
     last_status TEXT NOT NULL DEFAULT 'idle',
     last_error TEXT NOT NULL DEFAULT '',
-    max_runs INTEGER NOT NULL DEFAULT 50
+    max_runs INTEGER NOT NULL DEFAULT 50,
+    offline_policy TEXT NOT NULL DEFAULT 'fallback',
+    fallback_model TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_runs (
@@ -130,6 +136,8 @@ class ScheduledTask:
     last_status: str
     last_error: str
     max_runs: int = DEFAULT_MAX_RUNS_PER_TASK
+    offline_policy: str = "fallback"
+    fallback_model: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -214,6 +222,15 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
             conn.execute(
                 f"ALTER TABLE scheduled_tasks ADD COLUMN max_runs INTEGER NOT NULL "
                 f"DEFAULT {DEFAULT_MAX_RUNS_PER_TASK}"
+            )
+        if "offline_policy" not in cols:
+            conn.execute(
+                "ALTER TABLE scheduled_tasks ADD COLUMN offline_policy TEXT NOT NULL "
+                "DEFAULT 'fallback'"
+            )
+        if "fallback_model" not in cols:
+            conn.execute(
+                "ALTER TABLE scheduled_tasks ADD COLUMN fallback_model TEXT NOT NULL DEFAULT ''"
             )
         if not existed and os.name != "nt":
             with contextlib.suppress(OSError):
@@ -529,11 +546,15 @@ def build_schedule_expr(
 
 _TASK_SELECT_COLS = (
     "id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-    "rigor_level, depth, enabled, last_run_at, last_status, last_error, max_runs"
+    "rigor_level, depth, enabled, last_run_at, last_status, last_error, max_runs, "
+    "offline_policy, fallback_model"
 )
 
 
 def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
+    raw_pol = str(row[15]).strip().lower() if len(row) > 15 and row[15] is not None else "fallback"
+    pol = raw_pol if raw_pol in VALID_OFFLINE_POLICIES else "fallback"
+    fb = str(row[16]).strip() if len(row) > 16 and row[16] is not None else ""
     return ScheduledTask(
         id=int(row[0]),
         created_at=str(row[1]),
@@ -554,6 +575,8 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
             if len(row) > 14 and row[14] is not None
             else DEFAULT_MAX_RUNS_PER_TASK
         ),
+        offline_policy=pol,
+        fallback_model=fb,
     )
 
 
@@ -570,6 +593,8 @@ def create_scheduled_task(
     depth: str = "quick",
     enabled: bool = True,
     max_runs: int = DEFAULT_MAX_RUNS_PER_TASK,
+    offline_policy: str = "fallback",
+    fallback_model: str = "",
 ) -> ScheduledTask:
     clean_prompt = prompt.strip()
     if not clean_prompt:
@@ -580,13 +605,18 @@ def create_scheduled_task(
     clean_depth = depth.strip().lower() if depth in {"quick", "standard", "deep"} else "quick"
     clean_rigor = parse_rigor_level(rigor_level, default=3)
     clean_max_runs = max(1, min(500, int(max_runs or DEFAULT_MAX_RUNS_PER_TASK)))
+    clean_pol = offline_policy.strip().lower()
+    if clean_pol not in VALID_OFFLINE_POLICIES:
+        clean_pol = "fallback"
+    clean_fb = fallback_model.strip()
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with _connect(_ensure_schedules_db(config)) as conn:
         cur = conn.execute(
             "INSERT INTO scheduled_tasks "
             "(created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, max_runs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "rigor_level, depth, enabled, max_runs, offline_policy, fallback_model) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now_iso,
                 clean_title,
@@ -599,6 +629,8 @@ def create_scheduled_task(
                 clean_depth,
                 1 if enabled else 0,
                 clean_max_runs,
+                clean_pol,
+                clean_fb,
             ),
         )
         tid = int(cur.lastrowid or 0)
@@ -607,6 +639,31 @@ def create_scheduled_task(
             (tid,),
         ).fetchone()
     return _row_to_task(row)
+
+
+def rename_node_slug_in_schedules(config: AppConfig, old_slug: str, new_slug: str) -> int:
+    """Update scheduled tasks referencing `model@old_slug` to `model@new_slug`."""
+    old_clean = old_slug.strip().lower()
+    new_clean = new_slug.strip().lower()
+    if not old_clean or not new_clean or old_clean == new_clean:
+        return 0
+    db = _ensure_schedules_db(config)
+    if not db.is_file():
+        return 0
+    updated = 0
+    suffix = f"@{old_clean}"
+    with _connect(db) as conn:
+        rows = conn.execute("SELECT id, model FROM scheduled_tasks").fetchall()
+        for tid, raw_model in rows:
+            m_str = str(raw_model or "").strip()
+            if m_str.lower().endswith(suffix):
+                prefix = m_str[: len(m_str) - len(suffix)]
+                conn.execute(
+                    "UPDATE scheduled_tasks SET model = ? WHERE id = ?",
+                    (f"{prefix}@{new_clean}", int(tid)),
+                )
+                updated += 1
+    return updated
 
 
 def list_scheduled_tasks(config: AppConfig) -> list[ScheduledTask]:
@@ -709,14 +766,125 @@ def clear_all_schedules(config: AppConfig) -> tuple[int, int]:
     return tasks_del, runs_del
 
 
-def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = True) -> ScheduledRun:
-    """Run one scheduled task immediately, persist output, and dispatch notifications."""
+def _pick_server_fallback_model(config: AppConfig, explicit_fallback: str = "") -> str:
+    """Pick a safe main-server model (explicit fallback -> loaded in VRAM -> first preset)."""
+    clean_fb = explicit_fallback.strip()
+    if clean_fb and clean_fb.lower() != "auto" and "@" not in clean_fb:
+        return clean_fb
+    loaded = sorted(detect_loaded_router_models(config))
+    if loaded:
+        return loaded[0]
+    presets = list_presets(config.models_ini)
+    return presets[0].name if presets else ""
+
+
+def _is_local_chat_busy(config: AppConfig) -> bool:
+    """Return True if any llama-server slot is actively processing a user chat turn."""
+    try:
+        slots = fetch_server_slots(config, timeout=1.0)
+    except Exception:
+        return False
+    return any(bool(s.get("is_processing")) for s in slots if isinstance(s, dict))
+
+
+def execute_scheduled_task(
+    config: AppConfig,
+    task_id: int,
+    *,
+    notify: bool = True,
+    wait_for_idle_s: float = 0.0,
+) -> ScheduledRun:
+    """Run one scheduled task with chat-safe VRAM protection & offline-node resilience."""
     task = get_scheduled_task(config, task_id)
     if task is None:
         raise KeyError(f"Tarea programada #{task_id} no encontrada.")
 
     t0 = time.monotonic()
     ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    infer_cfg, infer_model, infer_node = resolve_inference_target(config, task.model)
+    prefix_note = ""
+    policy = task.offline_policy if task.offline_policy in VALID_OFFLINE_POLICIES else "fallback"
+
+    # 1. Offline hybrid node resilience: probe before failing or disrupting anything
+    if infer_node is not None:
+        node_ok, _node_models, _node_err = probe_node_models(infer_node, timeout=2.0)
+        if not node_ok:
+            if policy == "defer":
+                msg = (
+                    f"Esperando a que el nodo «{infer_node.name}» vuelva a estar online "
+                    "para ejecutar esta tarea."
+                )
+                with _connect(_ensure_schedules_db(config)) as conn:
+                    conn.execute(
+                        "UPDATE scheduled_tasks SET last_status = 'waiting_node', "
+                        "last_error = ? WHERE id = ?",
+                        (msg, task.id),
+                    )
+                return ScheduledRun(
+                    id=0,
+                    task_id=task.id,
+                    ran_at=ran_at,
+                    status="waiting_node",
+                    output_md=msg,
+                    elapsed_s=0.0,
+                )
+            if policy == "skip":
+                skip_md = (
+                    f"⏭️ Tarea omitida: el nodo «{infer_node.name}» estaba apagado a las {ran_at}."
+                )
+                keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
+                with _connect(_ensure_schedules_db(config)) as conn:
+                    conn.execute(
+                        "UPDATE scheduled_tasks SET last_run_at = ?, last_status = 'skipped', "
+                        "last_error = '' WHERE id = ?",
+                        (ran_at, task.id),
+                    )
+                    cur = conn.execute(
+                        "INSERT INTO scheduled_runs "
+                        "(task_id, ran_at, status, output_md, elapsed_s) "
+                        "VALUES (?, ?, 'skipped', ?, 0.0)",
+                        (task.id, ran_at, skip_md),
+                    )
+                    run_id = int(cur.lastrowid or 0)
+                    conn.execute(
+                        "DELETE FROM scheduled_runs WHERE task_id = ? AND id NOT IN ("
+                        "SELECT id FROM scheduled_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?"
+                        ")",
+                        (task.id, task.id, keep_runs),
+                    )
+                return ScheduledRun(
+                    id=run_id,
+                    task_id=task.id,
+                    ran_at=ran_at,
+                    status="skipped",
+                    output_md=skip_md,
+                    elapsed_s=0.0,
+                )
+            # Default: fallback to main server model
+            fb_model = _pick_server_fallback_model(config, task.fallback_model)
+            if fb_model:
+                prefix_note = (
+                    f"> ⚡ Nodo «{infer_node.name}» apagado — ejecutado con respaldo en el "
+                    f"servidor (`{fb_model}`).\n\n"
+                )
+                infer_cfg = config
+                infer_model = fb_model
+                infer_node = None
+
+    # 2. Local server protection: never interrupt an active chat & support Auto/VRAM restore
+    restore_prev_model = ""
+    if infer_node is None:
+        if wait_for_idle_s > 0:
+            deadline = time.monotonic() + wait_for_idle_s
+            while _is_local_chat_busy(config) and time.monotonic() < deadline:
+                time.sleep(min(2.0, max(0.2, deadline - time.monotonic())))
+        if not infer_model.strip() or infer_model.strip().lower() == "auto":
+            infer_model = _pick_server_fallback_model(config, task.fallback_model)
+        pre_loaded = detect_loaded_router_models(config)
+        if pre_loaded and infer_model and infer_model not in pre_loaded and config.models_max <= 1:
+            restore_prev_model = sorted(pre_loaded)[0]
+
     with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET last_status = 'running', last_error = '' WHERE id = ?",
@@ -726,8 +894,11 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
     status = "ok"
     output_md = ""
     err_msg = ""
-    infer_cfg, infer_model, infer_node = resolve_inference_target(config, task.model)
     try:
+        if not infer_model.strip():
+            raise ValueError(
+                "No hay ningún modelo disponible en el servidor ni en el nodo configurado."
+            )
         if task.mode == "research":
             report = run_deep_research(
                 infer_model,
@@ -739,7 +910,7 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
                 check_hf=False,
                 ignore_capabilities=infer_node is not None,
             )
-            output_md = report.markdown
+            output_md = f"{prefix_note}{report.markdown}"
         else:
             data = request_json(
                 infer_cfg.chat_completions_url,
@@ -755,11 +926,19 @@ def execute_scheduled_task(config: AppConfig, task_id: int, *, notify: bool = Tr
             choices = data.get("choices") if isinstance(data, dict) else None
             msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
             raw = str(msg.get("content") or "")
-            output_md, _ = strip_thinking_tags(raw)
+            cleaned_out, _ = strip_thinking_tags(raw)
+            output_md = f"{prefix_note}{cleaned_out}"
     except (HttpError, CapabilityGateError, ValueError, RuntimeError) as exc:
         status = "error"
         err_msg = str(exc)
         output_md = f"**Error ejecutando tarea:** {err_msg}"
+    finally:
+        # Restore user's previously loaded VRAM model if this task evicted it
+        if restore_prev_model and not _is_local_chat_busy(config):
+            with contextlib.suppress(Exception):
+                post_loaded = detect_loaded_router_models(config)
+                if restore_prev_model not in post_loaded:
+                    load_model_via_api(config, restore_prev_model)
 
     elapsed = round(max(0.01, time.monotonic() - t0), 2)
     keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
@@ -806,7 +985,7 @@ def detect_loaded_router_models(config: AppConfig, *, timeout: float = 1.2) -> s
     """Return aliases currently loaded in llama-server VRAM (best-effort, never raises)."""
     try:
         data = request_json(config.router_models_url, token=config.api_key, timeout=timeout)
-    except (HttpError, OSError, ValueError):
+    except Exception:
         return set()
     items = data.get("data", []) if isinstance(data, dict) else []
     if not isinstance(items, list):
@@ -887,9 +1066,17 @@ class TaskSchedulerDaemon:
         minute_key = current.strftime("%Y-%m-%d %H:%M")
         due_tasks: list[ScheduledTask] = []
         for task in list_scheduled_tasks(self.config):
-            if not task.enabled or not task.model:
+            if not task.enabled:
                 continue
             if task.last_status == "running" or task.last_run_at == minute_key:
+                continue
+            # Resume deferred tasks automatically as soon as their target node is back online
+            if task.last_status == "waiting_node":
+                _, _, target_node = resolve_inference_target(self.config, task.model)
+                if target_node is not None:
+                    node_ok, _, _ = probe_node_models(target_node, timeout=1.5)
+                    if node_ok:
+                        due_tasks.append(task)
                 continue
             sig = (task.id, minute_key)
             if sig in self._ran_keys:
@@ -944,7 +1131,7 @@ class TaskSchedulerDaemon:
 
     def _safe_run(self, task_id: int) -> None:
         with contextlib.suppress(Exception):
-            execute_scheduled_task(self.config, task_id)
+            execute_scheduled_task(self.config, task_id, wait_for_idle_s=60.0)
 
     def _loop(self) -> None:
         while not self._stop.is_set():

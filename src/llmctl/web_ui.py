@@ -120,6 +120,7 @@ from llmctl.nodes import (
     save_node,
     test_and_refresh_node,
     toggle_node,
+    update_node,
 )
 from llmctl.notifications import (
     get_notification_bus,
@@ -158,6 +159,7 @@ from llmctl.scheduler import (
     get_clock_settings,
     list_scheduled_runs,
     list_scheduled_tasks,
+    rename_node_slug_in_schedules,
     save_clock_settings,
     schedules_db_path,
     toggle_scheduled_task,
@@ -730,6 +732,49 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_mcp:
                 self._handle_mcp_update(m_mcp.group(1), body)
                 return
+            m_node = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)$", path)
+            if m_node:
+                node_ref = urllib.parse.unquote(m_node.group(1))
+                try:
+                    raw_port = body.get("ssh_port")
+                    saved_node, old_slug, new_slug = update_node(
+                        state.config,
+                        node_ref,
+                        name=str(body["name"]) if "name" in body else None,
+                        api_url=(
+                            str(body["api_url"])
+                            if "api_url" in body
+                            else (str(body["url"]) if "url" in body else None)
+                        ),
+                        api_key=str(body["api_key"]) if "api_key" in body else None,
+                        clear_api_key=bool(body.get("clear_api_key", False)),
+                        ssh_target=str(body["ssh_target"]) if "ssh_target" in body else None,
+                        ssh_port=int(raw_port) if raw_port not in (None, "") else None,
+                    )
+                    if old_slug != new_slug:
+                        rename_node_slug_in_schedules(state.config, old_slug, new_slug)
+                    if body.get("auto_test", True):
+                        saved_node = test_and_refresh_node(state.config, saved_node.id)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                except NodeDuplicateError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": safe_web_error(exc)})
+                    return
+                except (ValueError, TypeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("nodes_updated", node_id=saved_node.id)
+                publish_live_event("models_updated", node_id=saved_node.id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "node": saved_node.to_public_dict(),
+                        "old_slug": old_slug,
+                        "new_slug": new_slug,
+                    },
+                )
+                return
             m_mod = re.match(r"^/api/models/([^/]+)$", path)
             if m_mod:
                 alias = urllib.parse.unquote(m_mod.group(1))
@@ -1187,10 +1232,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/models/presets":
                 managed = list_managed_presets(state.config, check_router=True)
                 loaded_n = sum(1 for m in managed if m.get("router_status") == "loaded")
+                _, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
+                if not node_summaries:
+                    node_summaries = [n.to_public_dict() for n in load_nodes(state.config)]
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "presets": managed,
+                        "nodes": node_summaries,
                         "models_max": state.config.models_max,
                         "loaded_count": loaded_n,
                         "hardware": _compact_hardware_vram(),
@@ -2419,6 +2468,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
 
                 full_reply_parts: list[str] = []
+                saw_thinking = False
+                executed_tools = False
                 max_rounds = 5 if mcp_tools else 1
                 for round_idx in range(max_rounds):
                     if client_disconnected:
@@ -2457,12 +2508,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             or delta.get("reasoning")
                             or delta.get("thinking")
                         )
-                        if (
-                            isinstance(r_tok, str)
-                            and r_tok
-                            and not self._write_sse("thinking", {"text": r_tok})
-                        ):
-                            return
+                        if isinstance(r_tok, str) and r_tok:
+                            saw_thinking = True
+                            if not self._write_sse("thinking", {"text": r_tok}):
+                                return
                         tc_deltas = delta.get("tool_calls")
                         if isinstance(tc_deltas, list):
                             for tc_d in tc_deltas:
@@ -2506,6 +2555,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     ]
                     if not tcalls:
                         break
+                    executed_tools = True
 
                     messages.append(
                         {
@@ -2635,6 +2685,68 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             }
                         )
 
+                # Guarantee a visible final answer (never end with only reasoning & blank body)
+                if not client_disconnected and not _clean_visible_reply("".join(full_reply_parts)):
+                    recovery_msgs = [
+                        *messages,
+                        {
+                            "role": "system",
+                            "content": (
+                                "Responde ahora directamente al usuario con el resultado final "
+                                "claro y visible en su idioma. No dejes la respuesta vacía ni "
+                                "solo en el razonamiento interno."
+                            ),
+                        },
+                    ]
+                    rec_payload: dict[str, Any] = {
+                        "model": infer_model,
+                        "messages": recovery_msgs,
+                        "stream": True,
+                    }
+                    if custom_temp is not None:
+                        rec_payload["temperature"] = custom_temp
+                    with contextlib.suppress(HttpError, OSError, ValueError):
+                        for chunk in stream_sse_json(
+                            infer_cfg.chat_completions_url,
+                            payload=rec_payload,
+                            token=infer_cfg.api_key,
+                            timeout=120.0,
+                            cancel_check=_is_client_gone,
+                        ):
+                            choices = chunk.get("choices")
+                            if not isinstance(choices, list) or not choices:
+                                continue
+                            choice0 = choices[0] if isinstance(choices[0], dict) else {}
+                            delta = choice0.get("delta") or choice0.get("message")
+                            if not isinstance(delta, dict):
+                                continue
+                            c_tok = delta.get("content")
+                            if isinstance(c_tok, str) and c_tok:
+                                full_reply_parts.append(c_tok)
+                                if not self._write_sse("token", {"text": c_tok}):
+                                    return
+
+                if not client_disconnected and not _clean_visible_reply("".join(full_reply_parts)):
+                    if executed_tools:
+                        fallback_msg = (
+                            "⚠️ Se ejecutaron las herramientas solicitadas, pero el modelo no "
+                            "emitió texto final visible. Pulsa **Regenerar** para obtener la "
+                            "respuesta."
+                        )
+                    elif saw_thinking:
+                        fallback_msg = (
+                            "⚠️ El modelo completó el razonamiento sin emitir una respuesta "
+                            "visible. Pulsa **Regenerar** o reformula la petición."
+                        )
+                    else:
+                        fallback_msg = (
+                            "⚠️ El modelo no devolvió contenido visible. Pulsa **Regenerar** "
+                            "para reintentar."
+                        )
+                    full_reply_parts.append(fallback_msg)
+                    if not self._write_sse("token", {"text": fallback_msg}):
+                        return
+
                 self._write_sse("done", {"ok": True})
                 if not ephemeral and last_user_plain.strip():
                     reply_text = _clean_visible_reply("".join(full_reply_parts))
@@ -2676,6 +2788,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     custom_cron=custom_cron,
                     run_date=run_date,
                 )
+                raw_model = body.get("model")
+                eff_model = str(raw_model).strip() if raw_model is not None else state.default_model
                 task = create_scheduled_task(
                     state.config,
                     title=str(body.get("title") or ""),
@@ -2683,10 +2797,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     schedule_expr=expr,
                     schedule_label=label,
                     mode="chat",
-                    model=str(body.get("model") or state.default_model),
+                    model=eff_model,
                     rigor_level=3,
                     depth="quick",
                     max_runs=int(body.get("max_runs") or 50),
+                    offline_policy=str(body.get("offline_policy") or "fallback"),
+                    fallback_model=str(body.get("fallback_model") or ""),
                 )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

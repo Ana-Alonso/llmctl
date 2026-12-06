@@ -465,6 +465,18 @@
               <label>Modelo</label>
               <select class="clean-select" id="schedModel"></select>
             </div>
+            <div class="field" id="schedOfflinePolicyField" style="display:none">
+              <label>Si el nodo está apagado</label>
+              <select class="clean-select" id="schedOfflinePolicy">
+                <option value="fallback">Usar modelo del servidor (respaldo)</option>
+                <option value="defer">Esperar a que se encienda el nodo</option>
+                <option value="skip">Omitir esta ejecución</option>
+              </select>
+            </div>
+            <div class="field" id="schedFallbackModelField" style="display:none">
+              <label>Modelo de respaldo (servidor)</label>
+              <select class="clean-select" id="schedFallbackModel"></select>
+            </div>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;">
             <button class="btn btn-primary" id="saveSchedBtn">Guardar tarea programada</button>
@@ -858,8 +870,8 @@
               <input class="clean-input" id="nodeUrlInput" placeholder="http://127.0.0.1:18081 o http://192.168.1.50:8081" />
             </div>
             <div class="field">
-              <label>API Key Bearer (opcional)</label>
-              <input class="clean-input" id="nodeKeyInput" type="password" placeholder="tu-api-key-opcional" />
+              <label>API Key Bearer (opcional — solo si el nodo usa --api-key)</label>
+              <input class="clean-input" id="nodeKeyInput" type="password" placeholder="Vacío si tu nodo no exige clave" />
             </div>
             <div class="field">
               <label>SSH para rutas mixtas @nodo:/ruta (opcional)</label>
@@ -930,6 +942,14 @@
           <span class="count-pill" id="modelsManageCount">0</span>
         </div>
         <div id="modelsManageList"></div>
+
+        <div id="modelsNodesSection" style="display:none;margin-top:20px;">
+          <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
+            <span>Modelos en nodos híbridos</span>
+            <button type="button" class="btn btn-sm" id="openNodesFromModelsBtn">Gestionar nodos</button>
+          </div>
+          <div id="modelsNodesList"></div>
+        </div>
       </div>
     </section>
 
