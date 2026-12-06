@@ -170,6 +170,12 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
+from llmctl.slash_commands import (
+    delete_custom_slash_command,
+    expand_custom_slash_command,
+    load_custom_slash_commands,
+    save_custom_slash_command,
+)
 from llmctl.telegram_bot import (
     TelegramAssistantDaemon,
     get_active_telegram_status,
@@ -864,6 +870,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/commands":
+                cmds = [c.to_dict() for c in load_custom_slash_commands(state.config)]
+                self._send_json(HTTPStatus.OK, {"commands": cmds})
+                return
+
             if path == "/api/vram":
                 hw = _compact_hardware_vram()
                 reachable, rows = list_router_models(state.config, timeout=1.5)
@@ -1326,6 +1337,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 removed = state.delete_attachment(m_att.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_cmd = re.match(r"^/api/commands/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_cmd:
+                name = urllib.parse.unquote(m_cmd.group(1))
+                removed = delete_custom_slash_command(state.config, name)
+                if not removed:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Comando no encontrado"})
+                    return
+                publish_live_event("commands_updated", name=name)
+                self._send_json(HTTPStatus.OK, {"deleted": True, "name": name})
+                return
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
             if m_srun_del:
                 removed = delete_scheduled_run(state.config, int(m_srun_del.group(1)))
@@ -1490,6 +1511,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 publish_live_event("models_updated", models_max=res["models_max"])
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/commands":
+                try:
+                    saved_cmd = save_custom_slash_command(
+                        state.config,
+                        name=str(body.get("name") or ""),
+                        description=str(body.get("description") or ""),
+                        prompt_template=str(body.get("prompt_template") or ""),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                publish_live_event("commands_updated", name=saved_cmd.name)
+                self._send_json(HTTPStatus.OK, {"command": saved_cmd.to_dict()})
                 return
 
             if path == "/api/attachments/extract":
@@ -2281,6 +2317,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     messages[-1]["content"] = parts
                 else:
                     messages[-1]["content"] = combined
+
+            # Expand user-defined custom `/` slash command if matched
+            matched_custom_cmd, expanded_custom_prompt = expand_custom_slash_command(
+                state.config, last_user_plain
+            )
+            if matched_custom_cmd is not None:
+                for m in reversed(messages):
+                    if m.get("role") == "user":
+                        if isinstance(m.get("content"), str):
+                            m["content"] = expanded_custom_prompt
+                        break
+                last_user_plain = expanded_custom_prompt
 
             use_mcps = bool(body.get("use_mcps", True))
             mcp_servers = load_mcp_servers(state.config) if use_mcps else []

@@ -47,6 +47,7 @@ from llmctl.mcp_client import (
 from llmctl.notifications import load_notification_settings, publish_live_event, send_telegram_reply
 from llmctl.scheduler import format_clock_context, list_scheduled_tasks
 from llmctl.service.base import list_router_models, load_model_via_api, unload_model_via_api
+from llmctl.slash_commands import expand_custom_slash_command, load_custom_slash_commands
 
 _THINK_RE = re.compile(
     r"<(?:think|thought|thinking|reasoning)>[\s\S]*?</(?:think|thought|thinking|reasoning)>\s*"
@@ -381,7 +382,8 @@ def handle_telegram_command(
             lines
         )
 
-    # Natural language assistant mode (Google Mini style)
+    # Natural language assistant mode (Google Mini style) + custom `/` commands
+    _matched_cmd, effective_prompt = expand_custom_slash_command(config, clean_text)
     model_alias = _select_target_model(info, default_model)
     if not model_alias:
         return (
@@ -393,7 +395,7 @@ def handle_telegram_command(
     mcp_servers = load_mcp_servers(config)
     routed_mcp_tools, mcp_dispatch, all_mcp_tools_by_name, catalog_hint = route_mcp_tools(
         mcp_servers,
-        clean_text,
+        effective_prompt,
         top_k=10,
     )
     tools = [*build_builtin_assistant_tools(), *routed_mcp_tools]
@@ -420,7 +422,7 @@ def handle_telegram_command(
             content = str(turn.get("content") or "").strip()
             if role in {"user", "assistant"} and content:
                 chat_messages.append({"role": role, "content": content})
-    chat_messages.append({"role": "user", "content": clean_text})
+    chat_messages.append({"role": "user", "content": effective_prompt})
 
     final_answer = ""
     for _round in range(4):
@@ -549,13 +551,28 @@ def _telegram_api_call(
     return data if isinstance(data, dict) else {}
 
 
-def register_telegram_commands(bot_token: str, *, timeout: float = 6.0) -> bool:
-    """Register native `/` quick commands menu in Telegram via `setMyCommands`."""
+def register_telegram_commands(
+    bot_token: str,
+    *,
+    config: AppConfig | None = None,
+    timeout: float = 6.0,
+) -> bool:
+    """Register native `/` quick commands menu (plus custom commands) via `setMyCommands`."""
+    commands = list(TELEGRAM_BOT_COMMANDS)
+    if config is not None:
+        seen = {c["command"] for c in commands}
+        for custom in load_custom_slash_commands(config):
+            tg_cmd = custom.name.replace("-", "_")[:32]
+            if tg_cmd and tg_cmd not in seen and len(commands) < 80:
+                seen.add(tg_cmd)
+                commands.append(
+                    {"command": tg_cmd, "description": (custom.description or custom.name)[:256]}
+                )
     try:
         data = _telegram_api_call(
             bot_token,
             "setMyCommands",
-            payload={"commands": TELEGRAM_BOT_COMMANDS},
+            payload={"commands": commands},
             timeout=timeout,
         )
         return bool(data.get("ok"))
@@ -1016,7 +1033,7 @@ class TelegramAssistantDaemon:
                         if uname:
                             with self._status_lock:
                                 self._bot_username = uname
-                    register_telegram_commands(token, timeout=6.0)
+                    register_telegram_commands(token, config=self._config, timeout=6.0)
                     try:
                         initial = fetch_telegram_updates(token, offset=0, poll_timeout=0)
                     except urllib.error.HTTPError as exc:

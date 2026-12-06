@@ -56,6 +56,7 @@ class StateWatcherDaemon:
             ("schedules_db", cfg_dir / "schedules.db", "schedule_updated"),
             ("clock_json", st_dir / "clock.json", "schedule_updated"),
             ("user_memory", st_dir / "user_memory.json", "memory_updated"),
+            ("slash_commands", cfg_dir / "slash_commands.json", "commands_updated"),
         ]
 
     def _snapshot_files(self) -> dict[str, tuple[int, int]]:

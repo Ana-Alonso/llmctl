@@ -78,12 +78,12 @@
           <span class="count-pill" id="schedCount">0</span>
         </span>
       </button>
-      <button class="nav-btn" id="navTelegram" type="button" title="Abrir configuración y estado del Asistente de Telegram">
+      <button class="nav-btn" id="navNotifications" data-view="notifications" title="Configurar avisos del navegador, Telegram Bot y Discord">
         <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>
-          <span>Telegram Bot</span>
+          <svg class="ic" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>Gestión de notificaciones</span>
         </span>
-        <span class="count-pill" id="tgNavStatus">OFF</span>
+        <span class="count-pill" id="notifNavStatus">OFF</span>
       </button>
       <button class="nav-btn" id="navMcps" data-view="mcps">
         <span class="nav-btn-left">
@@ -471,21 +471,38 @@
           </div>
         </div>
 
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Sugerencias</span></div>
+        <div class="sug-list" id="schedSuggestions"></div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Mis tareas programadas</span></div>
+        <div id="schedList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 2B: GESTIÓN DE NOTIFICACIONES -->
+    <section class="view-panel" id="notificationsView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Gestión de notificaciones</h1>
+            <p>Configura los avisos del navegador, el asistente conversacional de <strong>Telegram</strong> (modo Google Mini) y webhooks de <strong>Discord</strong>.</p>
+          </div>
+        </div>
+
         <div class="card" id="notifCard">
           <div class="card-title">
-            <span>Avisos al ejecutarse (Navegador, Telegram, Discord)</span>
-            <button type="button" class="btn btn-sm" id="toggleNotifFormBtn">Configurar</button>
+            <span>Estado de canales</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-soft);" id="notifSummaryBar">
             <span class="tag-soft" id="notifPushBadge">Navegador: pendiente</span>
             <span class="tag-soft" id="notifTgBadge">Telegram: inactivo</span>
             <span class="tag-soft" id="notifDcBadge">Discord: inactivo</span>
           </div>
-          <div id="notifFormBody" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <div id="notifFormBody" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
               <div>
-                <div style="font-size:13px;font-weight:500;">Notificaciones Push del navegador</div>
-                <div style="font-size:11.5px;color:var(--muted);">Aviso nativo del sistema operativo cuando termina una tarea programada.</div>
+                <div style="font-size:13.5px;font-weight:500;">Notificaciones Push del navegador</div>
+                <div style="font-size:12px;color:var(--muted);">Aviso nativo del sistema operativo cuando termina una tarea programada.</div>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <label class="switch"><input type="checkbox" id="notifPushChk" checked /><span class="slider"></span></label>
@@ -494,10 +511,10 @@
               </div>
             </div>
 
-            <div style="padding-top:12px;border-top:1px solid var(--border);margin-bottom:14px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div style="padding-top:14px;border-top:1px solid var(--border);margin-bottom:16px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span style="font-size:13px;font-weight:500;">Telegram Bot (Asistente + Avisos)</span>
+                  <span style="font-size:13.5px;font-weight:500;">Telegram Bot (Asistente + Avisos)</span>
                   <span class="tag-soft" id="notifTgLivePill" style="display:none;"></span>
                   <a id="notifTgBotLink" class="btn btn-sm" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;">Abrir bot en Telegram</a>
                 </div>
@@ -519,16 +536,16 @@
               </div>
               <label class="chk-label" style="margin-top:10px;">
                 <input type="checkbox" id="notifTgAssistantChk" checked />
-                <span>Activar conversación y comandos por Telegram (modo Google Mini: /status, /models, /tasks, /mcps, /nueva, crear tareas/MCPs y memoria de charla)</span>
+                <span>Activar conversación y comandos por Telegram (modo Google Mini: /status, /models, /tasks, /mcps, /nueva, comandos personalizados y memoria sincronizada)</span>
               </label>
               <div id="notifTgHelpHint" style="font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.45;">
                 1) Crea tu bot con <strong>@BotFather</strong> y pega el token · 2) Envíale <code>/start</code> en Telegram y pulsa <strong>Detectar Chat ID</strong> · 3) Activa el interruptor y guarda.
               </div>
             </div>
 
-            <div style="padding-top:12px;border-top:1px solid var(--border);">
+            <div style="padding-top:14px;border-top:1px solid var(--border);">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                <span style="font-size:13px;font-weight:500;">Discord Webhook</span>
+                <span style="font-size:13.5px;font-weight:500;">Discord Webhook</span>
                 <div style="display:flex;align-items:center;gap:8px;">
                   <label class="switch"><input type="checkbox" id="notifDcChk" /><span class="slider"></span></label>
                   <button type="button" class="btn btn-sm" id="testDcBtn">Probar Discord</button>
@@ -540,17 +557,11 @@
               </div>
             </div>
 
-            <div style="margin-top:14px;display:flex;justify-content:flex-end;">
-              <button type="button" class="btn btn-primary" id="saveNotifBtn">Guardar avisos</button>
+            <div style="margin-top:16px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn btn-primary" id="saveNotifBtn">Guardar notificaciones</button>
             </div>
           </div>
         </div>
-
-        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Sugerencias</span></div>
-        <div class="sug-list" id="schedSuggestions"></div>
-
-        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Mis tareas programadas</span></div>
-        <div id="schedList"></div>
       </div>
     </section>
 

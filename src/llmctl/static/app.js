@@ -78,6 +78,7 @@ const state = {
   notifEs: null,
   mcpServers: [],
   mcpCatalog: [],
+  customCommands: [],
   mcpCatFilter: 'all',
   mcpTransport: 'stdio',
   expandedMcpTools: {},
@@ -245,6 +246,7 @@ function switchView(view) {
   $('chatView').classList.toggle('active', view === 'chat');
   $('modelsView').classList.toggle('active', view === 'models');
   $('scheduledView').classList.toggle('active', view === 'scheduled');
+  $('notificationsView')?.classList.toggle('active', view === 'notifications');
   $('mcpsView').classList.toggle('active', view === 'mcps');
   $('projectView').classList.toggle('active', view === 'project');
   $('memoryView').classList.toggle('active', view === 'memory');
@@ -259,8 +261,8 @@ function switchView(view) {
   if (view === 'scheduled') {
     $('schedNotifDot')?.classList.remove('show');
     loadSchedules();
-    loadNotifications();
   }
+  if (view === 'notifications') loadNotifications();
   if (view === 'mcps') loadMcps();
   if (view === 'nodes') loadNodes();
   if (view === 'memory') loadMemory();
@@ -2172,16 +2174,17 @@ function renderNotificationBadges() {
       tgLink.style.display = 'none';
     }
   }
-  const tgNav = $('tgNavStatus');
-  if (tgNav) {
-    tgNav.textContent = tgOk && tgSt.running && tgSt.last_poll_ok ? 'ON' : (tgOk ? 'OK' : 'OFF');
-    tgNav.classList.toggle('ok', Boolean(tgOk && !tgSt.last_error));
-  }
   const dcOk = Boolean(n.discord_enabled && n.discord_has_webhook);
   const dcB = $('notifDcBadge');
   if (dcB) {
     dcB.className = `tag-soft ${dcOk ? 'ok' : ''}`;
     dcB.textContent = dcOk ? 'Discord: conectado' : 'Discord: inactivo';
+  }
+  const notifNav = $('notifNavStatus');
+  if (notifNav) {
+    const anyActive = Boolean(tgOk || dcOk || pushOk);
+    notifNav.textContent = (tgOk && tgSt.running && tgSt.last_poll_ok) ? 'ON' : (anyActive ? 'OK' : 'OFF');
+    notifNav.classList.toggle('ok', Boolean(anyActive && !tgSt.last_error));
   }
 }
 
@@ -2234,6 +2237,8 @@ function syncActiveViewLive() {
     scheduleLiveRefresh('models', () => loadManagedModels(), 100);
   } else if (state.activeView === 'scheduled') {
     scheduleLiveRefresh('scheduled', () => loadSchedules(), 100);
+  } else if (state.activeView === 'notifications') {
+    scheduleLiveRefresh('notifications', () => loadNotifications(), 100);
   } else if (state.activeView === 'mcps') {
     scheduleLiveRefresh('mcps', () => loadMcps(), 100);
   } else if (state.activeView === 'nodes') {
@@ -2334,6 +2339,9 @@ function connectNotificationStream() {
     });
     es.addEventListener('mcp_updated', () => {
       scheduleLiveRefresh('mcps', () => loadMcps(), 120);
+    });
+    es.addEventListener('commands_updated', () => {
+      scheduleLiveRefresh('commands', () => loadCustomCommands(), 100);
     });
     es.addEventListener('nodes_updated', () => {
       scheduleLiveRefresh('nodes', () => {
@@ -3113,7 +3121,17 @@ async function openProjectWorkspace(projectId) {
   }
 }
 
-/* Slash `/` Command Autocomplete (/learn + general MCP connectors) */
+/* Slash `/` Command Autocomplete (/learn + custom commands + general MCP connectors) */
+async function loadCustomCommands() {
+  try {
+    const r = await fetch('/api/commands');
+    if (!r.ok) return;
+    const d = await r.json();
+    state.customCommands = Array.isArray(d.commands) ? d.commands : [];
+    if (state.slashOpen) updateSlashMenu();
+  } catch (_) {}
+}
+
 function buildSlashCandidates(query) {
   const q = String(query || '').toLowerCase();
   const out = [
@@ -3122,6 +3140,14 @@ function buildSlashCandidates(query) {
       desc: 'Guardar un recuerdo en tu memoria personal (/learn <dato> o /learn)',
     },
   ];
+  for (const c of (state.customCommands || [])) {
+    if (!c || !c.name) continue;
+    out.push({
+      cmd: `/${c.name}`,
+      desc: c.description || `Comando personalizado /${c.name}`,
+      custom: true,
+    });
+  }
   const activeMcps = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected' && s.slug);
   for (const s of activeMcps) {
     const cnt = s.tool_count || (s.tools || []).length;
@@ -3130,10 +3156,10 @@ function buildSlashCandidates(query) {
       desc: `${s.name} · ${cnt} ${cnt === 1 ? 'herramienta' : 'herramientas'} (el modelo decide)`,
     });
   }
-  if (!q || q === '/') return out.slice(0, 14);
+  if (!q || q === '/') return out.slice(0, 18);
   return out.filter(item =>
     item.cmd.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q.slice(1))
-  ).slice(0, 14);
+  ).slice(0, 18);
 }
 
 function closeSlashMenu() {
@@ -3158,7 +3184,7 @@ function renderSlashMenu() {
   menu.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'slash-head';
-  head.innerHTML = '<span>Comandos (/learn y conectores MCP)</span><span>Tab / Enter</span>';
+  head.innerHTML = '<span>Comandos (/learn, personalizados y MCP)</span><span>Tab / Enter</span>';
   menu.appendChild(head);
   if (!state.slashItems.length) {
     const empty = document.createElement('div');
@@ -3558,6 +3584,7 @@ async function init() {
   loadHistory();
   loadSchedules();
   loadNotifications();
+  loadCustomCommands();
   loadMcps();
   loadNodes();
   loadMemory();
@@ -3655,16 +3682,6 @@ for (const navBtn of document.querySelectorAll('.nav-btn[data-view]')) {
     const view = navBtn.dataset.view;
     if (view === 'chat') resetToEmptyState({ keepProject: false });
     else if (view) switchView(view);
-  };
-}
-if ($('navTelegram')) {
-  $('navTelegram').onclick = async () => {
-    switchView('scheduled');
-    await loadNotifications();
-    const box = $('notifFormBody');
-    if (box) box.style.display = 'block';
-    if ($('toggleNotifFormBtn')) $('toggleNotifFormBtn').textContent = 'Ocultar';
-    setTimeout(() => $('notifCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
 }
 if ($('mcpCatalogSearch')) {
@@ -4009,12 +4026,14 @@ window.addEventListener('resize', () => {
   if (!isMobileViewport()) $('sbBackdrop').classList.remove('open');
 });
 
-$('toggleNotifFormBtn').onclick = () => {
-  const box = $('notifFormBody');
-  const open = box.style.display === 'none';
-  box.style.display = open ? 'block' : 'none';
-  $('toggleNotifFormBtn').textContent = open ? 'Ocultar' : 'Configurar';
-};
+if ($('toggleNotifFormBtn')) {
+  $('toggleNotifFormBtn').onclick = () => {
+    const box = $('notifFormBody');
+    const open = box.style.display === 'none';
+    box.style.display = open ? 'block' : 'none';
+    $('toggleNotifFormBtn').textContent = open ? 'Ocultar' : 'Configurar';
+  };
+}
 $('reqPushPermBtn').onclick = async () => {
   if (!('Notification' in window)) return showToast('Tu navegador no soporta Notification API', 'err');
   const perm = await Notification.requestPermission();
