@@ -42,12 +42,20 @@ from llmctl.notifications import load_notification_settings, send_telegram_reply
 from llmctl.scheduler import format_clock_context, list_scheduled_tasks
 from llmctl.service.base import list_router_models, load_model_via_api, unload_model_via_api
 
-_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+_THINK_RE = re.compile(
+    r"<(?:think|thought|thinking|reasoning)>[\s\S]*?</(?:think|thought|thinking|reasoning)>\s*"
+    r"|<\|channel>thought[\s\S]*?<channel\|>\s*"
+    r"|<\|thought\|>[\s\S]*?<\|/thought\|>\s*",
+    re.IGNORECASE,
+)
+_ORPHAN_THINK_RE = re.compile(r"^[\s\S]*?</(?:think|thought|thinking|reasoning)>\s*", re.IGNORECASE)
 _BOT_TOKEN_RE = re.compile(r"^[0-9]{5,15}:[A-Za-z0-9_-]{20,80}$")
 
 
 def _strip_think_tags(text: str) -> str:
-    return _THINK_RE.sub("", text).strip()
+    cleaned = _THINK_RE.sub("", text)
+    cleaned = _ORPHAN_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def _telegram_api_base(bot_token: str) -> str:
@@ -278,8 +286,10 @@ def handle_telegram_command(
 
     sys_prompt = (
         "Eres el asistente local privado de llmctl respondiendo por Telegram en modo "
-        "comandos rápidos (estilo Google Mini). Responde de forma clara, concisa y directa "
-        "en español (o en el idioma del usuario).\n\n"
+        "comandos rápidos (estilo Google Mini). Razona y responde siempre en el mismo idioma "
+        "que el usuario (en español natural, gramaticalmente correcto, con tildes y formato "
+        "limpio si te escribe en español), de forma clara, concisa y sin incluir razonamiento "
+        "interno en la respuesta.\n\n"
         f"{format_clock_context(config)}\n\n"
         f"{assistant_tools_system_hint()}" + (f"\n\n{catalog_hint}" if catalog_hint else "")
     )

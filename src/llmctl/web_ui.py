@@ -271,6 +271,34 @@ def _same_listen_endpoint(host: str, port: int, upstream_url: str) -> bool:
     return up_host in LOOPBACK_HOSTS and listen_host in LOOPBACK_HOSTS
 
 
+_CHAT_QUALITY_SYSTEM_PROMPT = (
+    "Responde siempre en el mismo idioma en el que te escribe el usuario. Si te habla en "
+    "español, razona y responde en español natural, gramaticalmente correcto, con buena "
+    "ortografía, tildes y puntuación, evitando anglicismos o traducciones literales del inglés. "
+    "Formatea la respuesta en Markdown limpio y legible (párrafos claros, listas, tablas o "
+    "bloques de código cuando aporten valor) y nunca incluyas tu razonamiento interno ni "
+    "etiquetas de pensamiento dentro de la respuesta visible."
+)
+
+_INLINE_THINK_RE = re.compile(
+    r"<(?:think|thought|thinking|reasoning)>[\s\S]*?</(?:think|thought|thinking|reasoning)>\s*"
+    r"|<\|channel>thought[\s\S]*?<channel\|>\s*"
+    r"|<\|thought\|>[\s\S]*?<\|/thought\|>\s*",
+    re.IGNORECASE,
+)
+_ORPHAN_THINK_END_RE = re.compile(
+    r"^[\s\S]*?</(?:think|thought|thinking|reasoning)>\s*",
+    re.IGNORECASE,
+)
+
+
+def _clean_visible_reply(text: str) -> str:
+    """Strip any inline reasoning/thinking tags from visible assistant replies."""
+    cleaned = _INLINE_THINK_RE.sub("", text)
+    cleaned = _ORPHAN_THINK_END_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _safe_download_filename(stem: str, ext: str) -> str:
     clean = re.sub(r"[^A-Za-z0-9._-]+", "-", stem.strip()).strip("-.")[:64]
     return f"{clean or 'llmctl-research'}.{ext.lstrip('.')}"
@@ -2008,10 +2036,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 with contextlib.suppress(TypeError, ValueError):
                     custom_temp = max(0.0, min(2.0, float(raw_temp)))
 
-            # Inject current server clock (on non-ephemeral chats or assistant/project contexts),
-            # custom session prompt, project RAG, and user memory
+            # Inject language/formatting guidance & current server clock (on non-ephemeral chats
+            # or assistant/project contexts), custom session prompt, project RAG, and user memory
             sys_blocks: list[str] = []
             if not ephemeral or project_id or custom_sys or should_enable_assistant_tools(messages):
+                sys_blocks.append(_CHAT_QUALITY_SYSTEM_PROMPT)
                 sys_blocks.append(format_clock_context(state.config))
             if custom_sys:
                 sys_blocks.append(custom_sys[:4000])
@@ -2197,7 +2226,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         delta = choice0.get("delta") or choice0.get("message")
                         if not isinstance(delta, dict):
                             continue
-                        r_tok = delta.get("reasoning_content")
+                        r_tok = (
+                            delta.get("reasoning_content")
+                            or delta.get("reasoning")
+                            or delta.get("thinking")
+                        )
                         if (
                             isinstance(r_tok, str)
                             and r_tok
@@ -2378,7 +2411,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
                 self._write_sse("done", {"ok": True})
                 if not ephemeral and last_user_plain.strip():
-                    reply_text = "".join(full_reply_parts)
+                    reply_text = _clean_visible_reply("".join(full_reply_parts))
 
                     def _learn_bg() -> None:
                         if conv_id and get_web_conversation(state.config, conv_id) is None:

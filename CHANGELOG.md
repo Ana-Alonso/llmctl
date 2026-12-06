@@ -2,6 +2,19 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.21.1] - 2026-12-06
+
+### Fixed
+- **Always-Collapsed Model Reasoning Across All Formats (`web_ui.py`, `telegram_bot.py`, `static/app.js`, `static/styles.css`)**:
+  - Routed `delta.reasoning_content`, `delta.reasoning`, and `delta.thinking` exclusively to the collapsed `Razonamiento` toggle (never expanded by default and never shown directly in the chat body).
+  - Upgraded `splitThinkBlocks` and backend sanitization to extract `<think>`, `<thought>`, `<thinking>`, `<reasoning>`, `<|channel>thought...<channel|>`, unclosed streaming tags, and orphan `</think>` prefixes cleanly before rendering, persisting, copying, or exporting.
+- **Language Consistency & Grammatical Quality (`web_ui.py`, `telegram_bot.py`)**:
+  - Added clear system guidance enforcing same-language reasoning and responses (natural grammar, orthography, accents, and clean Markdown formatting without English thinking leakage).
+
+### Changed
+- **Highlighted "Nueva conversación" CTA (`static/index.html`, `static/styles.css`)**:
+  - Styled `#navChat` with a prominent primary accent CTA button and icon badge at the top of the sidebar in both dark and light themes.
+
 ## [0.21.0] - 2026-12-06
 
 ### Added
