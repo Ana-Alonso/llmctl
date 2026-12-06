@@ -2,6 +2,18 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.22.0] - 2026-12-06
+
+### Added
+- **Duplicate Model Prevention Across Web UI & CLI (`presets.py`, `hf.py`, `web_models.py`, `web_ui.py`, `static/app.js`)**:
+  - Added `PresetDuplicateError` and `find_duplicate_preset` checking case-insensitive alias, normalized Hugging Face repo/quant/file, and resolved local `.gguf` paths before downloading or adding.
+  - CLI commands (`llmctl add`, `llmctl hf add`, `llmctl get`) abort immediately without re-downloading duplicates; Web UI HF search marks existing models with disabled **Ya añadido** buttons and `POST /api/models/add` returns `409 Conflict`.
+- **Hardware-Aware Model Edit Validators (`web_models.py`, `web_ui.py`, `static/app.js`, `static/styles.css`)**:
+  - Added `compute_hardware_edit_limits` and `validate_preset_options_for_hardware` validating `ctx-size`, `n-gpu-layers` (enforcing `0` on CPU-only hosts), `threads` (capped to host CPU threads), `batch-size`/`ubatch-size`, `temp`, `top-p`, `top-k`, `flash-attn`, and `cache-type-k/v` both in `PUT /api/models/<alias>` and live in the Web UI inline editor.
+- **Auto-Tune Status Detection & Parallel Slot Controls (`web_models.py`, `web_ui.py`, `static/app.js`)**:
+  - Exposed `is_tuned`, `models_max`, `loaded_count`, and `hardware_limits` in `GET /api/models/presets`.
+  - In **Modelos**, loaded presets switch **Cargar** to **Descargar**, unloaded presets gray out/disable **Cargar** once `models_max` parallel slots are filled, and already-tuned presets disable **Auto-tune** as **Auto-tuneado ✓** until parameters are edited.
+
 ## [0.21.1] - 2026-12-06
 
 ### Fixed

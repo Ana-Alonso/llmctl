@@ -141,6 +141,82 @@ def get_preset(ini_path: Path, alias: str) -> Preset | None:
     return None
 
 
+class PresetDuplicateError(ValueError):
+    """Raised when attempting to add a model preset whose alias or source already exists."""
+
+    def __init__(self, message: str, *, existing: Preset, reason: str) -> None:
+        super().__init__(message)
+        self.existing = existing
+        self.reason = reason
+
+
+def _normalize_hf_spec(hf_repo: str, hf_file: str = "") -> tuple[str, str, str]:
+    clean = hf_repo.strip()
+    if clean.lower().startswith("hf:"):
+        clean = clean[3:].strip()
+    if ":" in clean:
+        base, tag = clean.split(":", 1)
+    else:
+        base, tag = clean, ""
+    return base.strip().lower(), tag.strip().lower(), hf_file.strip().lower()
+
+
+def _normalize_local_path(raw: str) -> str:
+    clean = raw.strip()
+    if not clean:
+        return ""
+    expanded = os.path.expanduser(clean)
+    try:
+        resolved = os.path.realpath(expanded)
+    except OSError:
+        resolved = expanded
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def find_duplicate_preset(
+    ini_path: Path,
+    *,
+    name: str = "",
+    hf_repo: str = "",
+    hf_file: str | None = None,
+    model_path: str | None = None,
+) -> tuple[Preset, str] | None:
+    """Return `(existing_preset, reason)` if alias, HF source, or local path is already added."""
+    if not ini_path.is_file():
+        return None
+    clean_name = name.strip().lower()
+    cand_base, cand_tag, cand_file = _normalize_hf_spec(hf_repo, hf_file or "")
+    cand_local = _normalize_local_path(model_path or "")
+
+    for existing in list_presets(ini_path):
+        if clean_name and existing.name.strip().lower() == clean_name:
+            return existing, "alias"
+
+        if cand_base and existing.hf_repo.strip():
+            ex_base, ex_tag, ex_file = _normalize_hf_spec(existing.hf_repo, existing.hf_file)
+            if ex_base == cand_base:
+                cand_has_qual = bool(cand_tag or cand_file)
+                ex_has_qual = bool(ex_tag or ex_file)
+                if not cand_has_qual or not ex_has_qual:
+                    return existing, "hf_repo"
+                if (cand_tag == ex_tag) and (cand_file == ex_file):
+                    return existing, "hf_repo"
+                # Same filename specified via :tag on one side and hf-file on the other
+                if cand_file and ex_tag and cand_file == ex_tag:
+                    return existing, "hf_repo"
+                if ex_file and cand_tag and ex_file == cand_tag:
+                    return existing, "hf_repo"
+
+        if (
+            cand_local
+            and existing.model_path.strip()
+            and _normalize_local_path(existing.model_path) == cand_local
+        ):
+            return existing, "model_path"
+
+    return None
+
+
 def add_preset(
     ini_path: Path,
     name: str,
@@ -160,10 +236,28 @@ def add_preset(
         raise ValueError("Se requiere 'hf_repo' o 'model_path' para crear el preset.")
 
     ensure_ini(ini_path)
+    dup = find_duplicate_preset(
+        ini_path,
+        name=clean_name,
+        hf_repo=hf_repo,
+        hf_file=hf_file,
+        model_path=model_path,
+    )
+    if dup is not None:
+        existing, reason = dup
+        if reason == "alias":
+            raise PresetDuplicateError(
+                f"El preset [{existing.name}] ya existe en {ini_path}.",
+                existing=existing,
+                reason=reason,
+            )
+        src_desc = existing.hf_repo or existing.model_path
+        raise PresetDuplicateError(
+            f"Este modelo ya está añadido como [{existing.name}] ({src_desc}).",
+            existing=existing,
+            reason=reason,
+        )
     existing_text = ini_path.read_text(encoding="utf-8", errors="replace")
-    sections = parse_sections(existing_text)
-    if any(sec_name == clean_name for sec_name, _ in sections):
-        raise ValueError(f"El preset [{clean_name}] ya existe en {ini_path}.")
 
     block_lines = [f"[{clean_name}]\n"]
     if model_path and model_path.strip():

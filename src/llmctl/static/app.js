@@ -4141,10 +4141,58 @@ async function loadManagedModels() {
     if (!r.ok) return;
     const d = await r.json();
     state.managedPresets = d.presets || [];
+    state.modelsMax = Math.max(1, Number(d.models_max || state.cfg?.models_max || 1));
+    if (d.hardware_limits) state.hardwareLimits = d.hardware_limits;
     if ($('modelsManageCount')) $('modelsManageCount').textContent = String(state.managedPresets.length);
     if ($('modelsNavCount')) $('modelsNavCount').textContent = String(state.managedPresets.length);
     renderManagedModels();
   } catch (_) {}
+}
+
+function validateModelEditValues(vals, lim) {
+  const errs = {};
+  const minCtx = Number(lim?.min_ctx_size ?? 256);
+  const maxCtx = Number(lim?.max_ctx_size ?? 65536);
+  const hasGpu = lim ? Boolean(lim.has_gpu) : true;
+  const minNgl = hasGpu ? Number(lim?.min_ngl ?? -1) : 0;
+  const maxNgl = hasGpu ? Number(lim?.max_ngl ?? 999) : 0;
+  const maxThr = Number(lim?.max_threads ?? 64);
+  const allowedKv = Array.isArray(lim?.allowed_kv_types) && lim.allowed_kv_types.length
+    ? lim.allowed_kv_types
+    : ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'];
+
+  if (vals.ctx !== '') {
+    const n = Number(vals.ctx);
+    if (!Number.isInteger(n) || n < minCtx || n > maxCtx) {
+      errs.ctx = `ctx-size debe ser un entero entre ${minCtx} y ${maxCtx} para este hardware.`;
+    }
+  }
+  if (vals.ngl !== '') {
+    const n = Number(vals.ngl);
+    if (!Number.isInteger(n)) {
+      errs.ngl = 'n-gpu-layers debe ser un número entero.';
+    } else if (!hasGpu && n !== 0) {
+      errs.ngl = 'Sin GPU dedicada: n-gpu-layers debe ser 0.';
+    } else if (n < minNgl || n > maxNgl) {
+      errs.ngl = `n-gpu-layers debe estar entre ${minNgl} y ${maxNgl}.`;
+    }
+  }
+  if (vals.temp !== '') {
+    const n = Number(vals.temp);
+    if (Number.isNaN(n) || n < 0 || n > 2) {
+      errs.temp = 'temp debe estar entre 0.0 y 2.0.';
+    }
+  }
+  if (vals.thr !== '') {
+    const n = Number(vals.thr);
+    if (!Number.isInteger(n) || n < 1 || n > maxThr) {
+      errs.thr = `threads debe estar entre 1 y ${maxThr} (hilos de esta CPU).`;
+    }
+  }
+  if (vals.kv !== '' && !allowedKv.includes(vals.kv.toLowerCase())) {
+    errs.kv = `Tipo KV no válido (${vals.kv}).`;
+  }
+  return errs;
 }
 
 function renderManagedModels() {
@@ -4155,9 +4203,43 @@ function renderManagedModels() {
     box.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay modelos configurados todavía. Busca uno en Hugging Face arriba para añadirlo.</div>';
     return;
   }
+  const modelsMax = Math.max(1, Number(state.modelsMax || state.cfg?.models_max || 1));
+  const loadedCount = state.managedPresets.filter(x => x.router_status === 'loaded').length;
+  const slotsFull = loadedCount >= modelsMax;
+  const lim = state.hardwareLimits || {
+    has_gpu: true, vram_total_gb: 0, ram_total_gb: 0, cpu_threads: 16,
+    min_ctx_size: 256, max_ctx_size: 65536, min_ngl: -1, max_ngl: 999,
+    allowed_kv_types: ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'],
+  };
+  const hwSummary = lim.has_gpu
+    ? `${lim.gpu_name ? escHtml(lim.gpu_name) + ' · ' : ''}${lim.vram_total_gb ? lim.vram_total_gb + ' GB VRAM · ' : ''}ctx máx ${lim.max_ctx_size} · GPU layers ${lim.min_ngl}..${lim.max_ngl} · CPU 1..${lim.max_threads}`
+    : `Modo CPU (${lim.ram_total_gb ? lim.ram_total_gb + ' GB RAM · ' : ''}ctx máx ${lim.max_ctx_size} · GPU layers: 0 · CPU 1..${lim.max_threads})`;
+  const kvList = Array.isArray(lim.allowed_kv_types) ? lim.allowed_kv_types : ['f16', 'bf16', 'q8_0', 'q4_0'];
+
   for (const m of state.managedPresets) {
     const opts = m.options || {};
     const isLoaded = m.router_status === 'loaded';
+    const isTuned = Boolean(m.is_tuned);
+    const loadDisabled = !isLoaded && slotsFull;
+    const vramBtnCls = isLoaded
+      ? 'btn btn-sm mod-vram vram-btn unload'
+      : (loadDisabled ? 'btn btn-sm mod-vram mod-vram-disabled' : 'btn btn-sm mod-vram vram-btn load');
+    const vramBtnLabel = isLoaded ? 'Descargar' : 'Cargar';
+    const vramBtnTitle = isLoaded
+      ? 'Descargar modelo de VRAM'
+      : (loadDisabled
+        ? `Límite de modelos en paralelo alcanzado (${loadedCount}/${modelsMax}). Descarga un modelo activo o ajusta models_max.`
+        : 'Cargar modelo en VRAM');
+    const tuneBtnCls = isTuned ? 'btn btn-sm mod-tune mod-tuned-done' : 'btn btn-sm mod-tune';
+    const tuneBtnLabel = isTuned ? 'Auto-tuneado ✓' : 'Auto-tune';
+    const tuneBtnTitle = isTuned
+      ? 'Este modelo ya tiene los ajustes óptimos para tu hardware'
+      : 'Calcular ajuste óptimo a tu hardware';
+    const curKv = String(opts['cache-type-k'] || '').trim().toLowerCase();
+    const kvOptionsHtml = ['<option value="">Por defecto</option>']
+      .concat(kvList.map(k => `<option value="${escHtml(k)}" ${curKv === k ? 'selected' : ''}>${escHtml(k)}</option>`))
+      .join('');
+
     const card = document.createElement('div');
     card.className = 'item-card';
     const srcText = m.hf_repo || m.model_path || 'Preset local';
@@ -4174,31 +4256,38 @@ function renderManagedModels() {
           <div class="model-caps" style="margin-top:6px;">${capChipsHtml(m)}</div>
         </div>
         <div class="item-actions">
-          <button type="button" class="btn btn-sm mod-vram">${isLoaded ? 'Liberar' : 'Cargar'}</button>
-          <button type="button" class="btn btn-sm mod-tune" title="Calcular ajuste óptimo a tu hardware">Auto-tune</button>
+          <button type="button" class="${vramBtnCls}" title="${escHtml(vramBtnTitle)}" ${loadDisabled ? 'disabled' : ''}>${vramBtnLabel}</button>
+          <button type="button" class="${tuneBtnCls}" title="${escHtml(tuneBtnTitle)}" ${isTuned ? 'disabled' : ''}>${tuneBtnLabel}</button>
           <button type="button" class="btn btn-sm mod-edit">${ICONS.edit}<span>Editar</span></button>
           <button type="button" class="btn btn-sm btn-danger mod-del">${ICONS.trash}</button>
         </div>
       </div>
       <div class="mcp-edit-panel mod-edit-panel" style="display:none;">
+        <div class="mod-hw-hint">${hwSummary}</div>
         <div class="form-grid" style="margin-top:0;">
-          <div class="field"><label>ctx-size</label><input class="clean-input mod-ed-ctx" value="${escHtml(opts['ctx-size'] || '')}" placeholder="ej: 32768" /></div>
-          <div class="field"><label>n-gpu-layers</label><input class="clean-input mod-ed-ngl" value="${escHtml(opts['n-gpu-layers'] || '')}" placeholder="ej: 99" /></div>
-          <div class="field"><label>temp</label><input class="clean-input mod-ed-temp" value="${escHtml(opts['temp'] || '')}" placeholder="ej: 0.7" /></div>
-          <div class="field"><label>threads</label><input class="clean-input mod-ed-thr" value="${escHtml(opts['threads'] || '')}" placeholder="ej: 8" /></div>
-          <div class="field"><label>cache-type-k / v</label><input class="clean-input mod-ed-kv" value="${escHtml(opts['cache-type-k'] || '')}" placeholder="f16, q8_0, q4_0" /></div>
+          <div class="field"><label>ctx-size (${lim.min_ctx_size}–${lim.max_ctx_size})</label><input type="number" step="256" min="${lim.min_ctx_size}" max="${lim.max_ctx_size}" class="clean-input mod-ed-ctx" value="${escHtml(opts['ctx-size'] || '')}" placeholder="ej: ${Math.min(32768, lim.max_ctx_size)}" /></div>
+          <div class="field"><label>n-gpu-layers (${lim.has_gpu ? `${lim.min_ngl}–${lim.max_ngl}` : '0 · solo CPU'})</label><input type="number" step="1" min="${lim.min_ngl}" max="${lim.max_ngl}" class="clean-input mod-ed-ngl" value="${escHtml(opts['n-gpu-layers'] || '')}" placeholder="${lim.has_gpu ? 'ej: 99' : '0'}" /></div>
+          <div class="field"><label>temp (0.0–2.0)</label><input type="number" step="0.05" min="0" max="2" class="clean-input mod-ed-temp" value="${escHtml(opts['temp'] || '')}" placeholder="ej: 0.7" /></div>
+          <div class="field"><label>threads (1–${lim.max_threads})</label><input type="number" step="1" min="1" max="${lim.max_threads}" class="clean-input mod-ed-thr" value="${escHtml(opts['threads'] || '')}" placeholder="ej: ${Math.max(1, Math.floor((lim.max_threads || 8) / 2))}" /></div>
+          <div class="field"><label>cache-type-k / v</label><select class="clean-select mod-ed-kv">${kvOptionsHtml}</select></div>
         </div>
+        <div class="mod-ed-errors" style="display:none;"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px;">
           <button type="button" class="btn btn-sm mod-ed-cancel">Cancelar</button>
           <button type="button" class="btn btn-sm btn-primary mod-ed-save">Guardar en models.ini</button>
         </div>
       </div>`;
-    card.querySelector('.mod-vram').onclick = async (e) => {
+    const vramBtn = card.querySelector('.mod-vram');
+    vramBtn.onclick = async (e) => {
+      if (vramBtn.disabled) return;
       if (isLoaded) await unloadModelVram(m.alias, e.currentTarget);
       else await loadModelVram(m.alias, e.currentTarget);
-      loadManagedModels();
+      await loadManagedModels();
+      await refreshConfigOnly();
     };
-    card.querySelector('.mod-tune').onclick = async (e) => {
+    const tuneBtn = card.querySelector('.mod-tune');
+    tuneBtn.onclick = async (e) => {
+      if (tuneBtn.disabled) return;
       const b = e.currentTarget;
       b.disabled = true; b.innerHTML = `${ICONS.loader}<span>...</span>`;
       const r = await fetch('/api/models/tune', {
@@ -4213,15 +4302,50 @@ function renderManagedModels() {
       refreshConfigOnly();
     };
     const panel = card.querySelector('.mod-edit-panel');
-    card.querySelector('.mod-edit').onclick = () => { panel.style.display = panel.style.display === 'none' ? 'flex' : 'none'; };
+    const inCtx = card.querySelector('.mod-ed-ctx');
+    const inNgl = card.querySelector('.mod-ed-ngl');
+    const inTemp = card.querySelector('.mod-ed-temp');
+    const inThr = card.querySelector('.mod-ed-thr');
+    const inKv = card.querySelector('.mod-ed-kv');
+    const errBox = card.querySelector('.mod-ed-errors');
+    const saveBtn = card.querySelector('.mod-ed-save');
+    const runLiveValidation = () => {
+      const errs = validateModelEditValues({
+        ctx: inCtx.value.trim(),
+        ngl: inNgl.value.trim(),
+        temp: inTemp.value.trim(),
+        thr: inThr.value.trim(),
+        kv: inKv.value.trim(),
+      }, lim);
+      inCtx.classList.toggle('input-invalid', Boolean(errs.ctx));
+      inNgl.classList.toggle('input-invalid', Boolean(errs.ngl));
+      inTemp.classList.toggle('input-invalid', Boolean(errs.temp));
+      inThr.classList.toggle('input-invalid', Boolean(errs.thr));
+      inKv.classList.toggle('input-invalid', Boolean(errs.kv));
+      const list = Object.values(errs);
+      errBox.style.display = list.length ? 'block' : 'none';
+      errBox.textContent = list.join(' · ');
+      saveBtn.disabled = list.length > 0;
+      return list.length === 0;
+    };
+    for (const inp of [inCtx, inNgl, inTemp, inThr, inKv]) {
+      inp.addEventListener('input', runLiveValidation);
+      inp.addEventListener('change', runLiveValidation);
+    }
+    card.querySelector('.mod-edit').onclick = () => {
+      const open = panel.style.display === 'none';
+      panel.style.display = open ? 'flex' : 'none';
+      if (open) runLiveValidation();
+    };
     card.querySelector('.mod-ed-cancel').onclick = () => { panel.style.display = 'none'; };
-    card.querySelector('.mod-ed-save').onclick = async () => {
-      const kv = card.querySelector('.mod-ed-kv').value.trim();
+    saveBtn.onclick = async () => {
+      if (!runLiveValidation()) return;
+      const kv = inKv.value.trim();
       const options = {
-        'ctx-size': card.querySelector('.mod-ed-ctx').value.trim(),
-        'n-gpu-layers': card.querySelector('.mod-ed-ngl').value.trim(),
-        'temp': card.querySelector('.mod-ed-temp').value.trim(),
-        'threads': card.querySelector('.mod-ed-thr').value.trim(),
+        'ctx-size': inCtx.value.trim(),
+        'n-gpu-layers': inNgl.value.trim(),
+        'temp': inTemp.value.trim(),
+        'threads': inThr.value.trim(),
         'cache-type-k': kv,
         'cache-type-v': kv,
       };
@@ -4263,7 +4387,11 @@ async function searchHfModels() {
       box.innerHTML = '<div style="font-size:12.5px;color:var(--muted);">Sin resultados GGUF para esa búsqueda.</div>';
       return;
     }
+    const existingRepos = new Set(
+      (state.managedPresets || []).map(p => String(p.hf_repo || '').split(':')[0].trim().toLowerCase()).filter(Boolean)
+    );
     for (const item of results) {
+      const already = Boolean(item.already_added) || existingRepos.has(String(item.repo_id || '').toLowerCase());
       const row = document.createElement('div');
       row.className = 'priv-row';
       row.innerHTML = `
@@ -4272,20 +4400,28 @@ async function searchHfModels() {
             <span>${escHtml(item.repo_id)}</span>
             ${item.trusted ? '<span class="tag-soft ok">Verificado</span>' : ''}
             ${item.profile ? `<span class="tag-soft">${escHtml(item.profile)}</span>` : ''}
+            ${already ? `<span class="tag-soft ok">Ya añadido${item.existing_alias ? ` (${escHtml(item.existing_alias)})` : ''}</span>` : ''}
           </div>
           <div style="font-size:11px;color:var(--muted);margin-top:2px;">${Number(item.downloads || 0).toLocaleString()} descargas · ${Number(item.likes || 0).toLocaleString()} likes</div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary hf-add-btn">Añadir</button>`;
-      row.querySelector('.hf-add-btn').onclick = async (e) => {
+        <button type="button" class="btn btn-sm ${already ? 'mod-vram-disabled' : 'btn-primary'} hf-add-btn" ${already ? 'disabled title="Este modelo ya está añadido"' : ''}>${already ? 'Ya añadido' : 'Añadir'}</button>`;
+      const addBtn = row.querySelector('.hf-add-btn');
+      addBtn.onclick = async (e) => {
         const b = e.currentTarget;
+        if (b.disabled) return;
         b.disabled = true; b.innerHTML = `${ICONS.loader}<span>Añadiendo...</span>`;
         const res = await fetch('/api/models/add', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ hf_repo: item.repo_id, alias: item.suggested_alias, auto_tune: true }),
         });
         const data = await res.json();
-        b.disabled = false; b.textContent = 'Añadir';
-        if (!res.ok) return showToast(data.error || 'Error añadiendo modelo', 'err');
+        if (!res.ok) {
+          b.disabled = false; b.textContent = 'Añadir';
+          return showToast(data.error || 'Error añadiendo modelo', 'err');
+        }
+        b.disabled = true;
+        b.className = 'btn btn-sm mod-vram-disabled hf-add-btn';
+        b.textContent = 'Ya añadido';
         const fit = data.tuning?.fit_status ? ` (${data.tuning.fit_status})` : '';
         showToast(`Preset ${data.preset.name} añadido${fit}`);
         loadManagedModels();
