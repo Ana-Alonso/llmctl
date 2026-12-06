@@ -148,7 +148,7 @@ wheels = [
 
 [[package]]
 name = "llmctl-cli"
-version = "0.21.1"
+version = "0.22.0"
 source = { editable = "." }
 
 [package.dev-dependencies]

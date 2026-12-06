@@ -126,7 +126,7 @@ from llmctl.notifications import (
     send_discord_notification,
     send_telegram_notification,
 )
-from llmctl.presets import ensure_ini
+from llmctl.presets import PresetDuplicateError, ensure_ini
 from llmctl.privacy import (
     export_user_data_zip,
     get_data_inventory,
@@ -184,6 +184,7 @@ from llmctl.user_context import (
 from llmctl.web_models import (
     add_preset_from_web,
     collect_system_health,
+    compute_hardware_edit_limits,
     list_managed_presets,
     remove_preset_from_web,
     safe_web_error,
@@ -879,6 +880,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "proxy_enabled": state.proxy_enabled,
                         "server_reachable": reachable,
                         "hardware": hw,
+                        "models_max": state.config.models_max,
                         "loaded_models": loaded_aliases,
                         "model_vram_gb": vram_map,
                         "homelab": {
@@ -1097,11 +1099,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/models/presets":
+                managed = list_managed_presets(state.config, check_router=True)
+                loaded_n = sum(1 for m in managed if m.get("router_status") == "loaded")
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "presets": list_managed_presets(state.config, check_router=True),
+                        "presets": managed,
+                        "models_max": state.config.models_max,
+                        "loaded_count": loaded_n,
                         "hardware": _compact_hardware_vram(),
+                        "hardware_limits": compute_hardware_edit_limits(),
                     },
                 )
                 return
@@ -1462,6 +1469,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         alias=str(body.get("alias") or ""),
                         auto_tune=bool(body.get("auto_tune", True)),
                     )
+                except PresetDuplicateError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": safe_web_error(exc)})
+                    return
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
@@ -1515,6 +1525,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     pf = add_project_file(state.config, pid, filename, raw_text, size_bytes=size_b)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
+                    return
+                except PresetDuplicateError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": safe_web_error(exc)})
                     return
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})

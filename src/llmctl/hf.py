@@ -27,7 +27,7 @@ from llmctl.hardware import (
 )
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
-from llmctl.presets import add_preset
+from llmctl.presets import add_preset, find_duplicate_preset
 from llmctl.service import select_backend
 from llmctl.service.base import load_model_via_api
 from llmctl.ui import Console, SelectOption
@@ -311,6 +311,18 @@ def add_model_preset(
 ) -> int:
     """Add a model preset to models.ini and optionally restart the local router."""
     alias = (name or default_alias_for_repo(repo)).strip()
+    dup = find_duplicate_preset(config.models_ini, name=alias, hf_repo=repo, hf_file=hf_file)
+    if dup is not None:
+        existing, _reason = dup
+        console.error(
+            tr(
+                "Este modelo ya está añadido como [{a}] ({src}). No se descargará de nuevo.",
+                "This model is already added as [{a}] ({src}). Skipping duplicate download.",
+                a=existing.name,
+                src=existing.hf_repo or existing.model_path,
+            )
+        )
+        return 1
     extra_options: dict[str, str] = {}
 
     resolved_mmproj = mmproj_url
@@ -861,6 +873,20 @@ def run_get_model(
                 )
                 return 1
             local_file = local_cand.resolve()
+            dup_local = find_duplicate_preset(
+                config.models_ini, name=(name or "").strip(), model_path=str(local_file)
+            )
+            if dup_local is not None:
+                existing, _ = dup_local
+                console.error(
+                    tr(
+                        "Este modelo ya está añadido como [{a}] ({src}).",
+                        "This model is already added as [{a}] ({src}).",
+                        a=existing.name,
+                        src=existing.model_path or existing.hf_repo,
+                    )
+                )
+                return 1
             info = parse_gguf_header(local_file)
             resolved_label = str(local_file)
         elif is_url:
@@ -874,6 +900,25 @@ def run_get_model(
                 raw_target[3:].strip() if raw_target.lower().startswith("hf:") else raw_target
             )
             repo_id = clean_spec.split(":", 1)[0].strip()
+            dup_hf = find_duplicate_preset(
+                config.models_ini,
+                name=(name or "").strip(),
+                hf_repo=clean_spec,
+                hf_file=chosen_hf_file,
+            )
+            if dup_hf is not None:
+                existing, _ = dup_hf
+                console.error(
+                    tr(
+                        "Este modelo ya está añadido como [{a}] ({src}). "
+                        "No se descargará de nuevo.",
+                        "This model is already added as [{a}] ({src}). "
+                        "Skipping duplicate download.",
+                        a=existing.name,
+                        src=existing.hf_repo or existing.model_path,
+                    )
+                )
+                return 1
             with console.spinner(
                 tr(
                     "Inspeccionando cabecera GGUF en Hugging Face ({r})...",
