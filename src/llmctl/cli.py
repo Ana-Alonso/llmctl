@@ -926,13 +926,41 @@ def _build_parser() -> argparse.ArgumentParser:
     # ps
     sub.add_parser("ps", parents=[shared], help="Ver modelos cargados y disponibles en el router")
 
-    # chat
+    # chat (also aliased as `code` for Claude Code / Antigravity CLI workspace mode)
     p_chat = sub.add_parser(
-        "chat", parents=[shared], help="Chatear en terminal (streaming SSE + soporte de pipes)"
+        "chat",
+        aliases=["code"],
+        parents=[shared],
+        help=(
+            "Chatear en terminal con acceso al directorio actual "
+            "(leer/buscar/editar archivos, modo CLI estilo agente)"
+        ),
     )
-    p_chat.add_argument("alias", nargs="?", help="Alias del modelo (opcional: abre selector)")
+    p_chat.add_argument("alias", nargs="?", help="Alias del modelo (o alias@nodo; opcional)")
     p_chat.add_argument("prompt", nargs="*", help="Prompt opcional (modo one-shot si se indica)")
     p_chat.add_argument("-s", "--system", default="", help="Prompt de sistema opcional")
+    ws_grp = p_chat.add_mutually_exclusive_group()
+    ws_grp.add_argument(
+        "--workspace",
+        "--agent",
+        dest="workspace_mode",
+        action="store_true",
+        default=None,
+        help="Activar herramientas de lectura/edición en el directorio actual (activo en TTY)",
+    )
+    ws_grp.add_argument(
+        "--no-workspace",
+        "--no-agent",
+        dest="workspace_mode",
+        action="store_false",
+        help="Desactivar herramientas de lectura/edición de archivos en el directorio actual",
+    )
+    p_chat.add_argument(
+        "--cwd",
+        dest="workspace_dir",
+        default="",
+        help="Directorio de trabajo raíz para el agente CLI (default: directorio actual)",
+    )
     p_chat.add_argument(
         "-f",
         "--file",
@@ -3957,7 +3985,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cmd == "ps":
             return _cmd_ps(config, console)
 
-        if cmd == "chat":
+        if cmd in {"chat", "code"}:
             alias = _pick_alias_if_missing(
                 config,
                 console,
@@ -3966,21 +3994,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if not alias:
                 return 1
-            from llmctl.nodes import resolve_inference_target
-
-            chat_cfg, chat_alias, matched_node = resolve_inference_target(config, alias)
-            if matched_node is not None and not console.json_mode:
-                console.info(
-                    tr(
-                        "Modo híbrido: inferencia en «{n}» ({url}) · historial/memoria locales.",
-                        "Hybrid mode: inference on '{n}' ({url}) · local history/memory.",
-                        n=matched_node.name,
-                        url=matched_node.api_url,
-                    )
-                )
+            ws_mode_arg = getattr(args, "workspace_mode", None)
+            if cmd == "code" and ws_mode_arg is None:
+                ws_mode_arg = True
+            raw_ws_dir = str(getattr(args, "workspace_dir", "") or "").strip()
+            ws_dir_path = Path(raw_ws_dir).expanduser() if raw_ws_dir else None
             return run_chat(
-                chat_alias,
-                chat_cfg,
+                alias,
+                config,
                 console,
                 prompt=" ".join(args.prompt).strip(),
                 system_prompt=args.system,
@@ -3993,6 +4014,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 project_ref=str(args.chat_project or ""),
                 files=[Path(f).expanduser() for f in args.files],
                 images=[Path(i).expanduser() for i in args.images],
+                workspace_mode=ws_mode_arg,
+                workspace_dir=ws_dir_path,
+                auto_approve=bool(getattr(args, "assume_yes", False)),
             )
 
         if cmd == "research":

@@ -117,9 +117,19 @@ def select_release_asset(
         for asset in candidates:
             name_low = str(asset["name"]).lower()
             if all(tok in name_low for tok in required_tokens):
-                # Avoid picking vulkan/cuda when plain ubuntu-x64 CPU was specifically requested
-                if required_tokens == ["ubuntu", "x64"] and any(
-                    extra in name_low for extra in ("vulkan", "cuda", "rocm", "sycl", "kompute")
+                # Avoid picking GPU/accelerator-specific builds when plain CPU was requested
+                if required_tokens in (["ubuntu", "x64"], ["ubuntu", "arm64"]) and any(
+                    extra in name_low
+                    for extra in (
+                        "vulkan",
+                        "cuda",
+                        "rocm",
+                        "sycl",
+                        "kompute",
+                        "openvino",
+                        "opencl",
+                        "zdnn",
+                    )
                 ):
                     continue
                 return ReleaseAssetChoice(
@@ -181,17 +191,47 @@ def _read_installed_meta(base_dir: Path) -> dict[str, object]:
         return {}
 
 
+def _has_binary_release_assets(release: dict[str, Any]) -> bool:
+    """Return True when a GitHub release contains prebuilt binary archives (not just metadata)."""
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        return False
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").lower()
+        if name.endswith((".zip", ".tar.gz", ".tgz")) and "-bin-" in name:
+            return True
+    return False
+
+
 def fetch_release_info(*, tag: str | None = None) -> dict[str, Any]:
-    """Query GitHub API for latest (or specific tag) ggml-org/llama.cpp release."""
-    url = f"{LLAMA_CPP_RELEASES_API}/tags/{tag}" if tag else f"{LLAMA_CPP_RELEASES_API}/latest"
-    data = request_json(
-        url,
-        headers={"Accept": "application/vnd.github+json"},
-        timeout=20.0,
-    )
-    if not isinstance(data, dict):
-        raise HttpError("Respuesta inesperada de GitHub Releases.", url=url)
-    return data
+    """Query GitHub API for latest binary (or specific tag) ggml-org/llama.cpp release."""
+    headers = {"Accept": "application/vnd.github+json"}
+    if tag:
+        url = f"{LLAMA_CPP_RELEASES_API}/tags/{tag}"
+        data = request_json(url, headers=headers, timeout=20.0)
+        if not isinstance(data, dict):
+            raise HttpError("Respuesta inesperada de GitHub Releases.", url=url)
+        return data
+
+    latest_url = f"{LLAMA_CPP_RELEASES_API}/latest"
+    latest_data = request_json(latest_url, headers=headers, timeout=20.0)
+    if isinstance(latest_data, dict) and _has_binary_release_assets(latest_data):
+        return latest_data
+
+    # Upstream occasionally tags metadata-only releases (e.g. v1.1.1 with nightly-tag.txt) as
+    # /latest; fall back to scanning recent releases for the newest real build with binaries.
+    list_url = f"{LLAMA_CPP_RELEASES_API}?per_page=10"
+    releases = request_json(list_url, headers=headers, timeout=20.0)
+    if isinstance(releases, list):
+        for rel in releases:
+            if isinstance(rel, dict) and not rel.get("draft") and _has_binary_release_assets(rel):
+                return rel
+
+    if isinstance(latest_data, dict):
+        return latest_data
+    raise HttpError("Respuesta inesperada de GitHub Releases.", url=latest_url)
 
 
 def install_llama_server(

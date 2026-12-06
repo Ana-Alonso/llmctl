@@ -2,6 +2,21 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.31.0] - 2026-12-06
+
+### Added
+- **CLI Workspace Coding-Agent Mode (`workspace_agent.py`, `chat.py`, `cli.py`)**:
+  - Added Claude Code / Antigravity CLI-style local workspace tools (`ws__list_dir`, `ws__read_file`, `ws__search_files`, `ws__edit_file`, `ws__write_file`, `ws__delete_file`) strictly jailed inside the active working directory (`--cwd` or `Path.cwd()`).
+  - Enabled automatically in interactive `llmctl chat` (toggleable via `--workspace`/`--no-workspace` and REPL commands `/ws`, `/approve`, `/cd`), plus the `llmctl code` command alias and interactive unified-diff confirmation (`[s/N/a]`, or `--yes` to auto-approve).
+- **Host / Node Role Detection in CLI Chat (`workspace_agent.py`, `chat.py`, `cli.py`)**:
+  - Automatically identifies whether the CLI is running on a **central server** (`central_server`), a **remote node / client** (`node_client`), or a **standalone local host** (`local_standalone`), and resolves hybrid `@node` inference targets cleanly inside `chat.py`.
+  - Displays the host/node role, inference target, and local workspace root in the chat banner and injects it into the system prompt so the model always knows where inference runs vs where workspace files are read and edited.
+
+### Fixed
+- **`llama.cpp` Binary Installer (`server_installer.py`)**:
+  - Fixed `fetch_release_info()` to fall back to scanning `/releases?per_page=10` whenever upstream `/releases/latest` points to a metadata-only tag without prebuilt binaries (e.g. `v1.1.1` containing only `nightly-tag.txt`).
+  - Excluded accelerator-specific builds (`openvino`, `opencl`, `zdnn`) when selecting plain `linux/x86_64` CPU archives so `llama-bXXXX-bin-ubuntu-x64.tar.gz` is chosen reliably.
+
 ## [0.30.0] - 2026-12-06
 
 ### Added
