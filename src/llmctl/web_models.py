@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import urllib.parse
 from collections import deque
 from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
+from llmctl.context_paths import default_allowed_roots
 from llmctl.doctor import collect_diagnostics
 from llmctl.gguf import (
     GgufError,
@@ -138,6 +140,24 @@ def search_hf_gguf_models(
     return out
 
 
+def _resolve_safe_local_gguf(raw_path: str) -> Path | None:
+    """Resolve *raw_path* to an existing `.gguf` file strictly inside allowed local roots."""
+    clean = raw_path.strip()
+    if not clean or "\x00" in clean or not clean.lower().endswith(".gguf"):
+        return None
+    expanded = os.path.expanduser(clean)
+    norm = os.path.normpath(os.path.realpath(expanded))
+    for root in default_allowed_roots():
+        root_real = os.path.normpath(os.path.realpath(str(root)))
+        prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+        if norm.startswith(prefix):
+            cand = Path(norm)
+            if cand.is_file():
+                return cand
+            return None
+    return None
+
+
 def add_preset_from_web(
     config: AppConfig,
     *,
@@ -167,8 +187,8 @@ def add_preset_from_web(
         hw = detect_hardware()
         ginfo = None
         if clean_path:
-            local_p = Path(clean_path).expanduser()
-            if local_p.is_file():
+            local_p = _resolve_safe_local_gguf(clean_path)
+            if local_p is not None:
                 with contextlib.suppress(GgufError, OSError):
                     ginfo = parse_gguf_header(local_p)
         elif clean_repo:
