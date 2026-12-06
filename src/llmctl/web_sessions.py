@@ -1,0 +1,120 @@
+"""Persistent Homelab Web UI session store backed by SQLite (SHA-256 hashed tokens, 0600 perms)."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import secrets
+import sqlite3
+import time
+from collections.abc import Generator
+from pathlib import Path
+
+from llmctl.config import AppConfig
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_web_sessions_exp ON web_sessions (expires_at);
+"""
+
+
+def sessions_db_path(config: AppConfig) -> Path:
+    """Return the local SQLite path for persistent Homelab Web UI sessions."""
+    return config.state_dir / "sessions.db"
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@contextlib.contextmanager
+def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    is_new = not db_path.exists()
+    conn = sqlite3.connect(str(db_path), timeout=5.0)
+    try:
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.executescript(_SCHEMA)
+        if is_new and os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(db_path, 0o600)
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def create_persistent_session(config: AppConfig, *, ttl_seconds: float = 7 * 86400.0) -> str:
+    """Create a random session token, store only its SHA-256 hash in SQLite, and return it."""
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    exp = now + max(60.0, float(ttl_seconds))
+    thash = _hash_token(token)
+    with _connect(sessions_db_path(config)) as conn:
+        conn.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (now,))
+        conn.execute(
+            "INSERT OR REPLACE INTO web_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)",  # noqa: E501
+            (thash, now, exp),
+        )
+    return token
+
+
+def validate_persistent_session(config: AppConfig, token: str) -> bool:
+    """Return True if *token* matches a non-expired persistent session in SQLite."""
+    clean = token.strip()
+    if not clean:
+        return False
+    db_path = sessions_db_path(config)
+    if not db_path.is_file():
+        return False
+    now = time.time()
+    thash = _hash_token(clean)
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT expires_at FROM web_sessions WHERE token_hash = ?", (thash,)
+            ).fetchone()
+            if not row:
+                return False
+            if float(row[0]) <= now:
+                conn.execute("DELETE FROM web_sessions WHERE token_hash = ?", (thash,))
+                return False
+            return True
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def revoke_persistent_session(config: AppConfig, token: str) -> bool:
+    """Revoke one session token from SQLite."""
+    clean = token.strip()
+    if not clean:
+        return False
+    db_path = sessions_db_path(config)
+    if not db_path.is_file():
+        return False
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute(
+                "DELETE FROM web_sessions WHERE token_hash = ?", (_hash_token(clean),)
+            )
+            return cur.rowcount > 0
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def clear_persistent_sessions(config: AppConfig) -> int:
+    """Delete all stored Homelab Web UI sessions and remove `sessions.db`."""
+    db_path = sessions_db_path(config)
+    if not db_path.is_file():
+        return 0
+    removed = 0
+    with contextlib.suppress(sqlite3.Error, OSError), _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM web_sessions")
+        removed = max(0, int(cur.rowcount or 0))
+    db_path.unlink(missing_ok=True)
+    return removed
