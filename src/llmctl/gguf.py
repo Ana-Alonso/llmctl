@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,10 +79,15 @@ GGUF_FILE_TYPES: dict[int, str] = {
 }
 
 KV_CACHE_BYTES_PER_ELEM: dict[str, float] = {
+    "f32": 4.0,
     "f16": 2.0,
     "bf16": 2.0,
     "q8_0": 1.0625,
+    "q5_1": 0.75,
+    "q5_0": 0.6875,
+    "q4_1": 0.625,
     "q4_0": 0.5625,
+    "iq4_nl": 0.5625,
 }
 
 _SPLIT_SHARD_RE = re.compile(r"^(?P<stem>.+)-(?P<idx>\d{5})-of-(?P<total>\d{5})\.gguf$", re.I)
@@ -536,6 +542,177 @@ def compute_kv_cache_bytes(info: GgufInfo, ctx_size: int, kv_type: str = "f16") 
     return int(2 * layers * kv_heads * head_dim * max(1, ctx_size) * bpe)
 
 
+@dataclass
+class MemoryFitSimulation:
+    """Exact real-hardware + GGUF memory fit simulation for user-edited preset parameters."""
+
+    ctx_size: int
+    kv_type: str
+    requested_gpu_layers: int
+    effective_gpu_layers: int
+    total_layers: int
+    native_context_length: int
+    weights_gb: float
+    kv_cache_gb: float
+    overhead_gb: float
+    vram_needed_gb: float
+    ram_needed_gb: float
+    total_needed_gb: float
+    vram_total_gb: float
+    vram_safe_gb: float
+    ram_usable_gb: float
+    max_gpu_layers_for_ctx: int
+    status: str  # "ok" | "warn" | "error"
+    errors: list[str]
+    warnings: list[str]
+
+    def to_dict(self) -> dict[str, object]:
+        data = asdict(self)
+        for key in (
+            "weights_gb",
+            "kv_cache_gb",
+            "overhead_gb",
+            "vram_needed_gb",
+            "ram_needed_gb",
+            "total_needed_gb",
+            "vram_total_gb",
+            "vram_safe_gb",
+            "ram_usable_gb",
+        ):
+            data[key] = round(float(data[key]), 2)
+        return data
+
+
+def simulate_preset_memory_fit(
+    info: GgufInfo,
+    hw: HardwareInfo,
+    *,
+    ctx_size: int,
+    n_gpu_layers: int,
+    kv_type: str = "f16",
+) -> MemoryFitSimulation:
+    """Compute exact VRAM/RAM usage, hard errors (OOM), and amber warnings from real GGUF+HW."""
+    has_gpu = bool(hw.gpus) and hw.vram_total_gb > 0
+    total_layers = max(1, info.block_count)
+    native_ctx = max(0, info.context_length)
+    clean_kv = kv_type.strip().lower() if kv_type.strip() else "f16"
+    if clean_kv not in KV_CACHE_BYTES_PER_ELEM:
+        clean_kv = "f16"
+
+    weights_gb = info.weights_gb
+    overhead_gb = max(0.35, weights_gb * 0.05)
+    kv_gb = compute_kv_cache_bytes(info, max(1, ctx_size), clean_kv) / GIB
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if native_ctx > 0 and ctx_size > native_ctx:
+        errors.append(
+            f"ctx-size ({ctx_size}) supera el contexto nativo entrenado de este modelo "
+            f"({native_ctx})."
+        )
+
+    if not has_gpu:
+        eff_ngl = 0
+        if n_gpu_layers != 0:
+            errors.append("Este dispositivo no tiene GPU dedicada: n-gpu-layers debe ser 0.")
+    else:
+        if n_gpu_layers > total_layers and n_gpu_layers != 99:
+            errors.append(
+                f"n-gpu-layers ({n_gpu_layers}) supera las capas reales de este modelo "
+                f"({total_layers}). Usa -1 para todas o un valor entre 0 y {total_layers}."
+            )
+        eff_ngl = total_layers if n_gpu_layers < 0 else min(total_layers, max(0, n_gpu_layers))
+
+    if eff_ngl > 0:
+        gpu_weights_gb = weights_gb * (eff_ngl / total_layers)
+        ram_weights_gb = max(0.0, weights_gb - gpu_weights_gb)
+        vram_needed_gb = gpu_weights_gb + kv_gb + overhead_gb
+        ram_needed_gb = ram_weights_gb
+    else:
+        vram_needed_gb = 0.0
+        ram_needed_gb = weights_gb + kv_gb + overhead_gb
+
+    total_needed_gb = vram_needed_gb + ram_needed_gb
+
+    # Exact max GPU layers that physically fit in VRAM for this ctx_size + kv_type
+    if has_gpu and weights_gb > 0:
+        free_for_weights = max(0.0, hw.vram_total_gb - kv_gb - overhead_gb)
+        max_ngl_for_ctx = min(
+            total_layers, max(0, int((free_for_weights / weights_gb) * total_layers))
+        )
+    else:
+        max_ngl_for_ctx = 0
+
+    if hw.unified_memory:
+        pool_gb = max(hw.vram_total_gb, hw.ram_usable_gb)
+        safe_pool_gb = max(hw.vram_safe_gb, hw.ram_usable_gb)
+        if pool_gb > 0 and total_needed_gb > pool_gb:
+            errors.append(
+                "No cabe en la memoria unificada del dispositivo: necesita "
+                f"{total_needed_gb:.2f} GB y dispone de {pool_gb:.2f} GB. Fallará por OOM."
+            )
+        elif safe_pool_gb > 0 and total_needed_gb > safe_pool_gb:
+            warnings.append(
+                f"Muy ajustado en memoria unificada ({total_needed_gb:.2f} / {pool_gb:.2f} GB)."
+            )
+    else:
+        if has_gpu and eff_ngl > 0 and vram_needed_gb > hw.vram_total_gb:
+            errors.append(
+                f"Desborda la VRAM física de tu GPU: {eff_ngl}/{total_layers} capas + KV "
+                f"({kv_gb:.2f} GB) requieren {vram_needed_gb:.2f} GB y tu GPU tiene "
+                f"{hw.vram_total_gb:.2f} GB. No va a funcionar: baja n-gpu-layers a "
+                f"≤ {max_ngl_for_ctx}, reduce ctx-size o usa KV q8_0/q4_0."
+            )
+        if hw.ram_usable_gb > 0 and ram_needed_gb > hw.ram_usable_gb:
+            errors.append(
+                f"Desborda la RAM útil del dispositivo: las capas en RAM requieren "
+                f"{ram_needed_gb:.2f} GB y hay {hw.ram_usable_gb:.2f} GB disponibles (OOM)."
+            )
+        total_avail = hw.vram_total_gb + hw.ram_usable_gb
+        if total_avail > 0 and total_needed_gb > total_avail and not errors:
+            errors.append(
+                f"No cabe en el dispositivo: requiere {total_needed_gb:.2f} GB y dispone de "
+                f"{total_avail:.2f} GB (VRAM + RAM)."
+            )
+
+        if not errors:
+            if has_gpu and eff_ngl > 0 and vram_needed_gb > hw.vram_safe_gb:
+                warnings.append(
+                    f"Margen muy justo en VRAM ({vram_needed_gb:.2f} / {hw.vram_total_gb:.2f} GB): "
+                    "puede fallar si otras aplicaciones usan GPU."
+                )
+            if has_gpu and ram_needed_gb > 0:
+                warnings.append(
+                    f"Offload híbrido GPU + RAM ({eff_ngl}/{total_layers} capas en GPU: "
+                    f"{vram_needed_gb:.2f} GB VRAM + {ram_needed_gb:.2f} GB RAM): "
+                    "funcionará, pero más lento que 100% GPU."
+                )
+
+    status = "error" if errors else ("warn" if warnings else "ok")
+    return MemoryFitSimulation(
+        ctx_size=ctx_size,
+        kv_type=clean_kv,
+        requested_gpu_layers=n_gpu_layers,
+        effective_gpu_layers=eff_ngl,
+        total_layers=total_layers,
+        native_context_length=native_ctx,
+        weights_gb=weights_gb,
+        kv_cache_gb=kv_gb,
+        overhead_gb=overhead_gb,
+        vram_needed_gb=vram_needed_gb,
+        ram_needed_gb=ram_needed_gb,
+        total_needed_gb=total_needed_gb,
+        vram_total_gb=hw.vram_total_gb,
+        vram_safe_gb=hw.vram_safe_gb,
+        ram_usable_gb=hw.ram_usable_gb,
+        max_gpu_layers_for_ctx=max_ngl_for_ctx,
+        status=status,
+        errors=errors,
+        warnings=warnings,
+    )
+
+
 def estimate_vram_fit(
     info: GgufInfo,
     hw: HardwareInfo,
@@ -643,27 +820,122 @@ def recommend_preset_updates(estimate: VramEstimate) -> dict[str, str]:
     return updates
 
 
+def _pick_best_gguf_candidate(
+    ggufs: list[Path], *, hf_file: str = "", quant_tag: str = ""
+) -> Path | None:
+    """Pick the best matching GGUF file (preferring hf_file, quant tag, and shard 00001)."""
+    if not ggufs:
+        return None
+    if hf_file:
+        target_name = Path(hf_file).name.lower()
+        for g in ggufs:
+            if g.name.lower() == target_name:
+                return g
+    candidates = ggufs
+    if quant_tag:
+        q_low = quant_tag.lower()
+        q_hits = [g for g in ggufs if q_low in g.name.lower()]
+        if q_hits:
+            candidates = q_hits
+    # Prefer shard 00001 when a split GGUF exists so parse_gguf_header sums all shards cleanly
+    for g in candidates:
+        m = _SPLIT_SHARD_RE.match(g.name)
+        if m and int(m.group("idx")) == 1:
+            return g
+    return candidates[0]
+
+
+def _llama_cpp_cache_dirs(hf_cache: Path) -> list[Path]:
+    """Return llama.cpp native cache directories associated with *hf_cache*."""
+    dirs: list[Path] = []
+    env_cache = os.environ.get("LLAMA_CACHE", "").strip()
+    if env_cache:
+        dirs.append(Path(env_cache).expanduser())
+    # Derive sibling ~/.cache/llama.cpp when hf_cache is ~/.cache/huggingface/hub
+    if hf_cache.name == "hub" and hf_cache.parent.name == "huggingface":
+        dirs.append(hf_cache.parent.parent / "llama.cpp")
+        home = hf_cache.parent.parent.parent
+        if sys.platform == "darwin":
+            dirs.append(home / "Library" / "Caches" / "llama.cpp")
+        elif sys.platform == "win32":
+            local = os.environ.get("LOCALAPPDATA", "").strip()
+            if local:
+                dirs.append(Path(local) / "llama.cpp")
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for d in dirs:
+        if d not in seen and d.is_dir():
+            seen.add(d)
+            unique.append(d)
+    return unique
+
+
 def resolve_preset_gguf(preset: Preset, hf_cache: Path) -> Path | None:
-    """Locate the on-disk `.gguf` file for a local or cached Hugging Face preset."""
+    """Locate the on-disk `.gguf` file for a local, HF Hub cached, or llama.cpp cached preset."""
     if preset.model_path:
         cand = Path(preset.model_path).expanduser()
         if cand.is_file():
             return cand
-    if preset.hf_repo and hf_cache.is_dir():
-        repo_dir = hf_cache / repo_cache_dirname(preset.hf_repo)
-        snapshots_dir = repo_dir / "snapshots"
-        search_root = snapshots_dir if snapshots_dir.is_dir() else repo_dir
-        if search_root.is_dir():
-            ggufs = sorted(
-                (p for p in search_root.rglob("*.gguf") if "mmproj" not in p.name.lower()),
-                key=lambda p: p.stat().st_size if p.exists() else 0,
-                reverse=True,
-            )
-            if preset.hf_file:
-                target_name = Path(preset.hf_file).name.lower()
-                for g in ggufs:
-                    if g.name.lower() == target_name:
-                        return g
-            if ggufs:
-                return ggufs[0]
+    if not preset.hf_repo:
+        return None
+
+    repo_part, quant_tag = (
+        preset.hf_repo.split(":", 1) if ":" in preset.hf_repo else (preset.hf_repo, "")
+    )
+    repo_part = repo_part.strip()
+    quant_tag = quant_tag.strip()
+
+    # 1. Hugging Face Hub cache (case-insensitive directory match for Linux compatibility)
+    if hf_cache.is_dir():
+        target_dir = repo_cache_dirname(preset.hf_repo)
+        repo_dir: Path | None = None
+        direct = hf_cache / target_dir
+        if direct.is_dir():
+            repo_dir = direct
+        else:
+            try:
+                for child in hf_cache.iterdir():
+                    if child.is_dir() and child.name.lower() == target_dir:
+                        repo_dir = child
+                        break
+            except OSError:
+                repo_dir = None
+        if repo_dir is not None:
+            snapshots_dir = repo_dir / "snapshots"
+            search_root = snapshots_dir if snapshots_dir.is_dir() else repo_dir
+            if search_root.is_dir():
+                ggufs = sorted(
+                    (p for p in search_root.rglob("*.gguf") if "mmproj" not in p.name.lower()),
+                    key=lambda p: p.stat().st_size if p.exists() else 0,
+                    reverse=True,
+                )
+                picked = _pick_best_gguf_candidate(
+                    ggufs, hf_file=preset.hf_file, quant_tag=quant_tag
+                )
+                if picked is not None:
+                    return picked
+
+    # 2. llama.cpp native cache (e.g. ~/.cache/llama.cpp/<org>_<repo>_<file>.gguf)
+    if repo_part:
+        flat_prefix = repo_part.replace("/", "_").lower()
+        for cache_dir in _llama_cpp_cache_dirs(hf_cache):
+            try:
+                matches = sorted(
+                    (
+                        p
+                        for p in cache_dir.iterdir()
+                        if p.is_file()
+                        and p.suffix.lower() == ".gguf"
+                        and "mmproj" not in p.name.lower()
+                        and p.name.lower().startswith(flat_prefix)
+                    ),
+                    key=lambda p: p.stat().st_size if p.exists() else 0,
+                    reverse=True,
+                )
+            except OSError:
+                matches = []
+            picked = _pick_best_gguf_candidate(matches, hf_file=preset.hf_file, quant_tag=quant_tag)
+            if picked is not None:
+                return picked
+
     return None

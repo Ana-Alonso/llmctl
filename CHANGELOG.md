@@ -2,6 +2,15 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.25.0] - 2026-12-06
+
+### Added
+- **Exact Per-Model GGUF & Real-Hardware Memory Simulator (`gguf.py`, `web_models.py`, `static/app.js`, `static/styles.css`)**:
+  - Replaced heuristic VRAM step-tables and fallback caps with `simulate_preset_memory_fit`, computing exact per-layer weights, KV-cache footprint across all `llama.cpp` KV types (`f32`, `f16`, `bf16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0`, `iq4_nl`), overhead, and `max_gpu_layers_for_ctx` directly from real local GGUF binary headers and real `detect_hardware()` telemetry.
+  - Distinguished **hard red errors** (red input border + red text + disabled save button on physical VRAM overflow, RAM/unified OOM, exceeding native model `context_length`, bogus `n-gpu-layers > block_count`, CPU-only GPU offload, or exceeding real CPU threads) from **amber warnings** (save allowed with clear tradeoff notice for hybrid GPU+RAM offload or tight VRAM safety margin) and **green 100% GPU optimal** telemetry.
+  - Upgraded `resolve_preset_gguf` to match case-insensitive Hugging Face Hub cache directories on Linux as well as `llama.cpp`'s native cache (`~/.cache/llama.cpp/` / `$LLAMA_CACHE`), preferring matching quant tags and split shard `00001`.
+  - Added `color-scheme: dark` / `color-scheme: light` to `:root` and `html[data-theme="light"]` so native `<input type="number">` spin controls match the active theme cleanly.
+
 ## [0.24.0] - 2026-12-06
 
 ### Changed

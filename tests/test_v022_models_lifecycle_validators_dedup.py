@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from llmctl.config import AppConfig
+from llmctl.gguf import GgufInfo
 from llmctl.hardware import GpuInfo, HardwareInfo
 from llmctl.hf import add_model_preset, run_get_model
 from llmctl.presets import PresetDuplicateError, add_preset, find_duplicate_preset
@@ -143,26 +144,53 @@ def test_duplicate_model_prevention_presets_cli_and_search(tmp_path: Path) -> No
         add_preset_from_web(cfg, hf_repo="unsloth/Qwen3-GGUF", alias="dup-web", auto_tune=True)
 
 
+def _sample_gguf(
+    *, weights_gb: float = 4.5, block_count: int = 32, ctx_len: int = 32768
+) -> GgufInfo:
+    size_bytes = int(weights_gb * (1024**3))
+    return GgufInfo(
+        path=Path("demo.gguf"),
+        gguf_version=3,
+        tensor_count=200,
+        file_size_bytes=size_bytes,
+        total_weights_bytes=size_bytes,
+        shard_count=1,
+        architecture="llama",
+        name="demo-model",
+        quantization="Q4_K_M",
+        size_label="7B",
+        context_length=ctx_len,
+        block_count=block_count,
+        embedding_length=4096,
+        head_count=32,
+        head_count_kv=8,
+        head_dim=128,
+    )
+
+
 def test_hardware_edit_validators_cpu_and_gpu() -> None:
     cpu_hw = _cpu_only_hw()
     cpu_lim = compute_hardware_edit_limits(cpu_hw)
     assert cpu_lim["has_gpu"] is False
-    assert cpu_lim["max_ngl"] == 0
     assert cpu_lim["max_threads"] == 8
-    assert cpu_lim["max_ctx_size"] == 32768
+    assert cpu_lim["ram_usable_gb"] == 12.0
+    assert "kv_bytes_per_elem" in cpu_lim
 
-    # CPU-only rejects GPU layers > 0, excessive threads, excessive ctx-size, bad temp/KV/ubatch
-    errs_cpu = validate_preset_options_for_hardware(
+    ginfo = _sample_gguf(weights_gb=4.5, block_count=32, ctx_len=32768)
+
+    # CPU-only rejects GPU layers > 0, excessive threads, bad ctx/temp/KV/ubatch
+    errs_cpu, _ = validate_preset_options_for_hardware(
         {
             "n-gpu-layers": "20",
             "threads": "16",
-            "ctx-size": "131072",
+            "ctx-size": "128",
             "temp": "3.2",
             "cache-type-k": "bad_kv",
             "batch-size": "512",
             "ubatch-size": "1024",
         },
         hw=cpu_hw,
+        ginfo=ginfo,
     )
     assert len(errs_cpu) >= 6
     assert any("GPU dedicada" in e for e in errs_cpu)
@@ -171,7 +199,7 @@ def test_hardware_edit_validators_cpu_and_gpu() -> None:
     assert any("ubatch-size" in e for e in errs_cpu)
 
     # Valid CPU-only edit passes with zero errors
-    ok_cpu = validate_preset_options_for_hardware(
+    ok_cpu, _ = validate_preset_options_for_hardware(
         {
             "n-gpu-layers": "0",
             "threads": "6",
@@ -180,23 +208,38 @@ def test_hardware_edit_validators_cpu_and_gpu() -> None:
             "cache-type-k": "q8_0",
         },
         hw=cpu_hw,
+        ginfo=ginfo,
     )
     assert ok_cpu == []
 
-    # 12 GB GPU hardware allows GPU layers and up to 32768 ctx-size
+    # 12 GB GPU hardware fits 4.5 GB model at 32768 ctx with q8_0 KV, rejects native ctx overflow
     gpu_hw = _gpu_12gb_hw()
-    assert (
-        validate_preset_options_for_hardware(
-            {"n-gpu-layers": "99", "threads": "12", "ctx-size": "32768", "temp": "0.6"},
-            hw=gpu_hw,
-        )
-        == []
+    ok_gpu, _ = validate_preset_options_for_hardware(
+        {
+            "n-gpu-layers": "99",
+            "threads": "12",
+            "ctx-size": "32768",
+            "temp": "0.6",
+            "cache-type-k": "q8_0",
+        },
+        hw=gpu_hw,
+        ginfo=ginfo,
     )
-    gpu_errs = validate_preset_options_for_hardware(
+    assert ok_gpu == []
+
+    gpu_errs, _ = validate_preset_options_for_hardware(
         {"ctx-size": "131072", "threads": "32"},
         hw=gpu_hw,
+        ginfo=ginfo,
     )
-    assert len(gpu_errs) == 2
+    assert any("threads" in e for e in gpu_errs)
+
+    ctx_errs, _ = validate_preset_options_for_hardware(
+        {"ctx-size": "131072"},
+        hw=gpu_hw,
+        ginfo=ginfo,
+    )
+    assert any("contexto nativo" in e for e in ctx_errs)
 
 
 def test_web_api_presets_models_max_is_tuned_validation_and_409(tmp_path: Path) -> None:
@@ -237,10 +280,10 @@ def test_web_api_presets_models_max_is_tuned_validation_and_409(tmp_path: Path) 
             assert by_alias["alpha"]["is_tuned"] is True
             assert by_alias["beta"]["is_tuned"] is False
 
-            # 2) PUT /api/models/alpha rejects hardware-invalid ctx-size with 400
+            # 2) PUT /api/models/alpha rejects hardware-invalid threads (> 16 CPU threads) with 400
             req_bad = urllib.request.Request(
                 f"{base}/api/models/alpha",
-                data=json.dumps({"options": {"ctx-size": "262144"}}).encode("utf-8"),
+                data=json.dumps({"options": {"threads": "64"}}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="PUT",
             )
@@ -286,7 +329,7 @@ def test_frontend_models_controls_and_js_hardware_validator() -> None:
         "Auto-tuneado ✓",
         "mod-vram-disabled",
         "Ya añadido",
-        "validateModelEditValues(",
+        "evaluateModelEdit(",
         "resetOrCancelHfSearch",
     ):
         assert token in SPA_JS
@@ -297,23 +340,29 @@ def test_frontend_models_controls_and_js_hardware_validator() -> None:
 
     node_bin = shutil.which("node")
     if node_bin:
-        start = SPA_JS.index("function validateModelEditValues(vals, lim)")
+        start = SPA_JS.index("function evaluateModelEdit(vals, lim, ggufMeta)")
         end = SPA_JS.index("function renderManagedModels()")
         fn_src = SPA_JS[start:end]
         script = (
             fn_src
             + """
 const cpuLim = {
-  has_gpu: false, min_ctx_size: 256, max_ctx_size: 16384,
-  min_ngl: 0, max_ngl: 0, max_threads: 8, allowed_kv_types: ['f16', 'q8_0']
+  has_gpu: false, vram_total_gb: 0, vram_safe_gb: 0, ram_usable_gb: 12,
+  unified_memory: false, min_ctx_size: 256, max_threads: 8,
+  allowed_kv_types: ['f16', 'q8_0'], kv_bytes_per_elem: { f16: 2.0, q8_0: 1.0625 }
+};
+const gm = {
+  weights_gb: 4.5, block_count: 32, context_length: 16384, head_count_kv: 8, head_dim: 128
 };
 const bad = { ctx: '32768', ngl: '10', temp: '0.7', thr: '12', kv: 'q8_0' };
-const e1 = validateModelEditValues(bad, cpuLim);
-if (!e1.ctx || !e1.ngl || !e1.thr) process.exit(2);
+const e1 = evaluateModelEdit(bad, cpuLim, gm);
+if (!e1.fieldErrors.ctx || !e1.fieldErrors.ngl || !e1.fieldErrors.thr || e1.status !== 'error') {
+  process.exit(2);
+}
 const ok = { ctx: '8192', ngl: '0', temp: '0.7', thr: '4', kv: 'q8_0' };
-const e2 = validateModelEditValues(ok, cpuLim);
-if (Object.keys(e2).length !== 0) process.exit(3);
+const e2 = evaluateModelEdit(ok, cpuLim, gm);
+if (e2.errors.length !== 0 || e2.status !== 'ok') process.exit(3);
 """
         )
         res = subprocess.run([node_bin, "-e", script], check=False, capture_output=True, text=True)
-        assert res.returncode == 0, f"validateModelEditValues failed: {res.stderr}"
+        assert res.returncode == 0, f"evaluateModelEdit failed: {res.stderr}"

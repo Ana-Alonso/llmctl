@@ -4283,50 +4283,186 @@ async function loadManagedModels() {
   } catch (_) {}
 }
 
-function validateModelEditValues(vals, lim) {
-  const errs = {};
-  const minCtx = Number(lim?.min_ctx_size ?? 256);
-  const maxCtx = Number(lim?.max_ctx_size ?? 65536);
-  const hasGpu = lim ? Boolean(lim.has_gpu) : true;
-  const minNgl = hasGpu ? Number(lim?.min_ngl ?? -1) : 0;
-  const maxNgl = hasGpu ? Number(lim?.max_ngl ?? 999) : 0;
-  const maxThr = Number(lim?.max_threads ?? 64);
-  const allowedKv = Array.isArray(lim?.allowed_kv_types) && lim.allowed_kv_types.length
-    ? lim.allowed_kv_types
-    : ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'];
+function evaluateModelEdit(vals, lim, ggufMeta) {
+  const fieldErrors = {};
+  const errors = [];
+  const warnings = [];
+  const hw = lim || {};
+  const hasGpu = Boolean(hw.has_gpu);
+  const minCtx = Number(hw.min_ctx_size || 256);
+  const maxThr = Number(hw.max_threads || hw.cpu_threads || 0);
+  const allowedKv = Array.isArray(hw.allowed_kv_types) ? hw.allowed_kv_types : [];
+  const kvMap = hw.kv_bytes_per_elem || {};
 
+  let parsedCtx = null;
   if (vals.ctx !== '') {
     const n = Number(vals.ctx);
-    if (!Number.isInteger(n) || n < minCtx || n > maxCtx) {
-      errs.ctx = `ctx-size debe ser un entero entre ${minCtx} y ${maxCtx} para este hardware.`;
+    if (!Number.isInteger(n)) {
+      fieldErrors.ctx = true;
+      errors.push('ctx-size debe ser un número entero.');
+    } else if (n < minCtx) {
+      fieldErrors.ctx = true;
+      errors.push(`ctx-size mínimo permitido: ${minCtx}.`);
+    } else if (ggufMeta && ggufMeta.context_length > 0 && n > ggufMeta.context_length) {
+      fieldErrors.ctx = true;
+      errors.push(`ctx-size (${n}) supera el contexto nativo entrenado de este modelo (${ggufMeta.context_length}).`);
+    } else {
+      parsedCtx = n;
     }
   }
+
+  let parsedNgl = null;
   if (vals.ngl !== '') {
     const n = Number(vals.ngl);
     if (!Number.isInteger(n)) {
-      errs.ngl = 'n-gpu-layers debe ser un número entero.';
+      fieldErrors.ngl = true;
+      errors.push('n-gpu-layers debe ser un número entero.');
     } else if (!hasGpu && n !== 0) {
-      errs.ngl = 'Sin GPU dedicada: n-gpu-layers debe ser 0.';
-    } else if (n < minNgl || n > maxNgl) {
-      errs.ngl = `n-gpu-layers debe estar entre ${minNgl} y ${maxNgl}.`;
+      fieldErrors.ngl = true;
+      errors.push('Este dispositivo no tiene GPU dedicada: n-gpu-layers debe ser 0.');
+    } else if (n < -1) {
+      fieldErrors.ngl = true;
+      errors.push('n-gpu-layers debe ser -1 (todas las capas) o >= 0.');
+    } else if (ggufMeta && ggufMeta.block_count > 0 && n > ggufMeta.block_count && n !== 99) {
+      fieldErrors.ngl = true;
+      errors.push(
+        `n-gpu-layers (${n}) supera las capas reales de este modelo (${ggufMeta.block_count}). ` +
+        `Usa -1 para todas o un valor entre 0 y ${ggufMeta.block_count}.`
+      );
+    } else {
+      parsedNgl = n;
     }
   }
+
   if (vals.temp !== '') {
     const n = Number(vals.temp);
     if (Number.isNaN(n) || n < 0 || n > 2) {
-      errs.temp = 'temp debe estar entre 0.0 y 2.0.';
+      fieldErrors.temp = true;
+      errors.push('temp debe estar entre 0.0 y 2.0.');
     }
   }
+
   if (vals.thr !== '') {
     const n = Number(vals.thr);
-    if (!Number.isInteger(n) || n < 1 || n > maxThr) {
-      errs.thr = `threads debe estar entre 1 y ${maxThr} (hilos de esta CPU).`;
+    if (!Number.isInteger(n) || n < 1 || (maxThr > 0 && n > maxThr)) {
+      fieldErrors.thr = true;
+      errors.push(
+        maxThr > 0
+          ? `threads debe estar entre 1 y ${maxThr} (hilos reales de esta CPU).`
+          : 'threads debe ser un entero >= 1.'
+      );
     }
   }
-  if (vals.kv !== '' && !allowedKv.includes(vals.kv.toLowerCase())) {
-    errs.kv = `Tipo KV no válido (${vals.kv}).`;
+
+  if (vals.kv !== '' && allowedKv.length && !allowedKv.includes(vals.kv.toLowerCase())) {
+    fieldErrors.kv = true;
+    errors.push(`Tipo KV no válido (${vals.kv}).`);
   }
-  return errs;
+
+  let summary = '';
+  let status = errors.length ? 'error' : 'neutral';
+
+  if (ggufMeta && !fieldErrors.ctx && !fieldErrors.ngl && !fieldErrors.kv) {
+    const totalLayers = Math.max(1, Number(ggufMeta.block_count || 1));
+    const nativeCtx = Math.max(0, Number(ggufMeta.context_length || 0));
+    const effCtx = parsedCtx !== null ? parsedCtx : Math.min(8192, nativeCtx || 8192);
+    const rawNgl = parsedNgl !== null ? parsedNgl : (hasGpu ? -1 : 0);
+    const effNgl = !hasGpu ? 0 : (rawNgl < 0 ? totalLayers : Math.min(totalLayers, Math.max(0, rawNgl)));
+    const cleanKv = (vals.kv || 'f16').toLowerCase();
+    const bpe = Number(kvMap[cleanKv] ?? kvMap.f16 ?? 2.0);
+    const weightsGb = Number(ggufMeta.weights_gb || 0);
+    const overheadGb = Math.max(0.35, weightsGb * 0.05);
+    const kvHeads = Math.max(1, Number(ggufMeta.head_count_kv || 1));
+    const headDim = Math.max(1, Number(ggufMeta.head_dim || 1));
+    const kvGb = (2 * totalLayers * kvHeads * headDim * Math.max(1, effCtx) * bpe) / (1024 ** 3);
+
+    let vramNeededGb = 0;
+    let ramNeededGb = 0;
+    if (effNgl > 0) {
+      const gpuWeightsGb = weightsGb * (effNgl / totalLayers);
+      vramNeededGb = gpuWeightsGb + kvGb + overheadGb;
+      ramNeededGb = Math.max(0, weightsGb - gpuWeightsGb);
+    } else {
+      ramNeededGb = weightsGb + kvGb + overheadGb;
+    }
+    const totalNeededGb = vramNeededGb + ramNeededGb;
+
+    const vramTotal = Number(hw.vram_total_gb || 0);
+    const vramSafe = Number(hw.vram_safe_gb || 0);
+    const ramUsable = Number(hw.ram_usable_gb || 0);
+    const unified = Boolean(hw.unified_memory);
+    const maxNglForCtx = (hasGpu && weightsGb > 0)
+      ? Math.min(totalLayers, Math.max(0, Math.floor((Math.max(0, vramTotal - kvGb - overheadGb) / weightsGb) * totalLayers)))
+      : 0;
+
+    if (unified) {
+      const poolGb = Math.max(vramTotal, ramUsable);
+      const safePoolGb = Math.max(vramSafe, ramUsable);
+      if (poolGb > 0 && totalNeededGb > poolGb) {
+        fieldErrors.ctx = true;
+        if (effNgl > 0) fieldErrors.ngl = true;
+        errors.push(
+          `No cabe en la memoria unificada del dispositivo: necesita ${totalNeededGb.toFixed(2)} GB ` +
+          `y dispone de ${poolGb.toFixed(2)} GB. Fallará por OOM.`
+        );
+      } else if (safePoolGb > 0 && totalNeededGb > safePoolGb) {
+        warnings.push(`Muy ajustado en memoria unificada (${totalNeededGb.toFixed(2)} / ${poolGb.toFixed(2)} GB).`);
+      }
+      summary = `Memoria unificada · ${totalNeededGb.toFixed(2)} / ${poolGb.toFixed(2)} GB (${effNgl}/${totalLayers} capas · KV ${kvGb.toFixed(2)} GB)`;
+    } else {
+      if (hasGpu && effNgl > 0 && vramNeededGb > vramTotal) {
+        fieldErrors.ngl = true;
+        if (maxNglForCtx === 0) fieldErrors.ctx = true;
+        errors.push(
+          `Desborda la VRAM física de tu GPU: ${effNgl}/${totalLayers} capas + KV (${kvGb.toFixed(2)} GB) ` +
+          `requieren ${vramNeededGb.toFixed(2)} GB y tu GPU tiene ${vramTotal.toFixed(2)} GB. ` +
+          `No va a funcionar: baja n-gpu-layers a ≤ ${maxNglForCtx}, reduce ctx-size o usa KV q8_0/q4_0.`
+        );
+      }
+      if (ramUsable > 0 && ramNeededGb > ramUsable) {
+        fieldErrors.ctx = true;
+        if (effNgl < totalLayers) fieldErrors.ngl = true;
+        errors.push(
+          `Desborda la RAM útil del dispositivo: las capas en RAM requieren ${ramNeededGb.toFixed(2)} GB ` +
+          `y hay ${ramUsable.toFixed(2)} GB disponibles (OOM).`
+        );
+      }
+      const totalAvail = vramTotal + ramUsable;
+      if (totalAvail > 0 && totalNeededGb > totalAvail && !errors.length) {
+        fieldErrors.ctx = true;
+        fieldErrors.ngl = true;
+        errors.push(
+          `No cabe en el dispositivo: requiere ${totalNeededGb.toFixed(2)} GB y dispone de ${totalAvail.toFixed(2)} GB (VRAM + RAM).`
+        );
+      }
+      if (!errors.length) {
+        if (hasGpu && effNgl > 0 && vramNeededGb > vramSafe) {
+          warnings.push(
+            `Margen muy justo en VRAM (${vramNeededGb.toFixed(2)} / ${vramTotal.toFixed(2)} GB): ` +
+            'puede fallar si otras aplicaciones usan GPU.'
+          );
+        }
+        if (hasGpu && ramNeededGb > 0) {
+          warnings.push(
+            `Offload híbrido GPU + RAM (${effNgl}/${totalLayers} capas en GPU: ${vramNeededGb.toFixed(2)} GB VRAM + ` +
+            `${ramNeededGb.toFixed(2)} GB RAM): funcionará, pero más lento que 100% GPU.`
+          );
+        }
+      }
+      if (hasGpu && effNgl > 0 && ramNeededGb === 0) {
+        summary = `100% GPU · ${vramNeededGb.toFixed(2)} / ${vramTotal.toFixed(2)} GB VRAM (${effNgl}/${totalLayers} capas · KV ${kvGb.toFixed(2)} GB)`;
+      } else if (hasGpu && effNgl > 0 && ramNeededGb > 0) {
+        summary = `GPU + RAM · ${vramNeededGb.toFixed(2)} / ${vramTotal.toFixed(2)} GB VRAM + ${ramNeededGb.toFixed(2)} / ${ramUsable.toFixed(2)} GB RAM (${effNgl}/${totalLayers} capas · KV ${kvGb.toFixed(2)} GB · máx GPU ${maxNglForCtx})`;
+      } else {
+        summary = `Solo CPU/RAM · ${ramNeededGb.toFixed(2)} / ${ramUsable.toFixed(2)} GB RAM (0/${totalLayers} capas GPU · KV ${kvGb.toFixed(2)} GB)`;
+      }
+    }
+    status = errors.length ? 'error' : (warnings.length ? 'warn' : 'ok');
+  } else if (!ggufMeta) {
+    summary = 'Cabecera GGUF aún no descargada localmente — cálculo exacto de VRAM disponible tras descargar o cargar el modelo.';
+  }
+
+  return { fieldErrors, errors, warnings, summary, status };
 }
 
 function renderManagedModels() {
@@ -4340,18 +4476,20 @@ function renderManagedModels() {
   const modelsMax = Math.max(1, Number(state.modelsMax || state.cfg?.models_max || 1));
   const loadedCount = state.managedPresets.filter(x => x.router_status === 'loaded').length;
   const slotsFull = loadedCount >= modelsMax;
-  const lim = state.hardwareLimits || {
-    has_gpu: true, vram_total_gb: 0, ram_total_gb: 0, cpu_threads: 16,
-    min_ctx_size: 256, max_ctx_size: 65536, min_ngl: -1, max_ngl: 999,
-    allowed_kv_types: ['f32', 'f16', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'],
-  };
-  const hwSummary = lim.has_gpu
-    ? `${lim.gpu_name ? escHtml(lim.gpu_name) + ' · ' : ''}${lim.vram_total_gb ? lim.vram_total_gb + ' GB VRAM · ' : ''}ctx máx ${lim.max_ctx_size} · GPU layers ${lim.min_ngl}..${lim.max_ngl} · CPU 1..${lim.max_threads}`
-    : `Modo CPU (${lim.ram_total_gb ? lim.ram_total_gb + ' GB RAM · ' : ''}ctx máx ${lim.max_ctx_size} · GPU layers: 0 · CPU 1..${lim.max_threads})`;
-  const kvList = Array.isArray(lim.allowed_kv_types) ? lim.allowed_kv_types : ['f16', 'bf16', 'q8_0', 'q4_0'];
+  const lim = state.hardwareLimits || {};
+  const hasGpu = Boolean(lim.has_gpu);
+  const minCtx = Number(lim.min_ctx_size || 256);
+  const maxThr = Number(lim.max_threads || lim.cpu_threads || 0);
+  const hwBase = hasGpu
+    ? `${lim.gpu_name ? escHtml(lim.gpu_name) + ' · ' : ''}${lim.vram_total_gb} GB VRAM (${lim.vram_safe_gb} GB seguros) · ${lim.ram_usable_gb} GB RAM útil · CPU 1..${maxThr}`
+    : `Modo CPU · ${lim.ram_total_gb || 0} GB RAM (${lim.ram_usable_gb || 0} GB útiles) · GPU layers: 0 · CPU 1..${maxThr}`;
+  const kvList = Array.isArray(lim.allowed_kv_types) && lim.allowed_kv_types.length
+    ? lim.allowed_kv_types
+    : ['f32', 'f16', 'bf16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl'];
 
   for (const m of state.managedPresets) {
     const opts = m.options || {};
+    const gm = m.gguf_meta || null;
     const isLoaded = m.router_status === 'loaded';
     const isTuned = Boolean(m.is_tuned);
     const loadDisabled = !isLoaded && slotsFull;
@@ -4370,9 +4508,19 @@ function renderManagedModels() {
       ? 'Este modelo ya tiene los ajustes óptimos para tu hardware'
       : 'Calcular ajuste óptimo a tu hardware';
     const curKv = String(opts['cache-type-k'] || '').trim().toLowerCase();
-    const kvOptionsHtml = ['<option value="">Por defecto</option>']
+    const kvOptionsHtml = ['<option value="">Por defecto (f16)</option>']
       .concat(kvList.map(k => `<option value="${escHtml(k)}" ${curKv === k ? 'selected' : ''}>${escHtml(k)}</option>`))
       .join('');
+    const hwSummary = gm
+      ? `${hwBase} · GGUF: ${Number(gm.weights_gb).toFixed(2)} GB · ${gm.block_count} capas · ctx nativo ${gm.context_length}`
+      : hwBase;
+    const ctxLabel = gm && gm.context_length > 0
+      ? `ctx-size (${minCtx}–${gm.context_length})`
+      : `ctx-size (≥ ${minCtx})`;
+    const nglLabel = !hasGpu
+      ? 'n-gpu-layers (0 · solo CPU)'
+      : (gm && gm.block_count > 0 ? `n-gpu-layers (-1 o 0–${gm.block_count})` : 'n-gpu-layers (-1 o ≥ 0)');
+    const thrLabel = maxThr > 0 ? `threads (1–${maxThr})` : 'threads (≥ 1)';
 
     const card = document.createElement('div');
     card.className = 'item-card';
@@ -4399,12 +4547,14 @@ function renderManagedModels() {
       <div class="mcp-edit-panel mod-edit-panel" style="display:none;">
         <div class="mod-hw-hint">${hwSummary}</div>
         <div class="form-grid" style="margin-top:0;">
-          <div class="field"><label>ctx-size (${lim.min_ctx_size}–${lim.max_ctx_size})</label><input type="number" step="256" min="${lim.min_ctx_size}" max="${lim.max_ctx_size}" class="clean-input mod-ed-ctx" value="${escHtml(opts['ctx-size'] || '')}" placeholder="ej: ${Math.min(32768, lim.max_ctx_size)}" /></div>
-          <div class="field"><label>n-gpu-layers (${lim.has_gpu ? `${lim.min_ngl}–${lim.max_ngl}` : '0 · solo CPU'})</label><input type="number" step="1" min="${lim.min_ngl}" max="${lim.max_ngl}" class="clean-input mod-ed-ngl" value="${escHtml(opts['n-gpu-layers'] || '')}" placeholder="${lim.has_gpu ? 'ej: 99' : '0'}" /></div>
+          <div class="field"><label>${escHtml(ctxLabel)}</label><input type="number" step="256" min="${minCtx}" ${gm && gm.context_length > 0 ? `max="${gm.context_length}"` : ''} class="clean-input mod-ed-ctx" value="${escHtml(opts['ctx-size'] || '')}" placeholder="ej: ${gm && gm.context_length > 0 ? Math.min(8192, gm.context_length) : 8192}" /></div>
+          <div class="field"><label>${escHtml(nglLabel)}</label><input type="number" step="1" min="${hasGpu ? -1 : 0}" ${!hasGpu ? 'max="0"' : ''} class="clean-input mod-ed-ngl" value="${escHtml(opts['n-gpu-layers'] || '')}" placeholder="${hasGpu ? (gm && gm.block_count > 0 ? `ej: ${gm.block_count}` : 'ej: -1') : '0'}" /></div>
           <div class="field"><label>temp (0.0–2.0)</label><input type="number" step="0.05" min="0" max="2" class="clean-input mod-ed-temp" value="${escHtml(opts['temp'] || '')}" placeholder="ej: 0.7" /></div>
-          <div class="field"><label>threads (1–${lim.max_threads})</label><input type="number" step="1" min="1" max="${lim.max_threads}" class="clean-input mod-ed-thr" value="${escHtml(opts['threads'] || '')}" placeholder="ej: ${Math.max(1, Math.floor((lim.max_threads || 8) / 2))}" /></div>
+          <div class="field"><label>${escHtml(thrLabel)}</label><input type="number" step="1" min="1" ${maxThr > 0 ? `max="${maxThr}"` : ''} class="clean-input mod-ed-thr" value="${escHtml(opts['threads'] || '')}" placeholder="ej: ${Math.max(1, Math.floor((maxThr || 8) / 2))}" /></div>
           <div class="field"><label>cache-type-k / v</label><select class="clean-select mod-ed-kv">${kvOptionsHtml}</select></div>
         </div>
+        <div class="mod-ed-fit" style="display:none;"></div>
+        <div class="mod-ed-warn" style="display:none;"></div>
         <div class="mod-ed-errors" style="display:none;"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px;">
           <button type="button" class="btn btn-sm mod-ed-cancel">Cancelar</button>
@@ -4441,26 +4591,36 @@ function renderManagedModels() {
     const inTemp = card.querySelector('.mod-ed-temp');
     const inThr = card.querySelector('.mod-ed-thr');
     const inKv = card.querySelector('.mod-ed-kv');
+    const fitBox = card.querySelector('.mod-ed-fit');
+    const warnBox = card.querySelector('.mod-ed-warn');
     const errBox = card.querySelector('.mod-ed-errors');
     const saveBtn = card.querySelector('.mod-ed-save');
     const runLiveValidation = () => {
-      const errs = validateModelEditValues({
+      const res = evaluateModelEdit({
         ctx: inCtx.value.trim(),
         ngl: inNgl.value.trim(),
         temp: inTemp.value.trim(),
         thr: inThr.value.trim(),
         kv: inKv.value.trim(),
-      }, lim);
-      inCtx.classList.toggle('input-invalid', Boolean(errs.ctx));
-      inNgl.classList.toggle('input-invalid', Boolean(errs.ngl));
-      inTemp.classList.toggle('input-invalid', Boolean(errs.temp));
-      inThr.classList.toggle('input-invalid', Boolean(errs.thr));
-      inKv.classList.toggle('input-invalid', Boolean(errs.kv));
-      const list = Object.values(errs);
-      errBox.style.display = list.length ? 'block' : 'none';
-      errBox.textContent = list.join(' · ');
-      saveBtn.disabled = list.length > 0;
-      return list.length === 0;
+      }, lim, gm);
+      inCtx.classList.toggle('input-invalid', Boolean(res.fieldErrors.ctx));
+      inNgl.classList.toggle('input-invalid', Boolean(res.fieldErrors.ngl));
+      inTemp.classList.toggle('input-invalid', Boolean(res.fieldErrors.temp));
+      inThr.classList.toggle('input-invalid', Boolean(res.fieldErrors.thr));
+      inKv.classList.toggle('input-invalid', Boolean(res.fieldErrors.kv));
+      if (res.summary) {
+        fitBox.style.display = 'block';
+        fitBox.className = `mod-ed-fit ${res.status === 'error' ? 'err' : (res.status === 'warn' ? 'warn' : (res.status === 'ok' ? 'ok' : ''))}`;
+        fitBox.textContent = res.summary;
+      } else {
+        fitBox.style.display = 'none';
+      }
+      warnBox.style.display = res.warnings.length ? 'block' : 'none';
+      warnBox.textContent = res.warnings.join(' · ');
+      errBox.style.display = res.errors.length ? 'block' : 'none';
+      errBox.textContent = res.errors.join(' · ');
+      saveBtn.disabled = res.errors.length > 0;
+      return res.errors.length === 0;
     };
     for (const inp of [inCtx, inNgl, inTemp, inThr, inKv]) {
       inp.addEventListener('input', runLiveValidation);
@@ -4488,7 +4648,11 @@ function renderManagedModels() {
       });
       const d = await r.json();
       if (!r.ok) return showToast(d.error || 'Error guardando preset', 'err');
-      showToast(`Parámetros de ${m.alias} actualizados`);
+      if (Array.isArray(d.warnings) && d.warnings.length) {
+        showToast(`Guardado con aviso: ${d.warnings[0]}`);
+      } else {
+        showToast(`Parámetros de ${m.alias} actualizados`);
+      }
       loadManagedModels();
       refreshConfigOnly();
     };
