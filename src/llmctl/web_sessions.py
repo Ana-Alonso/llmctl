@@ -7,6 +7,7 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -107,6 +108,58 @@ def revoke_persistent_session(config: AppConfig, token: str) -> bool:
         return False
 
 
+def list_persistent_sessions(
+    config: AppConfig, *, current_token: str = ""
+) -> list[dict[str, object]]:
+    """Return active non-expired persistent sessions without exposing raw tokens."""
+    db_path = sessions_db_path(config)
+    if not db_path.is_file():
+        return []
+    now = time.time()
+    cur_hash = _hash_token(current_token.strip()) if current_token.strip() else ""
+    out: list[dict[str, object]] = []
+    try:
+        with _connect(db_path) as conn:
+            conn.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (now,))
+            rows = conn.execute(
+                "SELECT token_hash, created_at, expires_at FROM web_sessions "
+                "ORDER BY created_at DESC"
+            ).fetchall()
+            for thash, created_at, expires_at in rows:
+                s_hash = str(thash)
+                out.append(
+                    {
+                        "id_prefix": s_hash[:8],
+                        "created_at": float(created_at),
+                        "expires_at": float(expires_at),
+                        "is_current": bool(cur_hash and s_hash == cur_hash),
+                    }
+                )
+    except (sqlite3.Error, OSError):
+        return []
+    return out
+
+
+def revoke_other_persistent_sessions(config: AppConfig, *, keep_token: str = "") -> int:
+    """Revoke all active persistent sessions except *keep_token*."""
+    db_path = sessions_db_path(config)
+    if not db_path.is_file():
+        return 0
+    keep = keep_token.strip()
+    try:
+        with _connect(db_path) as conn:
+            if keep:
+                cur = conn.execute(
+                    "DELETE FROM web_sessions WHERE token_hash != ?",
+                    (_hash_token(keep),),
+                )
+            else:
+                cur = conn.execute("DELETE FROM web_sessions")
+            return max(0, int(cur.rowcount or 0))
+    except (sqlite3.Error, OSError):
+        return 0
+
+
 def clear_persistent_sessions(config: AppConfig) -> int:
     """Delete all stored Homelab Web UI sessions and remove `sessions.db`."""
     db_path = sessions_db_path(config)
@@ -118,3 +171,46 @@ def clear_persistent_sessions(config: AppConfig) -> int:
         removed = max(0, int(cur.rowcount or 0))
     db_path.unlink(missing_ok=True)
     return removed
+
+
+class LoginRateLimiter:
+    """Thread-safe sliding-window rate limiter for Homelab Web UI login attempts."""
+
+    def __init__(self, *, max_attempts: int = 8, window_seconds: float = 300.0) -> None:
+        self._max_attempts = max(1, int(max_attempts))
+        self._window = max(10.0, float(window_seconds))
+        self._lock = threading.Lock()
+        self._failures: dict[str, list[float]] = {}
+
+    def _prune(self, key: str, now: float) -> list[float]:
+        cutoff = now - self._window
+        recent = [ts for ts in self._failures.get(key, []) if ts > cutoff]
+        if recent:
+            self._failures[key] = recent
+        else:
+            self._failures.pop(key, None)
+        return recent
+
+    def check(self, key: str) -> tuple[bool, int]:
+        """Return `(allowed, retry_after_seconds)` for client *key*."""
+        now = time.time()
+        with self._lock:
+            recent = self._prune(key, now)
+            if len(recent) >= self._max_attempts:
+                retry_after = max(1, int(self._window - (now - recent[0])) + 1)
+                return False, retry_after
+            return True, 0
+
+    def record_failure(self, key: str) -> int:
+        """Record one failed login attempt and return current failure count in window."""
+        now = time.time()
+        with self._lock:
+            recent = self._prune(key, now)
+            recent.append(now)
+            self._failures[key] = recent
+            return len(recent)
+
+    def reset(self, key: str) -> None:
+        """Clear recorded failures for client *key* after a successful login."""
+        with self._lock:
+            self._failures.pop(key, None)

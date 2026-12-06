@@ -766,6 +766,19 @@ def set_config_web_proxy(
     _save_toml_file(config_file, raw)
 
 
+def set_config_models_max(config_file: Path, models_max: int) -> int:
+    """Persist [server].models_max (1..8) in config.toml and return the saved value."""
+    val = int(models_max)
+    if val < 1 or val > 8:
+        raise ValueError("models_max debe estar entre 1 y 8.")
+    raw = _load_toml_file(config_file)
+    srv_sec = dict(_toml_section(raw, "server"))
+    srv_sec["models_max"] = val
+    raw["server"] = srv_sec
+    _save_toml_file(config_file, raw)
+    return val
+
+
 def load_config(
     *,
     config_path: str | Path | None = None,

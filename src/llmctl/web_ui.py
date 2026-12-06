@@ -197,11 +197,15 @@ from llmctl.web_models import (
     safe_web_error,
     search_hf_gguf_models,
     tune_preset_from_web,
+    update_models_max_from_web,
     update_preset_options_from_web,
 )
 from llmctl.web_search import RIGOR_PROFILES
 from llmctl.web_sessions import (
+    LoginRateLimiter,
     create_persistent_session,
+    list_persistent_sessions,
+    revoke_other_persistent_sessions,
     revoke_persistent_session,
     validate_persistent_session,
 )
@@ -365,6 +369,7 @@ class WebUIState:
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
         self._sessions: dict[str, float] = {}
         self._model_vram_gb: dict[str, float] = {}
+        self.login_limiter = LoginRateLimiter()
 
     def record_model_vram(
         self,
@@ -436,6 +441,15 @@ class WebUIState:
         with self._lock:
             self._sessions.pop(clean, None)
         revoke_persistent_session(self.config, clean)
+
+    def revoke_other_sessions(self, keep_tok: str) -> int:
+        clean = keep_tok.strip()
+        with self._lock:
+            if clean and clean in self._sessions:
+                self._sessions = {clean: self._sessions[clean]}
+            else:
+                self._sessions.clear()
+        return revoke_other_persistent_sessions(self.config, keep_token=clean)
 
     def store_attachment(self, att: Attachment) -> str:
         att_id = uuid.uuid4().hex[:12]
@@ -715,8 +729,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 alias = urllib.parse.unquote(m_mod.group(1))
                 opts_val = body.get("options")
                 raw_opts: dict[str, Any] = opts_val if isinstance(opts_val, dict) else body
+                reload_flag = bool(body.get("reload", False))
                 try:
-                    res = update_preset_options_from_web(state.config, alias, raw_opts)
+                    res = update_preset_options_from_web(
+                        state.config, alias, raw_opts, reload_model=reload_flag
+                    )
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
                     return
@@ -743,6 +760,32 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     FAVICON_SVG.encode("utf-8"),
                     "image/svg+xml; charset=utf-8",
                     extra_headers={"Cache-Control": "public, max-age=86400"},
+                )
+                return
+
+            if path == "/manifest.webmanifest":
+                manifest = {
+                    "name": "llmctl · Asistente IA Local",
+                    "short_name": "llmctl",
+                    "description": "Interfaz web local y privada para modelos GGUF, MCP y tareas.",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "background_color": "#0c0e11",
+                    "theme_color": "#0c0e11",
+                    "icons": [
+                        {
+                            "src": "/favicon.svg",
+                            "sizes": "any",
+                            "type": "image/svg+xml",
+                            "purpose": "any maskable",
+                        }
+                    ],
+                }
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+                    "application/manifest+json; charset=utf-8",
+                    extra_headers={"Cache-Control": "public, max-age=3600"},
                 )
                 return
 
@@ -810,6 +853,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if not self._require_auth(path):
+                return
+
+            if path == "/api/auth/sessions":
+                cur_tok = self._extract_session_cookie()
+                sessions = list_persistent_sessions(state.config, current_token=cur_tok)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"sessions": sessions, "count": len(sessions)},
+                )
                 return
 
             if path == "/api/vram":
@@ -1374,13 +1426,31 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not state.login_required():
                     self._send_json(HTTPStatus.OK, {"ok": True, "require_login": False})
                     return
+                client_ip = str(self.client_address[0]) or "unknown"
+                allowed, retry_after = state.login_limiter.check(client_ip)
+                if not allowed:
+                    self._send_json(
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                        {
+                            "ok": False,
+                            "error": (
+                                f"Demasiados intentos fallidos. Espera {retry_after}s "
+                                "antes de volver a intentarlo."
+                            ),
+                            "retry_after": retry_after,
+                        },
+                        extra_headers={"Retry-After": str(retry_after)},
+                    )
+                    return
                 pw = str(body.get("password") or "")
                 if not verify_web_password(pw, state.config.homelab_password_hash):
+                    state.login_limiter.record_failure(client_ip)
                     self._send_json(
                         HTTPStatus.UNAUTHORIZED,
                         {"ok": False, "error": "Contraseña incorrecta."},
                     )
                     return
+                state.login_limiter.reset(client_ip)
                 tok = state.create_session()
                 cookie = f"llmctl_session={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"
                 self._send_json(
@@ -1401,6 +1471,25 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if not self._require_auth(path):
+                return
+
+            if path == "/api/auth/sessions/revoke-others":
+                cur_tok = self._extract_session_cookie()
+                revoked = state.revoke_other_sessions(cur_tok)
+                self._send_json(HTTPStatus.OK, {"ok": True, "revoked": revoked})
+                return
+
+            if path == "/api/models/parallel-limit":
+                raw_max = body.get("models_max")
+                try:
+                    if raw_max is None:
+                        raise ValueError("Indica un valor válido para models_max (1-8).")
+                    res = update_models_max_from_web(state.config, int(raw_max))
+                except (ValueError, TypeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("models_updated", models_max=res["models_max"])
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/attachments/extract":
