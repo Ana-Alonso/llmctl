@@ -648,6 +648,10 @@ async function refreshConfigOnly() {
     const res = await fetch('/api/config');
     if (!res.ok) return;
     state.cfg = await res.json();
+  if (state.cfg.node_link) {
+    state.nodeLink = state.cfg.node_link;
+    renderNodeLinkStatus();
+  }
     renderModelsUI();
   } catch (_) {}
 }
@@ -3691,6 +3695,10 @@ async function init() {
     return;
   }
   state.cfg = await res.json();
+  if (state.cfg.node_link) {
+    state.nodeLink = state.cfg.node_link;
+    renderNodeLinkStatus();
+  }
   for (const p of (state.cfg.rigor_profiles || [])) state.rigorProfiles[p.level] = p;
   state.rigorLevel = state.cfg.research_rigor || 3;
   state.depth = state.cfg.research_depth || 'standard';
@@ -3730,10 +3738,171 @@ async function loadNodes() {
     if (!r.ok) return;
     const d = await r.json();
     state.nodes = d.nodes || [];
+    state.nodeLink = d.node_link || null;
+    state.centralStatus = d.central_status || null;
+    state.localDataCounts = d.local_data_counts || null;
     const online = state.nodes.filter(n => n.enabled && n.last_status === 'online').length;
     if ($('nodesCount')) $('nodesCount').textContent = String(online || state.nodes.length);
+    renderNodeLinkStatus();
     renderNodes();
   } catch (_) {}
+}
+
+function renderNodeLinkStatus() {
+  const link = state.nodeLink;
+  const st = state.centralStatus || {};
+  const counts = state.localDataCounts || {};
+  const sbBadge = $('sidebarNodeBadge');
+  const roleBadge = $('thisDeviceRoleBadge');
+  const linkedBox = $('nodeLinkedStatusBox');
+  const unlinkedBox = $('nodeUnlinkedBox');
+  const summaryEl = $('nodeLinkedSummary');
+  const dataEl = $('nodeLocalDataSummary');
+  const openLink = $('openCentralServerLink');
+
+  if (link && link.enabled) {
+    const isOnline = st.online === true;
+    if (sbBadge) {
+      sbBadge.style.display = 'block';
+      sbBadge.style.borderColor = isOnline ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.5)';
+      sbBadge.style.background = isOnline ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)';
+      sbBadge.innerHTML = `<div style="font-weight:600;display:flex;align-items:center;gap:6px;"><span class="status-dot ${isOnline ? 'loaded' : 'warn'}"></span><span>NODO · @${escHtml(link.slug || link.node_name)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${isOnline ? 'Conectado al servidor central' : 'Servidor central sin conexión'}</div>`;
+    }
+    if (roleBadge) {
+      roleBadge.className = `tag-soft ${isOnline ? 'ok' : 'warn'}`;
+      roleBadge.textContent = isOnline
+        ? `NODO @${link.slug || link.node_name} · Conectado`
+        : `NODO @${link.slug || link.node_name} · Central sin conexión`;
+    }
+    if (linkedBox) linkedBox.style.display = 'block';
+    if (unlinkedBox) unlinkedBox.style.display = 'none';
+    if (openLink) openLink.href = safeUrl(link.central_url);
+    if (summaryEl) {
+      const regNote = st.registered_on_central === true
+        ? ' · <span style="color:var(--ok,#10b981);">Registrado en el servidor central</span>'
+        : (st.registered_on_central === false
+          ? ' · <span style="color:var(--warn,#f59e0b);">Aún no registrado en el central</span>'
+          : '');
+      summaryEl.innerHTML = `Este equipo actúa como <strong>Nodo híbrido</strong> (<code>@${escHtml(link.slug || link.node_name)}</code>) conectado al servidor central <code>${escHtml(link.central_url)}</code>${regNote}.`;
+    }
+    if (dataEl) {
+      const cConv = Number(counts.conversations_total || 0);
+      const cProj = Number(counts.projects || 0);
+      const cMem = Number(counts.memory_facts || 0);
+      const cSch = Number(counts.scheduled_tasks || 0);
+      const cMcp = Number(counts.mcp_servers || 0);
+      const cCmd = Number(counts.slash_commands || 0);
+      const totalLocal = cConv + cProj + cMem + cSch + cMcp + cCmd;
+      dataEl.textContent = totalLocal > 0
+        ? `Datos locales en este nodo listos para transferir: ${cConv} chats · ${cProj} proyectos · ${cMem} recuerdos · ${cSch} tareas · ${cCmd} comandos / · ${cMcp} MCPs.`
+        : 'Este nodo no tiene datos locales pendientes de transferir.';
+    }
+  } else {
+    if (sbBadge) sbBadge.style.display = 'none';
+    if (roleBadge) {
+      roleBadge.className = 'tag-soft';
+      roleBadge.textContent = 'Servidor central / independiente';
+    }
+    if (linkedBox) linkedBox.style.display = 'none';
+    if (unlinkedBox) unlinkedBox.style.display = 'block';
+  }
+}
+
+if ($('sidebarNodeBadge')) {
+  $('sidebarNodeBadge').onclick = () => switchView('nodes');
+}
+if ($('saveNodeLinkBtn')) {
+  $('saveNodeLinkBtn').onclick = async () => {
+    const node_name = ($('nodeLinkNameInput')?.value || '').trim();
+    const central_url = ($('nodeLinkCentralUrlInput')?.value || '').trim();
+    const central_ssh = ($('nodeLinkCentralSshInput')?.value || '').trim();
+    if (!node_name || !central_url) {
+      return showToast('Indica el alias de este nodo y la URL del servidor central', 'err');
+    }
+    const btn = $('saveNodeLinkBtn');
+    btn.disabled = true; btn.textContent = 'Vinculando...';
+    try {
+      const r = await fetch('/api/node-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ node_name, central_url, central_ssh }),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        showToast(d.error || 'No se pudo vincular el nodo', 'err');
+      } else {
+        await loadNodes();
+        showToast(
+          d.central_status?.online
+            ? `Vinculado como nodo @${d.node_link.slug} (conectado al central)`
+            : `Vínculo guardado como nodo @${d.node_link.slug} (central sin respuesta ahora)`,
+          d.central_status?.online ? 'ok' : 'warn'
+        );
+      }
+    } catch (_) {
+      showToast('Error al vincular con el servidor central', 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Vincular este equipo como nodo';
+    }
+  };
+}
+if ($('unlinkNodeBtn')) {
+  $('unlinkNodeBtn').onclick = async () => {
+    if (!(await uiConfirm('Desvincular nodo', '¿Desvincular este equipo del servidor central? Volverá a mostrarse como equipo independiente.', 'Desvincular'))) return;
+    await fetch('/api/node-link', { method: 'DELETE' });
+    await loadNodes();
+    showToast('Equipo desvinculado del servidor central');
+  };
+}
+if ($('transferNodeDataBtn')) {
+  $('transferNodeDataBtn').onclick = () => {
+    const panel = $('nodeTransferPanel');
+    if (panel) panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  };
+}
+if ($('cancelTransferNodeDataBtn')) {
+  $('cancelTransferNodeDataBtn').onclick = () => {
+    const panel = $('nodeTransferPanel');
+    if (panel) panel.style.display = 'none';
+  };
+}
+if ($('confirmTransferNodeDataBtn')) {
+  $('confirmTransferNodeDataBtn').onclick = async () => {
+    const purge_local = Boolean($('nodeTransferPurgeChk')?.checked);
+    const central_password = ($('nodeTransferPassword')?.value || '').trim();
+    const msg = purge_local
+      ? 'Se transferirán todas las BBDD y JSON locales al servidor central y después se limpiará la copia local en este nodo. ¿Continuar?'
+      : 'Se empaquetarán y transferirán todas las BBDD y JSON locales de este nodo al servidor central (conservando copia local). ¿Continuar?';
+    if (!(await uiConfirm('Transferir datos al servidor central', msg, 'Transferir'))) return;
+    const btn = $('confirmTransferNodeDataBtn');
+    const out = $('nodeTransferResult');
+    btn.disabled = true; btn.textContent = 'Transfiriendo...';
+    if (out) { out.style.display = 'block'; out.textContent = 'Empaquetando y enviando datos al servidor central...'; }
+    try {
+      const r = await fetch('/api/node-link/transfer-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ central_password, purge_local, include_secrets: true }),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        if (out) out.textContent = `⚠️ ${d.error || 'Error en la transferencia'}`;
+        showToast(d.error || 'Error transfiriendo datos al central', 'err');
+      } else {
+        const imp = d.imported || {};
+        const summary = `✅ Transferido a ${d.central_url}: ${imp.conversations || 0} chats, ${imp.projects || 0} proyectos, ${imp.memory_facts || 0} recuerdos, ${imp.schedules || 0} tareas, ${imp.slash_commands || 0} comandos /, ${imp.mcp_servers || 0} MCPs${d.purged_local ? ' (copia local limpiada)' : ''}.`;
+        if (out) out.textContent = summary;
+        if ($('nodeTransferPassword')) $('nodeTransferPassword').value = '';
+        await loadNodes();
+        showToast('Datos transferidos al servidor central', 'ok');
+      }
+    } catch (_) {
+      if (out) out.textContent = '⚠️ Error de conexión al transferir los datos.';
+      showToast('Error de conexión durante la transferencia', 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Confirmar transferencia al central';
+    }
+  };
 }
 
 function renderNodes() {

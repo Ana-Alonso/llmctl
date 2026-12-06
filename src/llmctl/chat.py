@@ -767,6 +767,9 @@ def run_chat(
     last_research_md: str = ""
     last_research_title: str = ""
 
+    from llmctl import __version__
+
+    console.banner(__version__, host_ctx.banner_summary())
     console.header(
         tr(
             "Chat con [{alias}] ({url})",

@@ -2,6 +2,20 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.32.0] - 2026-12-06
+
+### Added
+- **Explicit Node-Device Link State & Live Central Status (`nodes.py`, `web_ui.py`, `workspace_agent.py`, `cli.py`, `cli_workspace.py`, `static/index.html`, `static/app.js`)**:
+  - Added persistent `node_link.json` (`NodeLinkConfig`, `load_node_link`, `save_node_link`, `clear_node_link`, `probe_central_server`) so secondary devices explicitly know and display that they act as a **Nodo híbrido** connected to a central server.
+  - Auto-persisted during `llmctl node bridge` and configurable via `llmctl node link / unlink` or the new **Rol de este dispositivo** card (`#thisDeviceRoleCard`) and persistent sidebar badge (`#sidebarNodeBadge`) in the Web UI.
+  - Integrated `load_node_link` into `detect_host_node_context` so `llmctl chat` / `llmctl code` always identifies linked nodes accurately.
+- **1-Click Node → Central Server Data Transfer (`nodes.py`, `privacy.py`, `web_ui.py`, `cli.py`, `cli_workspace.py`, `static/index.html`, `static/app.js`)**:
+  - Expanded portable export/import (`export_user_data_zip` / `import_user_data_zip`) to also include custom `/` slash commands (`slash_commands.json`), MCP servers (`mcp_servers.json`), and scheduled-task `offline_policy` / `fallback_model`.
+  - Added `transfer_node_data_to_central()`, `POST /api/node-link/transfer-data`, `llmctl node transfer-data`, and the **Transferir datos al servidor central** button in the node's Web UI (with optional central password auth and optional post-transfer local cleanup).
+- **Refreshed CLI Banner, Complete Help & `llama.app` Official Installer (`ui.py`, `cli.py`, `chat.py`, `server_installer.py`, `install.sh`, `install.ps1`)**:
+  - Added stylized Unicode/ASCII brand banner (`Console.banner`) for `llmctl help`, `llmctl -i`, and interactive `llmctl chat` / `llmctl code`, and refreshed grouped help with all new commands (`code`, `slash`, `node link/unlink/edit/transfer-data`, `update`, `uninstall`, `config --models-max`).
+  - Updated `install.sh`, `install.ps1`, and `llmctl server install` to prefer the official `llama.app` one-line installer (`https://llama.app/install.sh` / `https://llama.app/install.ps1`) with automatic fallback to GitHub Releases.
+
 ## [0.31.0] - 2026-12-06
 
 ### Added

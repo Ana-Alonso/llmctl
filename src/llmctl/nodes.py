@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 import os
@@ -13,6 +14,7 @@ import uuid
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -435,3 +437,268 @@ def build_node_bridge_command(
         str(int(ssh_port)),
         ssh_target.strip(),
     ]
+
+
+# ── Node-side link to a Central Server & 1-click Data Transfer ───────────────
+
+
+@dataclass
+class NodeLinkConfig:
+    """Stored on a secondary device to declare that THIS device is a hybrid node of a central."""
+
+    node_name: str
+    central_url: str
+    enabled: bool = True
+    central_ssh: str = ""
+    ssh_port: int = 22
+    local_port: int = DEFAULT_BRIDGE_LOCAL_PORT
+    remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT
+    linked_at: str = ""
+
+    @property
+    def slug(self) -> str:
+        return slugify_node_name(self.node_name)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["slug"] = self.slug
+        return data
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> NodeLinkConfig:
+        return cls(
+            node_name=str(raw.get("node_name") or "").strip(),
+            central_url=str(raw.get("central_url") or "").strip().rstrip("/"),
+            enabled=bool(raw.get("enabled", True)),
+            central_ssh=str(raw.get("central_ssh") or "").strip(),
+            ssh_port=max(1, min(65535, int(raw.get("ssh_port") or 22))),
+            local_port=max(1, min(65535, int(raw.get("local_port") or DEFAULT_BRIDGE_LOCAL_PORT))),
+            remote_port=max(
+                1, min(65535, int(raw.get("remote_port") or DEFAULT_BRIDGE_REMOTE_PORT))
+            ),
+            linked_at=str(raw.get("linked_at") or "").strip(),
+        )
+
+
+def node_link_path(config: AppConfig) -> Path:
+    """Return path to `node_link.json` storing this device's link to a central server."""
+    return config.config_file.parent / "node_link.json"
+
+
+def load_node_link(config: AppConfig) -> NodeLinkConfig | None:
+    """Load this device's central-server node link, or return None if standalone/central."""
+    path = node_link_path(config)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    link = NodeLinkConfig.from_dict(raw)
+    if not link.enabled or not link.central_url or not link.node_name:
+        return None
+    return link
+
+
+def save_node_link(config: AppConfig, link: NodeLinkConfig) -> NodeLinkConfig:
+    """Validate and atomically persist this device's link to a central server."""
+    clean_name = link.node_name.strip()
+    if not clean_name:
+        raise ValueError(tr("El nombre del nodo es obligatorio.", "Node name is required."))
+    clean_url = validate_http_url(link.central_url).rstrip("/")
+    saved = NodeLinkConfig(
+        node_name=clean_name,
+        central_url=clean_url,
+        enabled=bool(link.enabled),
+        central_ssh=link.central_ssh.strip(),
+        ssh_port=max(1, min(65535, int(link.ssh_port or 22))),
+        local_port=max(1, min(65535, int(link.local_port or DEFAULT_BRIDGE_LOCAL_PORT))),
+        remote_port=max(1, min(65535, int(link.remote_port or DEFAULT_BRIDGE_REMOTE_PORT))),
+        linked_at=link.linked_at or datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    path = node_link_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps(saved.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    _restrict_file_permissions(tmp)
+    os.replace(tmp, path)
+    _restrict_file_permissions(path)
+    return saved
+
+
+def clear_node_link(config: AppConfig) -> bool:
+    """Remove this device's node-link file so it behaves as standalone/central again."""
+    path = node_link_path(config)
+    if not path.is_file():
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
+def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[str, Any]:
+    """Check whether the linked central server is reachable and whether this node is registered."""
+    base = link.central_url.rstrip("/")
+    auth_required = False
+    online = False
+    central_version = ""
+    registered_on_central: bool | None = None
+    last_err = ""
+
+    # 1. Check /api/auth/status (always accessible even when Homelab login is enabled)
+    try:
+        req = urllib.request.Request(
+            f"{base}/api/auth/status", headers=default_headers(), method="GET"
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if 200 <= resp.status < 300:
+                online = True
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(data, dict):
+                    auth_required = bool(data.get("auth_required", False))
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        last_err = str(exc)
+
+    # 2. If reachable & no auth wall, check /api/nodes to see if our slug is registered there
+    if online and not auth_required:
+        try:
+            req_n = urllib.request.Request(
+                f"{base}/api/nodes", headers=default_headers(), method="GET"
+            )
+            with urllib.request.urlopen(req_n, timeout=timeout) as resp:
+                if 200 <= resp.status < 300:
+                    ndata = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    items = ndata.get("nodes", []) if isinstance(ndata, dict) else []
+                    if isinstance(items, list):
+                        registered_on_central = any(
+                            isinstance(it, dict)
+                            and (
+                                str(it.get("slug") or "").lower() == link.slug
+                                or str(it.get("name") or "").strip().lower()
+                                == link.node_name.strip().lower()
+                            )
+                            for it in items
+                        )
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            pass
+
+    if online and not auth_required:
+        try:
+            req_c = urllib.request.Request(
+                f"{base}/api/config", headers=default_headers(), method="GET"
+            )
+            with urllib.request.urlopen(req_c, timeout=timeout) as resp:
+                if 200 <= resp.status < 300:
+                    cdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    if isinstance(cdata, dict):
+                        central_version = str(cdata.get("version") or "")
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            pass
+
+    return {
+        "online": online,
+        "auth_required": auth_required,
+        "registered_on_central": registered_on_central,
+        "central_version": central_version,
+        "error": "" if online else (last_err or "Servidor central inalcanzable."),
+    }
+
+
+def transfer_node_data_to_central(
+    config: AppConfig,
+    *,
+    central_url: str = "",
+    central_password: str = "",
+    include_secrets: bool = True,
+    purge_local: bool = False,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Package all local DBs/JSONs from this node and upload them into the central server."""
+    from llmctl.privacy import export_user_data_zip, purge_user_data
+
+    link = load_node_link(config)
+    raw_target = central_url.strip() or (link.central_url if link is not None else "")
+    if not raw_target:
+        raise ValueError(
+            tr(
+                "Indica la URL del servidor central o vincula primero este nodo.",
+                "Provide the central server URL or link this node first.",
+            )
+        )
+    target_base = validate_http_url(raw_target).rstrip("/")
+
+    # Optional login on central server if password was provided
+    cookie_header = ""
+    if central_password.strip():
+        login_body = json.dumps({"password": central_password.strip()}).encode("utf-8")
+        login_req = urllib.request.Request(
+            f"{target_base}/api/auth/login",
+            data=login_body,
+            headers={**default_headers(), "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(login_req, timeout=15.0) as lresp:
+                raw_cookie = lresp.headers.get("Set-Cookie") or ""
+                if raw_cookie:
+                    cookie_header = raw_cookie.split(";", 1)[0].strip()
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"Error autenticando en el servidor central ({err.code}): {detail[:200]}"
+            ) from err
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"No se pudo conectar con el servidor central: {exc}") from exc
+
+    raw_zip = export_user_data_zip(config, include_secrets=include_secrets)
+    import_body = json.dumps({"content_b64": base64.b64encode(raw_zip).decode("ascii")}).encode(
+        "utf-8"
+    )
+    headers = {
+        **default_headers(),
+        "Content-Type": "application/json",
+        "Content-Length": str(len(import_body)),
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+
+    req = urllib.request.Request(
+        f"{target_base}/api/privacy/import",
+        data=import_body,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", errors="replace")
+        if err.code == 401:
+            raise RuntimeError(
+                "El servidor central requiere contraseña de acceso (introduce la contraseña del "
+                "servidor central para transferir los datos)."
+            ) from err
+        raise RuntimeError(
+            f"El servidor central rechazó la transferencia ({err.code}): {detail[:200]}"
+        ) from err
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Error transfiriendo datos al servidor central: {exc}") from exc
+
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        raise RuntimeError(str(payload.get("error") if isinstance(payload, dict) else payload))
+
+    purged = False
+    if purge_local:
+        purge_user_data(config, ["all"])
+        purged = True
+
+    return {
+        "ok": True,
+        "central_url": target_base,
+        "zip_bytes": len(raw_zip),
+        "imported": payload.get("imported", {}),
+        "purged_local": purged,
+    }

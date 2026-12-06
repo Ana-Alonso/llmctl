@@ -100,8 +100,13 @@ if (Get-Command llmctl -ErrorAction SilentlyContinue) {
     }
     if (-not $NoServer -and $env:LLMCTL_SKIP_SERVER -ne "1") {
         if (-not (Get-Command llama-server -ErrorAction SilentlyContinue)) {
-            Write-Host "Instalando binario oficial de llama-server adaptado a tu hardware..."
-            try { llmctl server install } catch { Write-Warning "No se pudo descargar llama-server; ejecuta: llmctl server install" }
+            Write-Host "Instalando llama.cpp mediante instalador oficial (https://llama.app/install.ps1)..."
+            try {
+                irm https://llama.app/install.ps1 | iex
+            } catch {
+                try { llmctl server install } catch { Write-Warning "No se pudo instalar llama-server; ejecuta: llmctl server install" }
+            }
+            $env:Path = "$LocalBin;$HOME\.llama.app\bin;$env:Path"
         }
         try { llmctl on } catch { Write-Warning "No se pudo arrancar llama-server; revisa con: llmctl doctor" }
     }

@@ -31,7 +31,14 @@ from llmctl.history import (
     save_web_conversation,
     vacuum_history_db,
 )
-from llmctl.mcp_client import clear_mcp_servers, load_mcp_servers, mcp_config_path
+from llmctl.mcp_client import (
+    McpDuplicateError,
+    McpServerConfig,
+    clear_mcp_servers,
+    load_mcp_servers,
+    mcp_config_path,
+    save_mcp_server,
+)
 from llmctl.notifications import load_notification_settings, notifications_config_path
 from llmctl.rag import clear_rag_index, rag_db_path
 from llmctl.scheduler import (
@@ -40,6 +47,11 @@ from llmctl.scheduler import (
     list_scheduled_runs,
     list_scheduled_tasks,
     schedules_db_path,
+)
+from llmctl.slash_commands import (
+    load_custom_slash_commands,
+    save_custom_slash_command,
+    slash_commands_path,
 )
 from llmctl.user_context import (
     add_user_fact,
@@ -99,6 +111,7 @@ def get_data_inventory(config: AppConfig) -> dict[str, Any]:
     mem_file = user_memory_path(config)
     mcp_file = mcp_config_path(config)
     notif_file = notifications_config_path(config)
+    slash_file = slash_commands_path(config)
 
     general_convs = count_web_conversations(config, project_id="")
     total_convs = count_web_conversations(config, project_id=None)
@@ -112,6 +125,7 @@ def get_data_inventory(config: AppConfig) -> dict[str, Any]:
     memory_store = load_user_memory(config)
     mcp_servers = load_mcp_servers(config)
     notif_cfg = load_notification_settings(config)
+    slash_cmds = load_custom_slash_commands(config)
 
     files = [
         {
@@ -156,6 +170,13 @@ def get_data_inventory(config: AppConfig) -> dict[str, Any]:
             "exists": notif_file.is_file(),
             "size_bytes": _file_size(notif_file),
         },
+        {
+            "id": "slash_commands",
+            "label": "Comandos / personalizados (JSON 0600)",
+            "path": str(slash_file),
+            "exists": slash_file.is_file(),
+            "size_bytes": _file_size(slash_file),
+        },
     ]
 
     total_bytes = sum(int(f["size_bytes"]) for f in files)
@@ -176,6 +197,7 @@ def get_data_inventory(config: AppConfig) -> dict[str, Any]:
             "memory_facts": len(memory_store.facts),
             "memory_enabled": memory_store.enabled,
             "mcp_servers": len(mcp_servers),
+            "slash_commands": len(slash_cmds),
             "notifications_configured": bool(
                 notif_cfg.telegram_enabled or notif_cfg.discord_enabled
             ),
@@ -207,6 +229,7 @@ def export_user_data_zip(config: AppConfig, *, include_secrets: bool = False) ->
         s.to_storage_dict() if include_secrets else s.to_public_dict()
         for s in load_mcp_servers(config)
     ]
+    slash_payload = [c.to_dict() for c in load_custom_slash_commands(config)]
 
     manifest = {
         "format": "llmctl-user-export-v1",
@@ -228,6 +251,7 @@ def export_user_data_zip(config: AppConfig, *, include_secrets: bool = False) ->
             "user_memory.json": memory_data,
             "schedules.json": schedules_payload,
             "mcp_servers.json": mcps_payload,
+            "slash_commands.json": slash_payload,
         }
         for name, data in entries.items():
             zf.writestr(name, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -243,7 +267,14 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
     except zipfile.BadZipFile as exc:
         raise ValueError("Archivo ZIP inválido o corrupto.") from exc
 
-    imported = {"projects": 0, "conversations": 0, "memory_facts": 0, "schedules": 0}
+    imported = {
+        "projects": 0,
+        "conversations": 0,
+        "memory_facts": 0,
+        "schedules": 0,
+        "slash_commands": 0,
+        "mcp_servers": 0,
+    }
     total_uncompressed = 0
     with zf:
         for info in zf.infolist():
@@ -349,10 +380,53 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
                         model=str(s.get("model") or ""),
                         rigor_level=int(s.get("rigor_level") or 3),
                         depth=str(s.get("depth") or "standard"),
+                        offline_policy=str(s.get("offline_policy") or "fallback"),
+                        fallback_model=str(s.get("fallback_model") or ""),
                     )
                     existing_titles.add(title.lower())
                     imported["schedules"] += 1
                 except ValueError:
+                    continue
+
+        # 5. Custom Slash Commands
+        raw_cmds = _read_json("slash_commands.json")
+        if isinstance(raw_cmds, list):
+            existing_cmds = {c.name.lower() for c in load_custom_slash_commands(config)}
+            for sc in raw_cmds:
+                if not isinstance(sc, dict):
+                    continue
+                cname = str(sc.get("name") or "").strip().lstrip("/").lower()
+                tpl = str(sc.get("prompt_template") or "").strip()
+                if not cname or not tpl or cname in existing_cmds:
+                    continue
+                try:
+                    save_custom_slash_command(
+                        config,
+                        name=cname,
+                        description=str(sc.get("description") or ""),
+                        prompt_template=tpl,
+                    )
+                    existing_cmds.add(cname)
+                    imported["slash_commands"] += 1
+                except ValueError:
+                    continue
+
+        # 6. MCP Servers (merge non-destructively, skip existing names/slugs)
+        raw_mcps = _read_json("mcp_servers.json")
+        if isinstance(raw_mcps, list):
+            existing_mcp_names = {m.name.strip().lower() for m in load_mcp_servers(config)}
+            for m in raw_mcps:
+                if not isinstance(m, dict):
+                    continue
+                mname = str(m.get("name") or "").strip()
+                if not mname or mname.lower() in existing_mcp_names:
+                    continue
+                try:
+                    srv = McpServerConfig.from_dict(m)
+                    save_mcp_server(config, srv)
+                    existing_mcp_names.add(mname.lower())
+                    imported["mcp_servers"] += 1
+                except (ValueError, McpDuplicateError):
                     continue
 
     return imported
@@ -383,6 +457,9 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         if notif_path.is_file():
             notif_path.unlink(missing_ok=True)
             notif_removed = True
+        slash_path = slash_commands_path(config)
+        if slash_path.is_file():
+            slash_path.unlink(missing_ok=True)
         hist_removed = clear_history(config)
         clear_rag_index(config)
         rag_path = rag_db_path(config)

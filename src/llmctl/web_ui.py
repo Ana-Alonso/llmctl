@@ -114,13 +114,19 @@ from llmctl.mcp_client import (
 from llmctl.nodes import (
     InferenceNode,
     NodeDuplicateError,
+    NodeLinkConfig,
+    clear_node_link,
     collect_hybrid_models,
     delete_node,
+    load_node_link,
     load_nodes,
+    probe_central_server,
     resolve_inference_target,
     save_node,
+    save_node_link,
     test_and_refresh_node,
     toggle_node,
+    transfer_node_data_to_central,
     update_node,
 )
 from llmctl.notifications import (
@@ -1055,6 +1061,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         },
                         "has_search_api_key": bool(state.config.search_api_key),
                         "supported_extensions": SUPPORTED_EXTENSIONS_DISPLAY,
+                        "node_link": (
+                            nl.to_dict()
+                            if (nl := load_node_link(state.config)) is not None
+                            else None
+                        ),
                     },
                 )
                 return
@@ -1097,7 +1108,32 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 _, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
                 if not node_summaries:
                     node_summaries = [n.to_public_dict() for n in load_nodes(state.config)]
-                self._send_json(HTTPStatus.OK, {"nodes": node_summaries})
+                cur_link = load_node_link(state.config)
+                central_status = probe_central_server(cur_link) if cur_link is not None else None
+                inv_counts = get_data_inventory(state.config).get("counts", {})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "nodes": node_summaries,
+                        "node_link": cur_link.to_dict() if cur_link is not None else None,
+                        "central_status": central_status,
+                        "local_data_counts": inv_counts,
+                    },
+                )
+                return
+
+            if path == "/api/node-link":
+                cur_link = load_node_link(state.config)
+                central_status = probe_central_server(cur_link) if cur_link is not None else None
+                inv_counts = get_data_inventory(state.config).get("counts", {})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "node_link": cur_link.to_dict() if cur_link is not None else None,
+                        "central_status": central_status,
+                        "local_data_counts": inv_counts,
+                    },
+                )
                 return
 
             if path == "/api/fs/browse":
@@ -1441,6 +1477,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._proxy_to_upstream("DELETE")
                 return
             if not self._require_auth(parsed.path):
+                return
+            if parsed.path == "/api/node-link":
+                removed = clear_node_link(state.config)
+                publish_live_event("nodes_updated")
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
             if m_att:
@@ -2223,6 +2264,58 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if body.get("auto_connect", True):
                     srv_p = test_and_discover_mcp(state.config, srv_p.id)
                 self._send_json(HTTPStatus.OK, {"server": srv_p.to_public_dict()})
+                return
+
+            if path == "/api/node-link":
+                try:
+                    saved_link = save_node_link(
+                        state.config,
+                        NodeLinkConfig(
+                            node_name=str(body.get("node_name") or "").strip(),
+                            central_url=str(body.get("central_url") or "").strip(),
+                            enabled=True,
+                            central_ssh=str(body.get("central_ssh") or "").strip(),
+                            ssh_port=int(body.get("ssh_port") or 22),
+                            local_port=int(body.get("local_port") or 8081),
+                            remote_port=int(body.get("remote_port") or 18081),
+                        ),
+                    )
+                except (ValueError, TypeError, OSError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                central_status = probe_central_server(saved_link)
+                publish_live_event("nodes_updated")
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "node_link": saved_link.to_dict(),
+                        "central_status": central_status,
+                    },
+                )
+                return
+
+            if path == "/api/node-link/transfer-data":
+                try:
+                    res = transfer_node_data_to_central(
+                        state.config,
+                        central_url=str(body.get("central_url") or ""),
+                        central_password=str(body.get("central_password") or ""),
+                        include_secrets=bool(body.get("include_secrets", True)),
+                        purge_local=bool(body.get("purge_local", False)),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                except RuntimeError as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("nodes_updated")
+                if res.get("purged_local"):
+                    publish_live_event("conversations_updated")
+                    publish_live_event("memory_updated", added=0)
+                    publish_live_event("schedule_updated")
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/nodes":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import shlex
 import shutil
 import subprocess
@@ -38,14 +39,20 @@ from llmctl.nodes import (
     DEFAULT_BRIDGE_REMOTE_PORT,
     InferenceNode,
     NodeDuplicateError,
+    NodeLinkConfig,
     build_node_bridge_command,
+    clear_node_link,
     collect_hybrid_models,
     delete_node,
     find_node,
+    load_node_link,
     load_nodes,
+    probe_central_server,
     save_node,
+    save_node_link,
     test_and_refresh_node,
     toggle_node,
+    transfer_node_data_to_central,
     update_node,
 )
 from llmctl.notifications import (
@@ -911,7 +918,17 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         )
         try:
             saved = save_node(config, node)
-        except (ValueError, NodeDuplicateError) as exc:
+        except NodeDuplicateError as exc:
+            console.error(str(exc))
+            console.hint(
+                tr(
+                    "Para modificarlo usa: llmctl node edit {n} --url ...",
+                    "To modify it run: llmctl node edit {n} --url ...",
+                    n=node.slug,
+                )
+            )
+            return 1
+        except ValueError as exc:
             console.error(str(exc))
             return 1
         if not args.no_test:
@@ -1038,6 +1055,100 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         console.error(tr("Nodo no encontrado.", "Node not found."))
         return 1
 
+    if action == "link":
+        import socket
+
+        node_name = str(getattr(args, "name", "") or "").strip() or socket.gethostname() or "nodo"
+        central_url = str(args.central_url or "").strip()
+        try:
+            saved_link = save_node_link(
+                config,
+                NodeLinkConfig(
+                    node_name=node_name,
+                    central_url=central_url,
+                    enabled=True,
+                    central_ssh=str(getattr(args, "central_ssh", "") or "").strip(),
+                    ssh_port=int(getattr(args, "ssh_port", 22) or 22),
+                ),
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        status = probe_central_server(saved_link)
+        if console.json_mode:
+            console.emit_json(
+                {"ok": True, "node_link": saved_link.to_dict(), "central_status": status}
+            )
+            return 0
+        if status["online"]:
+            console.ok(
+                tr(
+                    "Este equipo quedó vinculado como nodo «{n}» (@{s}) → {u} (Conectado).",
+                    "This device is now linked as node '{n}' (@{s}) -> {u} (Connected).",
+                    n=saved_link.node_name,
+                    s=saved_link.slug,
+                    u=saved_link.central_url,
+                )
+            )
+        else:
+            console.warn(
+                tr(
+                    "Vínculo guardado como nodo «{n}» → {u}, pero ahora mismo no responde ({e}).",
+                    "Node link saved as '{n}' -> {u}, currently unreachable ({e}).",
+                    n=saved_link.node_name,
+                    u=saved_link.central_url,
+                    e=status.get("error") or "offline",
+                )
+            )
+        return 0
+
+    if action == "unlink":
+        removed = clear_node_link(config)
+        if console.json_mode:
+            console.emit_json({"ok": True, "unlinked": removed})
+            return 0
+        if removed:
+            console.ok(
+                tr("Equipo desvinculado del servidor central.", "Unlinked from central server.")
+            )
+        else:
+            console.info(tr("Este equipo no estaba vinculado como nodo.", "Not linked as a node."))
+        return 0
+
+    if action == "transfer-data":
+        try:
+            res = transfer_node_data_to_central(
+                config,
+                central_url=str(getattr(args, "central_url", "") or ""),
+                central_password=str(getattr(args, "central_password", "") or ""),
+                include_secrets=True,
+                purge_local=bool(getattr(args, "purge_local", False)),
+            )
+        except (ValueError, RuntimeError) as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json(res)
+            return 0
+        imp = res.get("imported") or {}
+        console.ok(
+            tr(
+                "Datos transferidos a {u}: {c} chats, {p} proyectos, {m} recuerdos, "
+                "{s} tareas, {cmd} comandos /, {mcp} MCPs{purged}.",
+                "Data transferred to {u}: {c} chats, {p} projects, {m} memories, "
+                "{s} schedules, {cmd} / commands, {mcp} MCPs{purged}.",
+                u=res["central_url"],
+                c=imp.get("conversations", 0),
+                p=imp.get("projects", 0),
+                m=imp.get("memory_facts", 0),
+                s=imp.get("schedules", 0),
+                cmd=imp.get("slash_commands", 0),
+                mcp=imp.get("mcp_servers", 0),
+                purged=" (copias locales limpiadas)" if res.get("purged_local") else "",
+            )
+        )
+        return 0
+
     if action == "bridge":
         ssh_bin = shutil.which("ssh")
         if not ssh_bin:
@@ -1057,6 +1168,35 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         lport = int(args.local_port or DEFAULT_BRIDGE_LOCAL_PORT)
         rport = int(args.remote_port or DEFAULT_BRIDGE_REMOTE_PORT)
         sport = int(args.ssh_port or config.homelab_ssh_port or 22)
+        # Auto-persist local node_link.json so Web UI & CLI know this device is a linked node
+        import socket
+
+        existing_link = load_node_link(config)
+        bridge_name = (
+            str(getattr(args, "bridge_node_name", "") or "").strip()
+            or (existing_link.node_name if existing_link is not None else "")
+            or socket.gethostname()
+            or "nodo"
+        )
+        ssh_host = eff_target.rsplit("@", 1)[-1].split(":", 1)[0]
+        bridge_central = (
+            str(getattr(args, "bridge_central_url", "") or "").strip()
+            or (existing_link.central_url if existing_link is not None else "")
+            or f"http://{ssh_host}:8080"
+        )
+        with contextlib.suppress(ValueError, OSError):
+            save_node_link(
+                config,
+                NodeLinkConfig(
+                    node_name=bridge_name,
+                    central_url=bridge_central,
+                    enabled=True,
+                    central_ssh=eff_target,
+                    ssh_port=sport,
+                    local_port=lport,
+                    remote_port=rport,
+                ),
+            )
         argv = build_node_bridge_command(
             eff_target,
             local_port=lport,

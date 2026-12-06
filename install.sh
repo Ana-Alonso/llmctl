@@ -200,9 +200,14 @@ ensure_llama_server_running() {
   fi
   echo ""
   echo "Comprobando binario de llama-server..."
-  if ! command -v llama-server >/dev/null 2>&1 && [[ ! -x "${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/llama-server/llama-server" ]]; then
-    echo "Instalando binario oficial de llama-server adaptado a tu hardware..."
-    llmctl server install || echo "⚠️ No se pudo descargar llama-server automáticamente; reintenta con: llmctl server install"
+  if ! command -v llama-server >/dev/null 2>&1 && [[ ! -x "${XDG_DATA_HOME:-$HOME/.local/share}/llmctl/bin/llama.cpp/llama-server" ]]; then
+    echo "Instalando llama.cpp mediante instalador oficial (https://llama.app/install.sh)..."
+    if command -v curl >/dev/null 2>&1; then
+      curl -LsSf https://llama.app/install.sh | sh || llmctl server install || echo "⚠️ No se pudo instalar llama-server automáticamente; reintenta con: llmctl server install"
+    else
+      llmctl server install || echo "⚠️ No se pudo instalar llama-server automáticamente; reintenta con: llmctl server install"
+    fi
+    export PATH="$LOCAL_BIN:$HOME/.llama.app/bin:$HOME/.cargo/bin:$PATH"
   fi
   echo "Configurando e iniciando servicio llama-server..."
   llmctl service install >/dev/null 2>&1 || true
