@@ -4371,15 +4371,51 @@ function renderManagedModels() {
   }
 }
 
+function syncHfResetBtn() {
+  const rst = $('hfResetSearchBtn');
+  if (!rst) return;
+  const searching = Boolean(state.hfSearchAbortCtrl);
+  const hasQuery = Boolean(($('hfSearchInput')?.value || '').trim());
+  const hasResults = Boolean($('hfSearchResults')?.children.length);
+  rst.style.display = (searching || hasQuery || hasResults) ? 'inline-flex' : 'none';
+  rst.textContent = searching ? 'Cancelar' : 'Limpiar';
+  rst.title = searching ? 'Cancelar búsqueda en curso' : 'Resetear búsqueda y resultados';
+}
+
+function resetOrCancelHfSearch() {
+  if (state.hfSearchAbortCtrl) {
+    state.hfSearchAbortCtrl.abort();
+    state.hfSearchAbortCtrl = null;
+    $('hfSearchResults').innerHTML = '';
+    $('hfSearchBtn').disabled = false;
+    $('hfSearchBtn').textContent = 'Buscar';
+    syncHfResetBtn();
+    showToast('Búsqueda cancelada');
+    return;
+  }
+  $('hfSearchInput').value = '';
+  $('hfSearchResults').innerHTML = '';
+  syncHfResetBtn();
+  $('hfSearchInput').focus();
+}
+
 async function searchHfModels() {
   const q = $('hfSearchInput').value.trim();
   const trusted = $('hfTrustedChk').checked ? '1' : '0';
   const btn = $('hfSearchBtn');
   const box = $('hfSearchResults');
+  if (state.hfSearchAbortCtrl) {
+    state.hfSearchAbortCtrl.abort();
+  }
+  const ctrl = new AbortController();
+  state.hfSearchAbortCtrl = ctrl;
   btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Buscando...</span>`;
   box.innerHTML = '';
+  syncHfResetBtn();
   try {
-    const r = await fetch(`/api/models/search?q=${encodeURIComponent(q)}&trusted=${trusted}&limit=10`);
+    const r = await fetch(`/api/models/search?q=${encodeURIComponent(q)}&trusted=${trusted}&limit=10`, {
+      signal: ctrl.signal,
+    });
     const d = await r.json();
     if (!r.ok) { showToast(d.error || 'Error consultando Hugging Face', 'err'); return; }
     const results = d.results || [];
@@ -4429,15 +4465,23 @@ async function searchHfModels() {
       };
       box.appendChild(row);
     }
-  } catch (_) {
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
     showToast('Error consultando Hugging Face', 'err');
   } finally {
+    if (state.hfSearchAbortCtrl === ctrl) state.hfSearchAbortCtrl = null;
     btn.disabled = false; btn.textContent = 'Buscar';
+    syncHfResetBtn();
   }
 }
 
 $('hfSearchBtn').onclick = searchHfModels;
-$('hfSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchHfModels(); } });
+if ($('hfResetSearchBtn')) $('hfResetSearchBtn').onclick = resetOrCancelHfSearch;
+$('hfSearchInput').addEventListener('input', syncHfResetBtn);
+$('hfSearchInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); searchHfModels(); }
+  else if (e.key === 'Escape') { e.preventDefault(); resetOrCancelHfSearch(); }
+});
 $('refreshModelsViewBtn').onclick = () => { loadManagedModels(); refreshConfigOnly(); };
 $('addManualModelBtn').onclick = async () => {
   const spec = $('manualModelSpec').value.trim();
