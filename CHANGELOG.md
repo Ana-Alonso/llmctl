@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.24.0] - 2026-12-06
+
+### Changed
+- **Brand Identity & Design System (`static/styles.css`, `static/index.html`, `static/favicon.svg`)**:
+  - Replaced the default blue/indigo palette with the WCAG 2.2 AA/AAA-verified **Obsidian Graphite** (dark) & **Mineral Paper** (light) theme paired with **Signal Teal** (`#2DD4BF` / `#0F766E`) accents and high-contrast CTA tokens (`--cta-fg`, `--cta-bg`, `--accent-border`).
+  - Updated the offline-first typography stack to `IBM Plex Sans` + `JetBrains Mono` with `tabular-nums` on live VRAM and context meters.
+  - Replaced the hexagon icon with the geometric Control Prompt + Core Node (`>●_`) vector mark in `favicon.svg`, sidebar, and login views alongside the `llm`+`ctl` wordmark.
+
 ## [0.23.0] - 2026-12-06
 
 ### Added
