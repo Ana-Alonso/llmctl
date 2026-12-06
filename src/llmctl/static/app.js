@@ -334,16 +334,25 @@ function setTempChat(enabled) {
 function splitThinkBlocks(raw) {
   const src = String(raw || '');
   const thinks = [];
-  let body = src.replace(/<think>([\s\S]*?)<\/think>\s*/gi, (_, inner) => {
-    const clean = String(inner || '').trim();
+  const pairedRe = /<(?:think|thought|thinking|reasoning)>([\s\S]*?)<\/(?:think|thought|thinking|reasoning)>\s*|<\|channel>thought\s*([\s\S]*?)<channel\|>\s*|<\|thought\|>([\s\S]*?)<\|\/thought\|>\s*/gi;
+  let body = src.replace(pairedRe, (_, g1, g2, g3) => {
+    const clean = String(g1 ?? g2 ?? g3 ?? '').trim();
     if (clean) thinks.push(clean);
     return '';
   });
-  const openIdx = body.search(/<think>/i);
-  if (openIdx !== -1) {
-    const partial = body.slice(openIdx + 7).trim();
+  // Handle orphan closing tag (e.g. template injected `<think>` in prompt so output begins with reasoning)
+  const orphanClose = body.match(/^([\s\S]*?)(?:<\/(?:think|thought|thinking|reasoning)>|<channel\|>|<\|\/thought\|>)\s*/i);
+  if (orphanClose) {
+    const pre = String(orphanClose[1] || '').trim();
+    if (pre) thinks.push(pre);
+    body = body.slice(orphanClose[0].length);
+  }
+  // Handle unclosed opening tag while streaming so reasoning NEVER leaks into chat text
+  const openMatch = body.match(/<(?:think|thought|thinking|reasoning)>|<\|channel>thought\b|<\|thought\|>/i);
+  if (openMatch && typeof openMatch.index === 'number') {
+    const partial = body.slice(openMatch.index + openMatch[0].length).trim();
     if (partial) thinks.push(partial);
-    body = body.slice(0, openIdx);
+    body = body.slice(0, openMatch.index);
   }
   return { thinking: thinks.join('\n\n'), body: body.trimStart() };
 }
@@ -1325,7 +1334,9 @@ function renderAssistantMsgNode(m, msgIndex, isLast) {
   aDiv.dataset.msgIdx = String(msgIndex);
   const parsed = splitThinkBlocks(m.content || '');
   const effThinking = [m.thinking || '', parsed.thinking || ''].filter(Boolean).join('\n\n');
-  const thHtml = effThinking ? `<details class="thinking"><summary>Razonamiento</summary><pre class="th-body">${escHtml(effThinking)}</pre></details>` : '';
+  const thHtml = effThinking
+    ? `<details class="thinking"><summary><span class="th-chev">${ICONS.chevRight}</span><span class="th-label">Razonamiento</span></summary><pre class="th-body">${escHtml(effThinking)}</pre></details>`
+    : '';
   aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(parsed.body)}</div>`;
   const actions = document.createElement('div');
   actions.className = 'msg-actions';
@@ -1334,7 +1345,7 @@ function renderAssistantMsgNode(m, msgIndex, isLast) {
   copyBtn.className = 'msg-act-btn';
   copyBtn.innerHTML = `${ICONS.copy}<span>Copiar</span>`;
   copyBtn.onclick = () => {
-    navigator.clipboard?.writeText(m.content || '');
+    navigator.clipboard?.writeText(parsed.body || '');
     showToast('Respuesta copiada');
   };
   actions.appendChild(copyBtn);
@@ -1376,7 +1387,8 @@ function exportCurrentChatMd() {
   const lines = [`# ${title}`, ''];
   for (const m of state.messages) {
     const who = m.role === 'user' ? '## Usuario' : `## Asistente (${m.model || state.selectedModel || 'llmctl'})`;
-    lines.push(who, '', String(m.content || ''), '');
+    const bodyTxt = m.role === 'assistant' ? splitThinkBlocks(m.content || '').body : String(m.content || '');
+    lines.push(who, '', bodyTxt, '');
   }
   const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
   const a = document.createElement('a');
@@ -1466,13 +1478,14 @@ async function sendChat(text) {
   aDiv.innerHTML = `
     <div class="msg-role-bar"><span class="status-dot loaded pulse"></span><span>${escHtml(model)}</span></div>
     <div class="mcp-activity"></div>
-    <details class="thinking" style="display:none"><summary>Razonamiento</summary><pre class="th-body"></pre></details>
+    <details class="thinking" style="display:none"><summary><span class="th-chev">${ICONS.chevRight}</span><span class="th-label">Razonamiento</span></summary><pre class="th-body"></pre></details>
     <div class="typing-dots"><span></span><span></span><span></span></div>
     <div class="md"></div>`;
   $('feed').appendChild(aDiv);
   const roleDot = aDiv.querySelector('.status-dot');
   const mcpAct = aDiv.querySelector('.mcp-activity');
   const thBox = aDiv.querySelector('.thinking');
+  const thLabel = aDiv.querySelector('.th-label');
   const thPre = aDiv.querySelector('.th-body');
   const dots = aDiv.querySelector('.typing-dots');
   const mdDiv = aDiv.querySelector('.md');
@@ -1485,6 +1498,7 @@ async function sendChat(text) {
   setGenerating(true);
 
   let full = '', thinking = '', wasAborted = false, sawFirstEvent = false;
+  let thinkStartAt = 0, thinkDoneAt = 0;
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -1512,13 +1526,23 @@ async function sendChat(text) {
     const dec = new TextDecoder();
     let buf = '';
     let renderRaf = null;
-    const renderStreamState = () => {
+    const renderStreamState = (isFinal = false) => {
       const pinned = isFeedNearBottom();
       const parsed = splitThinkBlocks(full);
       const combinedThink = [thinking, parsed.thinking].filter(Boolean).join('\n\n');
       if (combinedThink) {
+        if (!thinkStartAt) thinkStartAt = performance.now();
         thBox.style.display = 'block';
         thPre.textContent = combinedThink;
+        const stillThinking = !isFinal && !parsed.body;
+        thBox.classList.toggle('is-thinking', stillThinking);
+        if (stillThinking) {
+          thLabel.textContent = 'Pensando... (pulsa para ver)';
+        } else {
+          if (!thinkDoneAt) thinkDoneAt = performance.now();
+          const sec = Math.max(0.1, (thinkDoneAt - thinkStartAt) / 1000);
+          thLabel.textContent = sec >= 0.4 ? `Razonamiento · ${sec.toFixed(1)} s` : 'Razonamiento';
+        }
       }
       if (parsed.body) mdDiv.innerHTML = renderMarkdown(parsed.body);
       scrollFeedIfPinned(pinned);
@@ -1578,7 +1602,7 @@ async function sendChat(text) {
       cancelAnimationFrame(renderRaf);
       renderRaf = null;
     }
-    renderStreamState();
+    renderStreamState(true);
   } catch (err) {
     if (err && err.name === 'AbortError') {
       wasAborted = true;
@@ -1594,13 +1618,17 @@ async function sendChat(text) {
     roleDot.classList.remove('pulse');
   }
 
+  const finalParsed = splitThinkBlocks(full);
+  const finalBody = finalParsed.body;
+  const finalThinking = [thinking, finalParsed.thinking].filter(Boolean).join('\n\n');
+
   if (wasAborted) {
-    if (full) {
+    if (finalBody || finalThinking) {
       const stopNote = document.createElement('div');
       stopNote.className = 'msg-stopped-tag';
       stopNote.textContent = 'Respuesta detenida.';
       aDiv.appendChild(stopNote);
-      state.messages.push({ role: 'assistant', content: full, thinking, model });
+      state.messages.push({ role: 'assistant', content: finalBody, thinking: finalThinking, model });
       await persistCurrentConversation(model);
     } else {
       aDiv.remove();
@@ -1618,8 +1646,8 @@ async function sendChat(text) {
       }
     }
     showToast('Consulta cancelada');
-  } else if (full) {
-    state.messages.push({ role: 'assistant', content: full, thinking, model });
+  } else if (finalBody || finalThinking) {
+    state.messages.push({ role: 'assistant', content: finalBody, thinking: finalThinking, model });
     renderFeedFromState();
     await persistCurrentConversation(model);
   }
