@@ -8,7 +8,6 @@ import hmac
 import json
 import queue
 import re
-import secrets
 import shlex
 import signal
 import subprocess
@@ -180,7 +179,12 @@ from llmctl.web_models import (
     update_preset_options_from_web,
 )
 from llmctl.web_search import RIGOR_PROFILES
-from llmctl.web_spa import FAVICON_SVG, SPA_HTML
+from llmctl.web_sessions import (
+    create_persistent_session,
+    revoke_persistent_session,
+    validate_persistent_session,
+)
+from llmctl.web_spa import FAVICON_SVG, SPA_CSS, SPA_HTML, SPA_JS
 
 MAX_HTTP_BODY_BYTES = 26 * 1024 * 1024
 MAX_STORED_ATTACHMENTS = 50
@@ -348,7 +352,7 @@ class WebUIState:
         return bool(self.config.homelab_require_login and self.config.homelab_password_hash)
 
     def create_session(self, *, ttl_seconds: float = 7 * 86400.0) -> str:
-        tok = secrets.token_urlsafe(32)
+        tok = create_persistent_session(self.config, ttl_seconds=ttl_seconds)
         now = time.time()
         with self._lock:
             expired = [k for k, exp in self._sessions.items() if exp <= now]
@@ -364,12 +368,16 @@ class WebUIState:
         now = time.time()
         with self._lock:
             exp = self._sessions.get(clean)
-            if exp is None:
-                return False
-            if exp <= now:
-                self._sessions.pop(clean, None)
-                return False
+            if exp is not None:
+                if exp <= now:
+                    self._sessions.pop(clean, None)
+                    return False
+                return True
+        if validate_persistent_session(self.config, clean):
+            with self._lock:
+                self._sessions[clean] = now + 3600.0
             return True
+        return False
 
     def revoke_session(self, tok: str) -> None:
         clean = tok.strip()
@@ -377,6 +385,7 @@ class WebUIState:
             return
         with self._lock:
             self._sessions.pop(clean, None)
+        revoke_persistent_session(self.config, clean)
 
     def store_attachment(self, att: Attachment) -> str:
         att_id = uuid.uuid4().hex[:12]
@@ -660,12 +669,30 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._proxy_to_upstream("GET")
                 return
 
-            if path in {"/favicon.svg", "/favicon.ico"}:
+            if path in {"/favicon.svg", "/favicon.ico", "/static/favicon.svg"}:
                 self._send_bytes(
                     HTTPStatus.OK,
                     FAVICON_SVG.encode("utf-8"),
                     "image/svg+xml; charset=utf-8",
                     extra_headers={"Cache-Control": "public, max-age=86400"},
+                )
+                return
+
+            if path == "/static/styles.css":
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    SPA_CSS.encode("utf-8"),
+                    "text/css; charset=utf-8",
+                    extra_headers={"Cache-Control": "no-cache"},
+                )
+                return
+
+            if path == "/static/app.js":
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    SPA_JS.encode("utf-8"),
+                    "application/javascript; charset=utf-8",
+                    extra_headers={"Cache-Control": "no-cache"},
                 )
                 return
 

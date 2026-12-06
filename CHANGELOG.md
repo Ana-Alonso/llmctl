@@ -2,6 +2,16 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.20.0] - 2026-12-06
+
+### Changed
+- **Decoupled Static Frontend Assets (`src/llmctl/static/`, `web_spa.py`, `web_ui.py`)**:
+  - Extracted the ~6,000-line monolithic `web_spa.py` string into standalone `index.html`, `styles.css`, `app.js`, and `favicon.svg` files loaded via `importlib.resources` (zero build, zero runtime dependencies) and served directly at `/static/*`, reducing `web_spa.py` to ~26 lines.
+- **Persistent Homelab Web Sessions (`web_sessions.py`, `web_ui.py`, `privacy.py`)**:
+  - Homelab login sessions are now persisted in SQLite (`sessions.db`, `0600` permissions, `PRAGMA secure_delete = ON`, SHA-256 hashed tokens) so `llmctl restart` preserves active logins without storing plaintext tokens; cleared on full privacy purge.
+- **Automated Frontend JS Syntax & HTML Integrity Smoke Tests**:
+  - Added pytest + CI verification running `node --check` on `src/llmctl/static/app.js` and validating unique HTML element IDs in `index.html`.
+
 ## [0.19.0] - 2026-12-06
 
 ### Added

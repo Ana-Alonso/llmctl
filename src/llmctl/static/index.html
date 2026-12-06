@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>llmctl</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('llmctl_theme');
+    var pref = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', saved === 'light' || saved === 'dark' ? saved : pref);
+  } catch (_) {}
+})();
+</script>
+<!--LLMCTL_STYLES-->
+</head>
+<body>
+  <div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <form class="login-card" id="loginForm">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg class="ic" viewBox="0 0 24 24"><polygon points="12 2.5 20.5 7.25 20.5 16.75 12 21.5 3.5 16.75 3.5 7.25"/><path d="M12 2.5V8.5M20.5 7.25 15.2 10.2M3.5 7.25 8.8 10.2M12 21.5v-6M20.5 16.75l-5.3-3M3.5 16.75l5.3-3"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg>
+        </span>
+        <span>llmctl · Homelab</span>
+      </div>
+      <div>
+        <h2 id="loginTitle">Iniciar sesión</h2>
+        <p>Este servidor local requiere contraseña para acceder a la Web UI y la API.</p>
+      </div>
+      <div class="login-err" id="loginError"></div>
+      <div class="field">
+        <label for="loginPassword">Contraseña</label>
+        <input class="clean-input" type="password" id="loginPassword" autocomplete="current-password" placeholder="Introduce tu contraseña..." required />
+      </div>
+      <button type="submit" class="btn btn-primary" id="loginSubmitBtn" style="justify-content:center;padding:9px 14px;">Entrar</button>
+    </form>
+  </div>
+
+  <div class="sb-backdrop" id="sbBackdrop"></div>
+  <aside id="sidebar">
+    <div class="sb-top">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg class="ic" viewBox="0 0 24 24"><polygon points="12 2.5 20.5 7.25 20.5 16.75 12 21.5 3.5 16.75 3.5 7.25"/><path d="M12 2.5V8.5M20.5 7.25 15.2 10.2M3.5 7.25 8.8 10.2M12 21.5v-6M20.5 16.75l-5.3-3M3.5 16.75l5.3-3"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg>
+        </span>
+        <span>llmctl</span>
+      </div>
+      <button class="icon-btn" id="collapseBtn" title="Ocultar panel">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+    </div>
+
+    <nav class="sb-nav">
+      <button class="nav-btn active" id="navChat" data-view="chat">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Nueva conversación</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="navModels" data-view="models">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+          <span>Modelos</span>
+        </span>
+        <span class="count-pill" id="modelsNavCount">0</span>
+      </button>
+      <button class="nav-btn" id="navScheduled" data-view="scheduled">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>Programado</span>
+        </span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span class="notif-dot" id="schedNotifDot" title="Nueva ejecución completada"></span>
+          <span class="count-pill" id="schedCount">0</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="navMcps" data-view="mcps">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg>
+          <span>Conectores MCP</span>
+        </span>
+        <span class="count-pill" id="mcpCount">0</span>
+      </button>
+      <button class="nav-btn" id="navNodes" data-view="nodes">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          <span>Nodos híbridos</span>
+        </span>
+        <span class="count-pill" id="nodesCount">0</span>
+      </button>
+      <button class="nav-btn" id="navMemory" data-view="memory">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+          <span>Memoria</span>
+        </span>
+        <span class="count-pill" id="memoryCount">0</span>
+      </button>
+      <button class="nav-btn" id="navPrivacy" data-view="privacy">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Privacidad y datos</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="navHealth" data-view="health">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Diagnóstico y logs</span>
+        </span>
+      </button>
+    </nav>
+
+    <div class="sb-scroll">
+      <div>
+        <div class="sb-section-title" title="Espacios de trabajo aislados con contexto propio entre sus conversaciones">
+          <button type="button" class="sb-section-toggle" id="projSectionToggle" aria-expanded="true">
+            <svg class="ic ic-sm sb-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <span>Proyectos</span>
+          </button>
+          <div class="sb-section-actions">
+            <button type="button" class="sb-mini-btn" id="newProjectBtn" title="Crear proyecto">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <span class="count-pill" id="projCount">0</span>
+          </div>
+        </div>
+        <div class="sb-section-body" id="projSectionBody">
+          <div class="history-list" id="projList"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="sb-section-title" title="Historial persistente en SQLite (limpieza automática a los 90 días)">
+          <button type="button" class="sb-section-toggle" id="convSectionToggle" aria-expanded="true">
+            <svg class="ic ic-sm sb-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <span>Conversaciones</span>
+          </button>
+          <div class="sb-section-actions">
+            <button type="button" class="sb-mini-btn" id="convFilterToggle" title="Filtrar conversaciones">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <span class="count-pill" id="convCount">0</span>
+          </div>
+        </div>
+        <div class="sb-section-body" id="convSectionBody">
+          <div class="collapsible-filter" id="convFilterWrap">
+            <div class="search-wrap" style="margin-bottom:0;">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input class="search-box" id="convFilter" placeholder="Buscar conversación..." />
+            </div>
+          </div>
+          <div class="history-list" id="convList"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="sb-section-title">
+          <button type="button" class="sb-section-toggle" id="reportSectionToggle" aria-expanded="true">
+            <svg class="ic ic-sm sb-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <span>Informes Deep Research</span>
+          </button>
+          <div class="sb-section-actions">
+            <button type="button" class="sb-mini-btn" id="reportFilterToggle" title="Filtrar informes">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <span class="count-pill" id="reportCount">0</span>
+          </div>
+        </div>
+        <div class="sb-section-body" id="reportSectionBody">
+          <div class="collapsible-filter" id="reportFilterWrap">
+            <div class="search-wrap" style="margin-bottom:0;">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input class="search-box" id="historyFilter" placeholder="Filtrar informes..." />
+            </div>
+          </div>
+          <div class="history-list" id="historyList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sb-footer" id="sidebarFooter"></div>
+  </aside>
+
+  <main id="mainEl" class="empty-state">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn" id="openSidebarBtn" title="Mostrar panel" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <div class="mode-indicator" id="modeIndicator">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat local</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="vram-live-pill" id="vramLivePill" title="Consumo real de VRAM en GPU">
+          <span class="status-dot" id="vramLiveDot"></span>
+          <span id="vramLiveText">VRAM</span>
+        </button>
+        <button type="button" class="icon-btn" id="exportChatBtn" title="Exportar conversación a Markdown (.md)" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
+        </button>
+        <button class="temp-btn" id="tempChatBtn" title="Chat temporal: no se guarda en el historial">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Temporal</span>
+        </button>
+        <button class="icon-btn" id="themeToggleBtn" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
+          <svg class="ic" id="themeToggleIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button class="icon-btn" id="refreshBtn" title="Actualizar estado">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <button class="icon-btn" id="logoutBtn" title="Cerrar sesión" style="display:none">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: CHAT & DEEP RESEARCH -->
+    <section class="view-panel active" id="chatView">
+      <div class="feed" id="feed">
+        <div class="hero" id="hero">
+          <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="dr-controls" id="drControls">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="dr-cap-bar" id="capBanner" style="flex:1;"></div>
+            <button type="button" class="icon-btn" id="closeDrPanelBtn" title="Ocultar opciones de Deep Research" style="flex-shrink:0;">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </div>
+
+          <div>
+            <div class="rigor-header">
+              <strong>Baremo académico</strong>
+              <span class="rigor-desc" id="rigorDesc"></span>
+            </div>
+            <div class="rigor-segmented" id="rigorSegmented" style="margin-top:6px;">
+              <button type="button" class="rigor-step" data-level="1"><span class="num">1</span><span>Divulgativo</span></button>
+              <button type="button" class="rigor-step" data-level="2"><span class="num">2</span><span>Equilibrado</span></button>
+              <button type="button" class="rigor-step active" data-level="3"><span class="num">3</span><span>Técnico</span></button>
+              <button type="button" class="rigor-step" data-level="4"><span class="num">4</span><span>Académico</span></button>
+              <button type="button" class="rigor-step" data-level="5"><span class="num">5</span><span>Estricto</span></button>
+            </div>
+          </div>
+
+          <div class="dr-meta-row">
+            <div class="dr-group">
+              <span>Profundidad:</span>
+              <div class="seg-mini" id="depthSeg">
+                <button type="button" data-depth="quick">Quick</button>
+                <button type="button" data-depth="standard" class="active">Standard</button>
+                <button type="button" data-depth="deep">Deep</button>
+              </div>
+              <select class="clean-select" id="providerSelect" title="Motor de búsqueda">
+                <option value="duckduckgo">DuckDuckGo</option>
+                <option value="searxng">SearXNG</option>
+                <option value="brave">Brave Search</option>
+                <option value="tavily">Tavily</option>
+              </select>
+            </div>
+            <label class="chk-label">
+              <input type="checkbox" id="localOnlyChk" />
+              <span>Solo adjuntos (sin web)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="chips" id="chips"></div>
+
+        <div class="popover tools-popover" id="toolsMenu">
+          <button class="pop-item" id="uploadTrigger">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              <span>Subir archivos o imágenes</span>
+            </span>
+          </button>
+          <button class="pop-item" id="uploadFolderTrigger">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Adjuntar carpeta local (ruta mixta)</span>
+            </span>
+          </button>
+          <button class="pop-item" id="attachPathTrigger">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
+              <span>Explorar ruta del servidor (@)</span>
+            </span>
+          </button>
+          <div class="pop-sep"></div>
+          <button class="pop-item" id="drToggleItem">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+              <span>Deep Research</span>
+            </span>
+            <span class="tag-soft" id="drStateTag">OFF</span>
+          </button>
+          <button class="pop-item" id="tempChatMenuItem">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              <span>Chat temporal</span>
+            </span>
+            <span class="tag-soft" id="tempStateTag">OFF</span>
+          </button>
+          <button class="pop-item" id="openSchedFromMenu">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              <span>Programar tarea</span>
+            </span>
+          </button>
+          <button class="pop-item" id="openMcpFromMenu">
+            <span class="pop-item-left">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg>
+              <span>Conectores MCP</span>
+            </span>
+          </button>
+        </div>
+
+        <div class="popover models-popover" id="modelsMenu"></div>
+        <div class="popover chat-opts-pop" id="chatOptsMenu">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <strong style="font-size:12.5px;">Ajustes de esta conversación</strong>
+            <button type="button" class="btn btn-sm" id="resetChatOptsBtn">Restablecer</button>
+          </div>
+          <div class="field">
+            <label style="display:flex;justify-content:space-between;"><span>Temperatura</span><span id="chatTempVal" style="font-family:var(--font-mono);">Por defecto</span></label>
+            <input type="range" id="chatTempRange" min="0" max="1.5" step="0.05" value="0.7" />
+            <label class="chk-label" style="margin-top:2px;"><input type="checkbox" id="chatTempCustomChk" /><span>Usar temperatura personalizada</span></label>
+          </div>
+          <div class="field">
+            <label>Instrucciones rápidas de sesión (System prompt)</label>
+            <textarea class="clean-textarea" id="chatSysPromptInput" rows="3" placeholder="ej: Sé conciso, responde con ejemplos en Python..."></textarea>
+          </div>
+        </div>
+        <div class="popover slash-popover" id="slashMenu"></div>
+        <div class="popover slash-popover" id="atMenu"></div>
+
+        <div class="composer" id="composer">
+          <input type="file" id="fileInput" multiple style="display:none" />
+          <input type="file" id="folderInput" webkitdirectory directory multiple style="display:none" />
+          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje... Usa @ para adjuntar archivos/carpetas (locales o servidor) y / para MCPs o /learn"></textarea>
+          <div class="composer-toolbar">
+            <div class="toolbar-left">
+              <button class="tool-pill icon-only" id="plusBtn" title="Herramientas">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <button class="tool-pill" id="drQuickBtn" title="Activar Deep Research">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+                <span>Deep Research</span>
+              </button>
+              <button class="tool-pill" id="drOptsToggleBtn" title="Mostrar u ocultar baremo y opciones" style="display:none;">
+                <span id="drOptsSummary">Rigor 3/5 · Standard</span>
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <button class="tool-pill icon-only" id="attachQuickBtn" title="Adjuntar archivos o imágenes">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
+              <button class="tool-pill icon-only" id="chatOptsBtn" title="Temperatura e instrucciones de sesión">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              </button>
+            </div>
+            <div class="toolbar-right">
+              <span class="ctx-pill" id="ctxUsagePill" title="Uso estimado de la ventana de contexto del modelo"></span>
+              <button class="model-trigger" id="modelPickerBtn" type="button">
+                <span class="status-dot" id="activeModelDot"></span>
+                <span class="lbl" id="activeModelLabel">Seleccionar modelo</span>
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <button class="send-btn" id="sendBtn" title="Enviar">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: PROGRAMADO (SCHEDULED TASKS) -->
+    <section class="view-panel" id="scheduledView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Programado</h1>
+            <p>Rutinas automáticas en segundo plano con aviso por navegador, Telegram o Discord cuando se ejecutan.</p>
+            <div style="margin-top:8px;"><span class="tag-soft ok" id="schedStorageHint" title="Almacenamiento persistente independiente del historial">Persistente en schedules.db</span></div>
+          </div>
+          <div class="seg-mini" id="schedFilterSeg">
+            <button type="button" data-filter="all" class="active">Todas</button>
+            <button type="button" data-filter="active">Activas</button>
+            <button type="button" data-filter="paused">Pausadas</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Nueva tarea programada</span></div>
+          <input class="clean-input" id="schedTitle" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
+          <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea..." style="width:100%;"></textarea>
+          <div class="form-grid">
+            <div class="field">
+              <label>Frecuencia</label>
+              <select class="clean-select" id="schedPreset">
+                <option value="daily">Diario</option>
+                <option value="hourly">Cada hora</option>
+                <option value="weekly">Semanal</option>
+                <option value="custom">Cron personalizado</option>
+              </select>
+            </div>
+            <div class="field" id="schedTimeField">
+              <label>Hora</label>
+              <input class="clean-input" type="time" id="schedTime" value="09:00" />
+            </div>
+            <div class="field" id="schedDayField" style="display:none">
+              <label>Día de la semana</label>
+              <select class="clean-select" id="schedWeekday">
+                <option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option>
+                <option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option>
+              </select>
+            </div>
+            <div class="field" id="schedCronField" style="display:none">
+              <label>Expresión cron (5 campos)</label>
+              <input class="clean-input" id="schedCron" placeholder="0 9 * * 1-5" />
+            </div>
+            <div class="field">
+              <label>Modelo</label>
+              <select class="clean-select" id="schedModel"></select>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+            <button class="btn btn-primary" id="saveSchedBtn">Guardar tarea programada</button>
+          </div>
+        </div>
+
+        <div class="card" id="notifCard">
+          <div class="card-title">
+            <span>Avisos al ejecutarse (Navegador, Telegram, Discord)</span>
+            <button type="button" class="btn btn-sm" id="toggleNotifFormBtn">Configurar</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-soft);" id="notifSummaryBar">
+            <span class="tag-soft" id="notifPushBadge">Navegador: pendiente</span>
+            <span class="tag-soft" id="notifTgBadge">Telegram: inactivo</span>
+            <span class="tag-soft" id="notifDcBadge">Discord: inactivo</span>
+          </div>
+          <div id="notifFormBody" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+              <div>
+                <div style="font-size:13px;font-weight:500;">Notificaciones Push del navegador</div>
+                <div style="font-size:11.5px;color:var(--muted);">Aviso nativo del sistema operativo cuando termina una tarea programada.</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label class="switch"><input type="checkbox" id="notifPushChk" checked /><span class="slider"></span></label>
+                <button type="button" class="btn btn-sm" id="reqPushPermBtn">Activar permiso</button>
+                <button type="button" class="btn btn-sm" id="testPushBtn">Probar</button>
+              </div>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--border);margin-bottom:14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <span style="font-size:13px;font-weight:500;">Telegram Bot</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <label class="switch"><input type="checkbox" id="notifTgChk" /><span class="slider"></span></label>
+                  <button type="button" class="btn btn-sm" id="testTgBtn">Probar Telegram</button>
+                </div>
+              </div>
+              <div class="form-grid" style="margin-top:0;">
+                <div class="field">
+                  <label>Bot Token (@BotFather)</label>
+                  <input class="clean-input" type="password" id="notifTgToken" placeholder="123456:ABC-DEF... (vacío para conservar)" />
+                </div>
+                <div class="field">
+                  <label>Chat ID</label>
+                  <input class="clean-input" id="notifTgChatId" placeholder="ej: 987654321" />
+                </div>
+              </div>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--border);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <span style="font-size:13px;font-weight:500;">Discord Webhook</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <label class="switch"><input type="checkbox" id="notifDcChk" /><span class="slider"></span></label>
+                  <button type="button" class="btn btn-sm" id="testDcBtn">Probar Discord</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Webhook URL</label>
+                <input class="clean-input" type="password" id="notifDcWebhook" placeholder="https://discord.com/api/webhooks/... (vacío para conservar)" />
+              </div>
+            </div>
+
+            <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn btn-primary" id="saveNotifBtn">Guardar avisos</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Sugerencias</span></div>
+        <div class="sug-list" id="schedSuggestions"></div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Mis tareas programadas</span></div>
+        <div id="schedList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: CONECTORES MCP -->
+    <section class="view-panel" id="mcpsView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Conectores MCP</h1>
+            <p>Conecta en 1 clic los servidores <strong>Model Context Protocol</strong> más populares o añade uno personalizado (Stdio local o HTTP). Sus herramientas quedan disponibles automáticamente en el chat.</p>
+          </div>
+          <div class="seg-mini" id="mcpCatFilterSeg">
+            <button type="button" data-cat="all" class="active">Todos</button>
+            <button type="button" data-cat="Homelab">Homelab</button>
+            <button type="button" data-cat="Web">Web</button>
+            <button type="button" data-cat="Notas">Notas</button>
+            <button type="button" data-cat="Productividad">Productividad</button>
+            <button type="button" data-cat="Archivos">Archivos</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Conexiones directas (MCPs populares)</span></div>
+        <div class="mcp-catalog-grid" id="mcpCatalogGrid"></div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Añadir servidor MCP personalizado</span>
+            <div class="seg-mini" id="mcpTransportSeg">
+              <button type="button" data-transport="stdio" class="active">Stdio (local)</button>
+              <button type="button" data-transport="http">HTTP / Streamable</button>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Nombre</label>
+              <input class="clean-input" id="mcpName" placeholder="ej: filesystem, obsidian, github" />
+            </div>
+            <div class="field" id="mcpCmdField">
+              <label>Comando</label>
+              <input class="clean-input" id="mcpCommand" placeholder="ej: npx, uvx, python3" />
+            </div>
+            <div class="field" id="mcpArgsField">
+              <label>Argumentos</label>
+              <input class="clean-input" id="mcpArgs" placeholder="ej: -y @modelcontextprotocol/server-filesystem /ruta" />
+            </div>
+            <div class="field" id="mcpUrlField" style="display:none">
+              <label>URL del servidor MCP</label>
+              <input class="clean-input" id="mcpUrl" placeholder="http://127.0.0.1:3001/mcp" />
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label id="mcpExtraLabel">Variables de entorno opcionales (una por línea: CLAVE=valor)</label>
+            <textarea class="clean-textarea" id="mcpExtra" rows="2" placeholder="TOKEN=..."></textarea>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button class="btn btn-primary" id="saveMcpBtn">Añadir y conectar</button>
+          </div>
+        </div>
+
+        <div class="mcp-search-head">
+          <div class="sb-section-title" style="padding:0;margin-bottom:0;">
+            <span>Servidores configurados</span>
+            <span class="count-pill" id="mcpFilteredCount" style="margin-left:6px;">0</span>
+          </div>
+          <div class="search-wrap">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input class="search-box" id="mcpSearchInput" placeholder="Buscar servidor, /comando o herramienta..." />
+          </div>
+        </div>
+        <div id="mcpList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: PROYECTO AISLADO -->
+    <section class="view-panel" id="projectView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1 id="projViewTitle">Proyectos</h1>
+            <p id="projViewSub">Agrupa conversaciones sobre un mismo tema con contexto compartido y totalmente aislado del resto de chats.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;" id="projViewActions"></div>
+        </div>
+
+        <div class="card" id="projCreateCard" style="display:none;">
+          <div class="card-title"><span>Nuevo proyecto aislado</span></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field">
+              <label>Nombre del proyecto</label>
+              <input class="clean-input" id="projNewName" placeholder="ej: Tesis IA, App Finanzas, Viaje Japón..." />
+            </div>
+            <div class="field">
+              <label>Color</label>
+              <div class="color-dots" id="projColorDots" style="padding-top:5px;">
+                <button type="button" class="color-swatch active" data-color="#6ea8fe" style="background:#6ea8fe"></button>
+                <button type="button" class="color-swatch" data-color="#34d399" style="background:#34d399"></button>
+                <button type="button" class="color-swatch" data-color="#fbbf24" style="background:#fbbf24"></button>
+                <button type="button" class="color-swatch" data-color="#c084fc" style="background:#c084fc"></button>
+                <button type="button" class="color-swatch" data-color="#f87171" style="background:#f87171"></button>
+                <button type="button" class="color-swatch" data-color="#38bdf8" style="background:#38bdf8"></button>
+              </div>
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label>Descripción breve (opcional)</label>
+            <input class="clean-input" id="projNewDesc" placeholder="Objetivo o alcance del proyecto..." />
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <div class="inst-label-row">
+              <label>Instrucciones personalizadas del proyecto (se inyectan en cada chat del proyecto)</label>
+              <button type="button" class="btn btn-sm" id="projNewFileBtn">Cargar archivo</button>
+              <input type="file" id="projNewFileInput" accept=".txt,.md,.markdown,.pdf,.docx,.odt,.json,.yaml,.yml,.csv" style="display:none" />
+            </div>
+            <textarea class="clean-textarea" id="projNewInst" rows="3" placeholder="ej: Responde siempre en español técnico, prioriza Python 3.12 sin dependencias..."></textarea>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn" id="cancelProjCreateBtn">Cancelar</button>
+            <button type="button" class="btn btn-primary" id="saveProjCreateBtn">Crear proyecto</button>
+          </div>
+        </div>
+
+        <div id="projDetailArea" style="display:none;">
+          <div class="card">
+            <div class="card-title">
+              <span>Configuración e instrucciones del proyecto</span>
+              <button type="button" class="btn btn-sm btn-primary" id="saveProjInstBtn">Guardar cambios</button>
+            </div>
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field">
+                <label>Nombre del proyecto</label>
+                <input class="clean-input" id="projEditName" placeholder="Nombre del proyecto..." />
+              </div>
+              <div class="field">
+                <label>Color</label>
+                <div class="color-dots" id="projEditColorDots" style="padding-top:5px;">
+                  <button type="button" class="color-swatch" data-color="#6ea8fe" style="background:#6ea8fe"></button>
+                  <button type="button" class="color-swatch" data-color="#34d399" style="background:#34d399"></button>
+                  <button type="button" class="color-swatch" data-color="#fbbf24" style="background:#fbbf24"></button>
+                  <button type="button" class="color-swatch" data-color="#c084fc" style="background:#c084fc"></button>
+                  <button type="button" class="color-swatch" data-color="#f87171" style="background:#f87171"></button>
+                  <button type="button" class="color-swatch" data-color="#38bdf8" style="background:#38bdf8"></button>
+                </div>
+              </div>
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <label>Descripción</label>
+              <input class="clean-input" id="projEditDesc" placeholder="Descripción opcional del proyecto..." />
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <div class="inst-label-row">
+                <label>Instrucciones (compartidas solo entre las conversaciones de este proyecto)</label>
+                <button type="button" class="btn btn-sm" id="projEditFileBtn">Cargar archivo</button>
+                <input type="file" id="projEditFileInput" accept=".txt,.md,.markdown,.pdf,.docx,.odt,.json,.yaml,.yml,.csv" style="display:none" />
+              </div>
+              <textarea class="clean-textarea" id="projEditInst" rows="4" placeholder="Instrucciones persistentes para este proyecto..."></textarea>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title">
+              <span>Documentos del proyecto (RAG local aislado)</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="tag-soft" id="projRagStatsBadge">RAG listo</span>
+                <button type="button" class="btn btn-sm" id="projRagReindexBtn" title="Reconstruir índice RAG">Reindexar</button>
+                <button type="button" class="btn btn-sm btn-primary" id="projDocUploadBtn">+ Subir documentos</button>
+                <input type="file" id="projDocFileInput" multiple style="display:none" />
+              </div>
+            </div>
+            <p style="margin:0 0 10px;font-size:12px;color:var(--muted);">Sube PDFs, DOCX, Markdown o código. Se indexan automáticamente en SQLite FTS5/RAG aislados para este proyecto y se recuperan solo los fragmentos relevantes en cada pregunta.</p>
+            <div id="projDocsList"></div>
+          </div>
+          <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
+            <span>Conversaciones de este proyecto</span>
+            <span class="count-pill" id="projConvCount">0</span>
+          </div>
+          <div id="projConvList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: MEMORIA DEL USUARIO -->
+    <section class="view-panel" id="memoryView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Memoria del usuario</h1>
+            <p>Aprende de forma automática tus preferencias, stack, idioma o contexto a partir de tus conversaciones (nunca en chats temporales). Todo se guarda en local en <code>user_memory.json</code>.</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label class="chk-label" style="font-size:13px;">
+              <span>Aprender automáticamente</span>
+              <label class="switch"><input type="checkbox" id="memEnabledChk" checked /><span class="slider"></span></label>
+            </label>
+            <button type="button" class="btn btn-sm btn-danger" id="clearMemBtn">Vaciar memoria</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Añadir recuerdo manualmente</span></div>
+          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 160px auto;align-items:end;">
+            <div class="field">
+              <label>Qué quieres que recuerde sobre ti</label>
+              <input class="clean-input" id="memFactInput" placeholder="ej: Prefiero respuestas concisas, sistema métrico y ejemplos prácticos" />
+            </div>
+            <div class="field">
+              <label>Categoría</label>
+              <select class="clean-select" id="memFactCat">
+                <option value="perfil">Perfil</option>
+                <option value="preferencia">Preferencia</option>
+                <option value="tecnologia">Tecnología</option>
+                <option value="proyecto">Proyecto</option>
+                <option value="contexto" selected>Contexto</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary" id="addMemFactBtn">Añadir</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Recuerdos guardados</span></div>
+        <div id="memFactList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 6: PRIVACIDAD Y CONTROL TOTAL DE DATOS -->
+    <section class="view-panel" id="privacyView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Privacidad y tus datos</h1>
+            <p>Todos tus datos son tuyos y viven únicamente en tu equipo o homelab (<strong>0 telemetría</strong>). Cuando borras algo, desaparece físicamente de las bases de datos y contextos (<code>secure_delete + VACUUM</code>).</p>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="tag-soft ok">100% local · Sin telemetría</span>
+              <span class="tag-soft" id="privTotalSize">Calculando...</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="exportDataBtn">Exportar mis datos (.zip)</button>
+            <button type="button" class="btn" id="importDataBtn">Importar copia (.zip)</button>
+            <input type="file" id="importDataInput" accept=".zip" style="display:none" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Tus archivos en disco</span></div>
+          <div id="privacyFilesList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Borrado definitivo por categoría</span>
+            <button type="button" class="btn btn-sm btn-danger" id="purgeAllDataBtn">Borrar TODOS mis datos</button>
+          </div>
+          <div id="privacyPurgeList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 7: NODOS HÍBRIDOS DE INFERENCIA -->
+    <section class="view-panel" id="nodesView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Nodos híbridos de inferencia</h1>
+            <p>Ejecuta modelos grandes en tu portátil o PC con GPU mientras tus conversaciones, proyectos, memoria y MCPs siguen viviendo centralizados en este servidor.</p>
+          </div>
+          <button type="button" class="btn" id="refreshNodesBtn">Comprobar nodos</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Cómo conectar tu equipo local (Modo Híbrido)</span></div>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
+            Arranca <code>llmctl on</code> en tu equipo con GPU y enlázalo por Tailscale o mediante puente SSH seguro sin abrir puertos:
+          </p>
+          <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
+            <div># 1. En tu equipo local (portátil/PC con GPU):</div>
+            <div>llmctl node bridge usuario@servidor</div>
+            <div style="margin-top:6px;"># 2. Regístralo aquí (o desde terminal):</div>
+            <div>llmctl node add portatil http://127.0.0.1:18081</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Registrar nodo de inferencia</span></div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Nombre del nodo</label>
+              <input class="clean-input" id="nodeNameInput" placeholder="ej: portatil, pc-gpu" />
+            </div>
+            <div class="field">
+              <label>URL de su API (llama-server)</label>
+              <input class="clean-input" id="nodeUrlInput" placeholder="http://127.0.0.1:18081 o http://192.168.1.50:8081" />
+            </div>
+            <div class="field">
+              <label>API Key Bearer (opcional)</label>
+              <input class="clean-input" id="nodeKeyInput" type="password" placeholder="tu-api-key-opcional" />
+            </div>
+            <div class="field">
+              <label>SSH para rutas mixtas @nodo:/ruta (opcional)</label>
+              <input class="clean-input" id="nodeSshInput" placeholder="ej: usuario@portatil" />
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn btn-primary" id="saveNodeBtn">Añadir y probar</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Nodos registrados</span></div>
+        <div id="nodesList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 8: GESTIÓN DE MODELOS -->
+    <section class="view-panel" id="modelsView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Modelos locales</h1>
+            <p>Busca modelos GGUF en Hugging Face, añádelos con ajuste automático a tu hardware, optimiza presets existentes o edita sus parámetros de <code>models.ini</code>.</p>
+          </div>
+          <button type="button" class="btn" id="refreshModelsViewBtn">Actualizar</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Buscar en Hugging Face o añadir preset</span></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <input class="clean-input" id="hfSearchInput" style="flex:1;min-width:200px;" placeholder="Buscar GGUF en Hugging Face (ej: qwen3, gemma, llama)..." />
+            <label class="chk-label"><input type="checkbox" id="hfTrustedChk" checked /><span>Solo verificados</span></label>
+            <button type="button" class="btn btn-primary" id="hfSearchBtn">Buscar</button>
+          </div>
+          <div id="hfSearchResults" style="display:flex;flex-direction:column;gap:6px;"></div>
+          <div class="form-grid" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+            <div class="field">
+              <label>Repo HF (org/modelo:quant) o ruta .gguf</label>
+              <input class="clean-input" id="manualModelSpec" placeholder="ej: unsloth/Qwen3-8B-GGUF:Q4_K_M" />
+            </div>
+            <div class="field">
+              <label>Alias (opcional)</label>
+              <input class="clean-input" id="manualModelAlias" placeholder="ej: qwen3-8b" />
+            </div>
+          </div>
+          <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <label class="chk-label"><input type="checkbox" id="manualAutoTuneChk" checked /><span>Ajustar automáticamente a mi VRAM/RAM (auto-tune)</span></label>
+            <button type="button" class="btn btn-primary" id="addManualModelBtn">Añadir preset</button>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;">
+          <span>Presets configurados en models.ini</span>
+          <span class="count-pill" id="modelsManageCount">0</span>
+        </div>
+        <div id="modelsManageList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 9: DIAGNÓSTICO Y LOGS -->
+    <section class="view-panel" id="healthView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Diagnóstico y logs</h1>
+            <p>Estado en vivo del entorno, slots activos de <code>llama-server</code>, índice RAG local y últimas líneas del registro del servidor.</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="refreshHealthBtn">Actualizar</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Comprobaciones del sistema</span></div>
+          <div id="healthChecksList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Slots activos e índice RAG</span>
+            <span class="tag-soft" id="healthRagSummary">RAG</span>
+          </div>
+          <div id="healthSlotsList" style="font-size:12.5px;color:var(--text-soft);"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Últimas líneas de log</span>
+            <span class="tag-soft" id="healthLogPath" style="font-family:var(--font-mono);"></span>
+          </div>
+          <pre class="log-box" id="healthLogBox">Cargando registros...</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-stack" id="toastStack"></div>
+
+<!--LLMCTL_SCRIPT-->
+</body>
+</html>

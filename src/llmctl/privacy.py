@@ -388,6 +388,9 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         rag_path = rag_db_path(config)
         if rag_path.is_file():
             rag_path.unlink(missing_ok=True)
+        from llmctl.web_sessions import clear_persistent_sessions
+
+        clear_persistent_sessions(config)
         return {
             "scope": "all",
             "history_db_removed": hist_removed,
