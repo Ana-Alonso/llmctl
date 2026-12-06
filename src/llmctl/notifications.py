@@ -9,6 +9,7 @@ import os
 import queue
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -572,6 +573,10 @@ class NotificationBus:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
+    def has_subscribers(self) -> bool:
+        with self._lock:
+            return bool(self._subscribers)
+
     def publish(self, event: dict[str, Any]) -> int:
         with self._lock:
             targets = list(self._subscribers)
@@ -588,6 +593,11 @@ _GLOBAL_BUS = NotificationBus()
 
 def get_notification_bus() -> NotificationBus:
     return _GLOBAL_BUS
+
+
+def publish_live_event(event_name: str, **payload: Any) -> int:
+    """Broadcast a typed real-time UI sync event to all connected SSE clients."""
+    return _GLOBAL_BUS.publish({"event": event_name, "ts": int(time.time()), **payload})
 
 
 def dispatch_task_notifications(

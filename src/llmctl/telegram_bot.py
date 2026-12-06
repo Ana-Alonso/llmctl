@@ -38,7 +38,7 @@ from llmctl.mcp_client import (
     load_mcp_servers,
     route_mcp_tools,
 )
-from llmctl.notifications import load_notification_settings, send_telegram_reply
+from llmctl.notifications import load_notification_settings, publish_live_event, send_telegram_reply
 from llmctl.scheduler import format_clock_context, list_scheduled_tasks
 from llmctl.service.base import list_router_models, load_model_via_api, unload_model_via_api
 
@@ -226,6 +226,8 @@ def handle_telegram_command(
         if not arg:
             return f"{_status_header(info)}\n\nUso: `/load <alias_del_modelo>`"
         ok_load, detail = load_model_via_api(config, arg)
+        if ok_load:
+            publish_live_event("models_updated", source="telegram", model=arg)
         icon = "✅" if ok_load else "❌"
         return f"{_status_header(info)}\n\n{icon} {detail}"
 
@@ -235,9 +237,13 @@ def handle_telegram_command(
         if not targets:
             return f"{_status_header(info)}\n\nNo hay ningún modelo cargado actualmente."
         results: list[str] = []
+        any_ok = False
         for alias in targets:
             ok_u, detail = unload_model_via_api(config, alias)
+            any_ok = any_ok or ok_u
             results.append(f"{'✅' if ok_u else '❌'} `{alias}`: {detail}")
+        if any_ok:
+            publish_live_event("models_updated", source="telegram")
         return f"{_status_header(info)}\n\n" + "\n".join(results)
 
     if cmd in {"/tasks", "/tareas"}:
