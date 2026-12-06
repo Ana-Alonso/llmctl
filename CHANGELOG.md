@@ -2,6 +2,13 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.32.1] - 2026-12-07
+
+### Fixed
+- **Avoid Duplicate `llama.cpp` Installation (`install.sh`, `install.ps1`, `server_installer.py`)**:
+  - Removed the redundant `llama.app` installer call (which installs a separate `llama` binary with `llama serve` rather than `llama-server`) so `install.sh`, `install.ps1`, and `llmctl server install` install a single official `ggml-org/llama.cpp` `llama-server` binary directly and register it in `config.toml`.
+  - Fixed the managed `llama-server` path check in `install.sh` to look in `${XDG_STATE_HOME:-$HOME/.local/state}/llmctl/bin/llama.cpp/current/llama-server`.
+
 ## [0.32.0] - 2026-12-06
 
 ### Added
