@@ -613,7 +613,7 @@ def save_web_conversation(
             conn.execute(
                 "UPDATE projects SET updated_at = ? WHERE id = ?", (now_iso, effective_pid)
             )
-    if effective_pid and clean_msgs:
+    if clean_msgs:
         with contextlib.suppress(Exception):
             from llmctl.rag import index_document
 
@@ -734,6 +734,227 @@ def get_web_conversation(config: AppConfig, conv_id: str) -> WebConversation | N
         messages=_decode_conv_messages(str(row[5])),
         project_id=str(row[6] or ""),
     )
+
+
+def rename_web_conversation(
+    config: AppConfig,
+    conv_id: str,
+    new_title: str,
+) -> WebConversation | None:
+    """Rename an existing Web UI conversation and refresh its RAG title metadata."""
+    cid = conv_id.strip()
+    clean_title = new_title.strip()[:120]
+    if not cid or not clean_title:
+        raise ValueError(
+            tr("El nombre del chat no puede estar vacío.", "Chat title cannot be empty.")
+        )
+    existing = get_web_conversation(config, cid)
+    if existing is None:
+        return None
+    now_iso = _utc_now()
+    with _connect(history_db_path(config)) as conn:
+        conn.execute(
+            "UPDATE web_conversations SET title = ?, updated_at = ? WHERE id = ?",
+            (clean_title, now_iso, cid),
+        )
+    if existing.messages:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import index_document
+
+            conv_text = "\n\n".join(
+                f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
+                for m in existing.messages
+                if str(m.get("content") or "").strip()
+            )
+            if conv_text:
+                index_document(
+                    config,
+                    project_id=existing.project_id,
+                    source_type="conversation",
+                    source_id=cid,
+                    title=clean_title,
+                    text=conv_text,
+                )
+    return WebConversation(
+        id=existing.id,
+        created_at=existing.created_at,
+        updated_at=now_iso,
+        title=clean_title,
+        model=existing.model,
+        messages=existing.messages,
+        project_id=existing.project_id,
+    )
+
+
+def _extract_search_snippet(text: str, query: str, *, max_len: int = 120) -> str:
+    """Return a clean single-line excerpt centered around the first matching query term."""
+    flat = " ".join(text.split())
+    if not flat:
+        return ""
+    low = flat.lower()
+    terms = [t for t in query.lower().split() if len(t) >= 2]
+    pos = -1
+    for term in [query.lower().strip(), *terms]:
+        if not term:
+            continue
+        idx = low.find(term)
+        if idx != -1:
+            pos = idx
+            break
+    if pos == -1:
+        return flat[:max_len] + ("…" if len(flat) > max_len else "")
+    half = max_len // 2
+    start = max(0, pos - half)
+    end = min(len(flat), start + max_len)
+    if start > 0:
+        space = flat.find(" ", start)
+        if space != -1 and space < pos:
+            start = space + 1
+    snippet = flat[start:end].strip()
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(flat):
+        snippet = snippet + "…"
+    return snippet
+
+
+def search_web_conversations_rag(
+    config: AppConfig,
+    query: str,
+    *,
+    limit: int = 40,
+    offset: int = 0,
+    project_id: str | None = None,
+    retention_days: int = CONVERSATION_RETENTION_DAYS,
+) -> tuple[list[dict[str, object]], int]:
+    """Search conversations by title AND content via hybrid local RAG (BM25/RRF) + SQL fallback."""
+    clean_q = query.strip()
+    if not clean_q:
+        convs = list_web_conversations(
+            config,
+            limit=limit,
+            offset=offset,
+            project_id=project_id,
+            retention_days=retention_days,
+        )
+        total = count_web_conversations(
+            config, project_id=project_id, retention_days=retention_days
+        )
+        return [c.to_dict(include_messages=False) for c in convs], total
+
+    db_path = history_db_path(config)
+    if not db_path.is_file():
+        return [], 0
+    prune_old_web_conversations(config, retention_days=retention_days)
+
+    ordered_ids: list[str] = []
+    meta_by_id: dict[str, tuple[str, str]] = {}  # conv_id -> (match_source, snippet)
+
+    def _register(cid: str, source: str, snippet: str) -> None:
+        if not cid:
+            return
+        if cid not in meta_by_id:
+            ordered_ids.append(cid)
+            meta_by_id[cid] = (source, snippet)
+        elif not meta_by_id[cid][1] and snippet:
+            meta_by_id[cid] = (meta_by_id[cid][0], snippet)
+
+    like = f"%{clean_q}%"
+    try:
+        with _connect(db_path) as conn:
+            # 1) Direct title matches (highest priority)
+            title_rows = conn.execute(
+                "SELECT id FROM web_conversations "
+                "WHERE (? IS NULL OR project_id = ?) AND title LIKE ? "
+                "ORDER BY updated_at DESC LIMIT 60",
+                (project_id, project_id, like),
+            ).fetchall()
+            for r in title_rows:
+                _register(str(r[0]), "title", "")
+    except (sqlite3.Error, OSError):
+        pass
+
+    # 2) Hybrid local RAG content search across conversations
+    with contextlib.suppress(Exception):
+        from llmctl.rag import search_rag
+
+        rag_hits = search_rag(
+            config,
+            clean_q,
+            project_id=project_id,
+            source_types=("conversation",),
+            top_k=max(30, int(limit) * 2),
+        )
+        for hit in rag_hits:
+            snippet = _extract_search_snippet(hit.content, clean_q)
+            _register(hit.source_id, "rag", snippet)
+
+    # 3) SQL substring fallback for any unindexed or partial-token matches
+    try:
+        with _connect(db_path) as conn:
+            msg_rows = conn.execute(
+                "SELECT id, messages_json FROM web_conversations "
+                "WHERE (? IS NULL OR project_id = ?) AND messages_json LIKE ? "
+                "ORDER BY updated_at DESC LIMIT 60",
+                (project_id, project_id, like),
+            ).fetchall()
+            for r in msg_rows:
+                cid = str(r[0])
+                if cid in meta_by_id:
+                    continue
+                msgs = _decode_conv_messages(str(r[1]))
+                snippet = ""
+                for m in msgs:
+                    content = str(m.get("content") or "")
+                    if clean_q.lower() in content.lower():
+                        snippet = _extract_search_snippet(content, clean_q)
+                        break
+                _register(cid, "content", snippet)
+    except (sqlite3.Error, OSError):
+        pass
+
+    if not ordered_ids:
+        return [], 0
+
+    # Fetch metadata for all matched conversations in one query
+    conv_map: dict[str, WebConversation] = {}
+    try:
+        with _connect(db_path) as conn:
+            placeholders = ",".join("?" for _ in ordered_ids)
+            rows = conn.execute(
+                f"SELECT id, created_at, updated_at, title, model, messages_json, project_id "  # noqa: S608
+                f"FROM web_conversations WHERE id IN ({placeholders})",
+                ordered_ids,
+            ).fetchall()
+            for r in rows:
+                conv = WebConversation(
+                    id=str(r[0]),
+                    created_at=str(r[1]),
+                    updated_at=str(r[2]),
+                    title=str(r[3]),
+                    model=str(r[4]),
+                    messages=_decode_conv_messages(str(r[5])),
+                    project_id=str(r[6] or ""),
+                )
+                if project_id is not None and conv.project_id != project_id:
+                    continue
+                conv_map[conv.id] = conv
+    except (sqlite3.Error, OSError):
+        return [], 0
+
+    valid_ids = [cid for cid in ordered_ids if cid in conv_map]
+    total = len(valid_ids)
+    page_ids = valid_ids[max(0, int(offset)) : max(0, int(offset)) + max(1, int(limit))]
+    results: list[dict[str, object]] = []
+    for cid in page_ids:
+        conv = conv_map[cid]
+        source, snippet = meta_by_id[cid]
+        item = conv.to_dict(include_messages=False)
+        item["match_source"] = source
+        if snippet:
+            item["match_snippet"] = snippet
+        results.append(item)
+    return results, total
 
 
 def create_project(

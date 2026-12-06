@@ -72,6 +72,7 @@ class NotificationSettings:
 
     browser_push_enabled: bool = True
     telegram_enabled: bool = False
+    telegram_assistant_enabled: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     discord_enabled: bool = False
@@ -85,6 +86,7 @@ class NotificationSettings:
         return {
             "browser_push_enabled": self.browser_push_enabled,
             "telegram_enabled": self.telegram_enabled,
+            "telegram_assistant_enabled": self.telegram_assistant_enabled,
             "telegram_has_token": bool(self.telegram_bot_token.strip()),
             "telegram_chat_id": self.telegram_chat_id,
             "discord_enabled": self.discord_enabled,
@@ -96,6 +98,7 @@ class NotificationSettings:
         return cls(
             browser_push_enabled=bool(data.get("browser_push_enabled", True)),
             telegram_enabled=bool(data.get("telegram_enabled", False)),
+            telegram_assistant_enabled=bool(data.get("telegram_assistant_enabled", True)),
             telegram_bot_token=str(data.get("telegram_bot_token") or "").strip(),
             telegram_chat_id=str(data.get("telegram_chat_id") or "").strip(),
             discord_enabled=bool(data.get("discord_enabled", False)),
@@ -127,6 +130,8 @@ def save_notification_settings(config: AppConfig, updates: dict[str, Any]) -> No
         current.browser_push_enabled = bool(updates["browser_push_enabled"])
     if "telegram_enabled" in updates:
         current.telegram_enabled = bool(updates["telegram_enabled"])
+    if "telegram_assistant_enabled" in updates:
+        current.telegram_assistant_enabled = bool(updates["telegram_assistant_enabled"])
     if "telegram_chat_id" in updates:
         current.telegram_chat_id = str(updates["telegram_chat_id"] or "").strip()
     if "telegram_bot_token" in updates:
@@ -443,6 +448,41 @@ def send_telegram_notification(
                 clean_body = _markdown_to_clean_plain(body.strip())
                 plain_full = f"{header_plain}\n\n{clean_body}" if clean_body else header_plain
                 for p_chunk in _split_telegram_chunks(plain_full):
+                    ok2, _c2, detail2 = _post_telegram_message(
+                        url, chat, p_chunk, parse_mode=None, timeout=timeout
+                    )
+                    if not ok2:
+                        return False, detail2
+                return True, tr("Enviado por Telegram", "Sent via Telegram")
+            return False, detail
+    return True, tr("Enviado por Telegram", "Sent via Telegram")
+
+
+def send_telegram_reply(
+    bot_token: str,
+    chat_id: str,
+    body: str,
+    *,
+    timeout: float = 12.0,
+) -> tuple[bool, str]:
+    """Send a Markdown-formatted reply via Telegram Bot API without a forced alert title."""
+    token = bot_token.strip()
+    chat = chat_id.strip()
+    if not token or not chat:
+        return False, tr(
+            "Falta Bot Token o Chat ID de Telegram.",
+            "Missing Telegram Bot Token or Chat ID.",
+        )
+    body_html = markdown_to_telegram_html(body.strip()) or "OK"
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    for chunk in _split_telegram_chunks(body_html):
+        ok, code, detail = _post_telegram_message(
+            url, chat, chunk, parse_mode="HTML", timeout=timeout
+        )
+        if not ok:
+            if code == 400:
+                clean_plain = _markdown_to_clean_plain(body.strip()) or "OK"
+                for p_chunk in _split_telegram_chunks(clean_plain):
                     ok2, _c2, detail2 = _post_telegram_message(
                         url, chat, p_chunk, parse_mode=None, timeout=timeout
                     )

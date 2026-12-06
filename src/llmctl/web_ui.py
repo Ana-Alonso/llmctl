@@ -25,6 +25,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from llmctl.assistant_tools import (
+    BUILTIN_ASSISTANT_FN_NAMES,
+    assistant_tools_system_hint,
+    build_builtin_assistant_tools,
+    execute_builtin_assistant_tool,
+    should_enable_assistant_tools,
+)
 from llmctl.attachments import (
     SUPPORTED_EXTENSIONS_DISPLAY,
     Attachment,
@@ -70,7 +77,9 @@ from llmctl.history import (
     list_projects,
     list_research_reports,
     list_web_conversations,
+    rename_web_conversation,
     save_web_conversation,
+    search_web_conversations_rag,
     update_project,
 )
 from llmctl.http_client import (
@@ -142,8 +151,11 @@ from llmctl.scheduler import (
     delete_scheduled_run,
     delete_scheduled_task,
     execute_scheduled_task,
+    format_clock_context,
+    get_clock_settings,
     list_scheduled_runs,
     list_scheduled_tasks,
+    save_clock_settings,
     schedules_db_path,
     toggle_scheduled_task,
 )
@@ -155,6 +167,7 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
+from llmctl.telegram_bot import TelegramAssistantDaemon
 from llmctl.tester import list_deep_research_models
 from llmctl.troubleshoot import simplify_error_message
 from llmctl.ui import Console
@@ -639,6 +652,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             body = self._read_json_body()
             if body is None:
                 return
+            m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
+            if m_conv_put:
+                new_title = str(body.get("title") or "").strip()
+                try:
+                    renamed = rename_web_conversation(state.config, m_conv_put.group(1), new_title)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if renamed is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Conversación no encontrada."})
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"conversation": renamed.to_dict(include_messages=False)},
+                )
+                return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", path)
             if m_mcp:
                 self._handle_mcp_update(m_mcp.group(1), body)
@@ -846,8 +875,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "tasks": [t.to_dict() for t in tasks],
                         "suggestions": SUGGESTED_TASK_TEMPLATES,
                         "storage_path": str(schedules_db_path(state.config)),
+                        "clock": get_clock_settings(state.config),
                     },
                 )
+                return
+
+            if path == "/api/schedules/clock":
+                self._send_json(HTTPStatus.OK, {"clock": get_clock_settings(state.config)})
                 return
 
             m_sruns = re.match(r"^/api/schedules/(\d+)/runs$", path)
@@ -939,14 +973,33 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     offset = max(0, int(qs.get("offset", ["0"])[0]))
                 except ValueError:
                     limit, offset = 30, 0
+                if q_term:
+                    items, total = search_web_conversations_rag(
+                        state.config,
+                        q_term,
+                        limit=limit,
+                        offset=offset,
+                        project_id=proj_filter,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "conversations": items,
+                            "total": total,
+                            "has_more": (offset + len(items)) < total,
+                            "retention_days": CONVERSATION_RETENTION_DAYS,
+                            "rag_search": True,
+                        },
+                    )
+                    return
                 convs = list_web_conversations(
                     state.config,
                     limit=limit,
                     offset=offset,
-                    search=q_term,
+                    search=None,
                     project_id=proj_filter,
                 )
-                total = count_web_conversations(state.config, search=q_term, project_id=proj_filter)
+                total = count_web_conversations(state.config, search=None, project_id=proj_filter)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -954,6 +1007,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "total": total,
                         "has_more": (offset + len(convs)) < total,
                         "retention_days": CONVERSATION_RETENTION_DAYS,
+                        "rag_search": False,
                     },
                 )
                 return
@@ -1538,6 +1592,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._handle_schedule_create(body)
                 return
 
+            if path == "/api/schedules/clock":
+                tz_val = body.get("timezone")
+                off_val = body.get("offset_minutes")
+                target_iso = body.get("target_iso")
+                try:
+                    updated_clock = save_clock_settings(
+                        state.config,
+                        timezone=str(tz_val) if tz_val is not None else None,
+                        offset_minutes=(int(off_val) if off_val is not None else None),
+                        target_iso=(str(target_iso) if target_iso is not None else None),
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"clock": updated_clock})
+                return
+
             m_stog = re.match(r"^/api/schedules/(\d+)/toggle$", path)
             if m_stog:
                 updated = toggle_scheduled_task(
@@ -1937,8 +2008,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 with contextlib.suppress(TypeError, ValueError):
                     custom_temp = max(0.0, min(2.0, float(raw_temp)))
 
-            # Inject custom session prompt, isolated project RAG context, and learned user memory
+            # Inject current server clock (on non-ephemeral chats or assistant/project contexts),
+            # custom session prompt, project RAG, and user memory
             sys_blocks: list[str] = []
+            if not ephemeral or project_id or custom_sys or should_enable_assistant_tools(messages):
+                sys_blocks.append(format_clock_context(state.config))
             if custom_sys:
                 sys_blocks.append(custom_sys[:4000])
             if project_id:
@@ -2051,6 +2125,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         messages[0]["content"] = f"{messages[0]['content']}\n\n{catalog_hint}"
                     else:
                         messages.insert(0, {"role": "system", "content": catalog_hint})
+                if should_enable_assistant_tools(messages):
+                    mcp_tools = [*build_builtin_assistant_tools(), *mcp_tools]
+                    a_hint = assistant_tools_system_hint()
+                    if messages and messages[0].get("role") == "system":
+                        messages[0]["content"] = f"{messages[0]['content']}\n\n{a_hint}"
+                    else:
+                        messages.insert(0, {"role": "system", "content": a_hint})
 
             self._send_sse_headers()
 
@@ -2189,6 +2270,45 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             )
                         except json.JSONDecodeError:
                             parsed_args = {}
+                        if fn_name in BUILTIN_ASSISTANT_FN_NAMES:
+                            self._write_sse(
+                                "tool",
+                                {
+                                    "server": "llmctl",
+                                    "tool": fn_name.removeprefix("llmctl__"),
+                                    "status": "running",
+                                },
+                            )
+                            allow_stdio = not (
+                                state.config.homelab_enabled
+                                and not state.config.homelab_allow_remote_stdio_mcp
+                                and not self._client_is_loopback()
+                            )
+                            tool_out = execute_builtin_assistant_tool(
+                                state.config,
+                                fn_name,
+                                parsed_args,
+                                default_model=infer_model,
+                                allow_stdio_mcp=allow_stdio,
+                            )
+                            self._write_sse(
+                                "tool",
+                                {
+                                    "server": "llmctl",
+                                    "tool": fn_name.removeprefix("llmctl__"),
+                                    "status": "done",
+                                    "preview": tool_out[:160],
+                                },
+                            )
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tc_id,
+                                    "name": fn_name,
+                                    "content": tool_out[:10_000],
+                                }
+                            )
+                            continue
                         if fn_name == SEARCH_TOOLS_FN_NAME:
                             q_val = str(parsed_args.get("query") or "")
                             lim_val = int(parsed_args.get("limit") or 8)
@@ -2288,12 +2408,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             time_hhmm = str(body.get("time") or "09:00").strip()
             weekday = int(body.get("weekday", 1))
             custom_cron = str(body.get("custom_cron") or "").strip()
+            run_date = str(body.get("run_date") or "").strip()
             try:
                 expr, label = build_schedule_expr(
                     preset,
                     time_hhmm=time_hhmm,
                     weekday=weekday,
                     custom_cron=custom_cron,
+                    run_date=run_date,
                 )
                 task = create_scheduled_task(
                     state.config,
@@ -2310,6 +2432,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
+            get_notification_bus().publish({"event": "schedule_updated", "task_id": task.id})
             self._send_json(HTTPStatus.CREATED, {"task": task.to_dict()})
 
         def _handle_mcp_save(self, body: dict[str, Any]) -> None:
@@ -2882,18 +3005,22 @@ def run_web_server(
         with contextlib.suppress(ValueError, OSError):
             prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
 
-    scheduler_daemon = TaskSchedulerDaemon(
+    effective_daemon_cfg = (
         replace(config, api_root=resolved_upstream)
         if resolved_upstream != config.api_root
         else config
     )
+    scheduler_daemon = TaskSchedulerDaemon(effective_daemon_cfg)
     scheduler_daemon.start()
+    telegram_daemon = TelegramAssistantDaemon(effective_daemon_cfg)
+    telegram_daemon.start()
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         console.line("")
     finally:
+        telegram_daemon.stop()
         scheduler_daemon.stop()
         if prev_sigterm is not None:
             with contextlib.suppress(ValueError, OSError):

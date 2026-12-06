@@ -331,17 +331,101 @@ function setTempChat(enabled) {
   }
 }
 
+function splitThinkBlocks(raw) {
+  const src = String(raw || '');
+  const thinks = [];
+  let body = src.replace(/<think>([\s\S]*?)<\/think>\s*/gi, (_, inner) => {
+    const clean = String(inner || '').trim();
+    if (clean) thinks.push(clean);
+    return '';
+  });
+  const openIdx = body.search(/<think>/i);
+  if (openIdx !== -1) {
+    const partial = body.slice(openIdx + 7).trim();
+    if (partial) thinks.push(partial);
+    body = body.slice(0, openIdx);
+  }
+  return { thinking: thinks.join('\n\n'), body: body.trimStart() };
+}
+
 function renderInline(text) {
-  let out = escHtml(text);
+  const codeSpans = [];
+  const shielded = String(text || '').replace(/`([^`\n]+)`/g, (_, code) => {
+    const token = `\u0000CODE${codeSpans.length}\u0000`;
+    codeSpans.push(`<code>${escHtml(code)}</code>`);
+    return token;
+  });
+  let out = escHtml(shielded);
   out = out.replace(/\[\[(\d+|D\d+|I\d+)\]\]\((https?:\/\/[^\s)]+)\)/g,
     (_, n, u) => `<a class="cite-pill" href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">[${n}]</a>`);
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
     (_, lbl, u) => `<a href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`);
-  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+  out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  out = out.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>');
+  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || '');
   return out;
+}
+
+function isMdBlockStart(lines, idx) {
+  const ln = lines[idx] || '';
+  const st = ln.trim();
+  if (!st) return true;
+  if (st.startsWith('```')) return true;
+  if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(st)) return true;
+  if (/^#{1,6}\s+/.test(st)) return true;
+  if (st.startsWith('>')) return true;
+  if (/^\s*[-*+]\s+/.test(ln)) return true;
+  if (/^\s*\d+[.)]\s+/.test(ln)) return true;
+  if (st.includes('|') && idx + 1 < lines.length && /^\|?(\s*:?-{3,}:?\s*\|)+/.test((lines[idx + 1] || '').trim())) return true;
+  return false;
+}
+
+function renderListBlock(lines, startIdx) {
+  const stack = [];
+  let html = '';
+  let i = startIdx;
+  const openList = (tag, indent) => {
+    html += tag === 'ol' ? '<ol>' : '<ul>';
+    stack.push({ tag, indent, liOpen: false });
+  };
+  const closeTop = () => {
+    const top = stack.pop();
+    if (!top) return;
+    if (top.liOpen) html += '</li>';
+    html += top.tag === 'ol' ? '</ol>' : '</ul>';
+  };
+  while (i < lines.length) {
+    const ln = lines[i];
+    const um = ln.match(/^(\s*)[-*+]\s+(.*)$/);
+    const om = !um && ln.match(/^(\s*)\d+[.)]\s+(.*)$/);
+    if (!um && !om) break;
+    const indent = (um ? um[1] : om[1]).replace(/\t/g, '  ').length;
+    const tag = um ? 'ul' : 'ol';
+    const content = um ? um[2] : om[2];
+    if (!stack.length) {
+      openList(tag, indent);
+    } else if (indent > stack[stack.length - 1].indent) {
+      openList(tag, indent);
+    } else {
+      while (stack.length > 1 && indent < stack[stack.length - 1].indent) {
+        closeTop();
+      }
+      if (stack[stack.length - 1].tag !== tag && indent <= stack[stack.length - 1].indent) {
+        closeTop();
+        openList(tag, indent);
+      } else if (stack[stack.length - 1].liOpen) {
+        html += '</li>';
+        stack[stack.length - 1].liOpen = false;
+      }
+    }
+    html += `<li>${renderInline(content)}`;
+    stack[stack.length - 1].liOpen = true;
+    i++;
+  }
+  while (stack.length) closeTop();
+  return { html, nextIdx: i };
 }
 
 function renderMarkdown(md) {
@@ -362,7 +446,7 @@ function renderMarkdown(md) {
     if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(st)) {
       html += '<hr />'; i++; continue;
     }
-    const hm = st.match(/^(#{1,4})\s+(.*)$/);
+    const hm = st.match(/^(#{1,6})\s+(.*)$/);
     if (hm) { const lvl = hm[1].length; html += `<h${lvl}>${renderInline(hm[2])}</h${lvl}>`; i++; continue; }
     if (st.startsWith('>')) {
       const qLines = [];
@@ -372,33 +456,35 @@ function renderMarkdown(md) {
       html += `<blockquote>${qLines.map(renderInline).join('<br />')}</blockquote>`;
       continue;
     }
-    if (st.includes('|') && i + 1 < lines.length && /^\|?(\s*:?-{3,}:?\s*\|)+/.test(lines[i+1].trim())) {
-      const splitRow = (r) => r.trim().replace(/^\||\|$/g,'').split('|').map(c => c.trim());
+    if (st.includes('|') && i + 1 < lines.length && /^\|?(\s*:?-{3,}:?\s*\|)+/.test(lines[i + 1].trim())) {
+      const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
       const head = splitRow(st); i += 2;
-      let t = '<table><thead><tr>' + head.map(c => `<th>${renderInline(c)}</th>`).join('') + '</tr></thead><tbody>';
+      let t = '<div class="table-wrap"><table><thead><tr>' + head.map(c => `<th>${renderInline(c)}</th>`).join('') + '</tr></thead><tbody>';
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
         const row = splitRow(lines[i]);
         t += '<tr>' + row.map(c => `<td>${renderInline(c)}</td>`).join('') + '</tr>';
         i++;
       }
-      html += t + '</tbody></table>';
+      html += t + '</tbody></table></div>';
       continue;
     }
-    if (/^\s*[-*]\s+/.test(ln)) {
-      html += '<ul>';
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        html += `<li>${renderInline(lines[i].replace(/^\s*[-*]\s+/, ''))}</li>`; i++;
-      }
-      html += '</ul>'; continue;
+    if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(ln)) {
+      const res = renderListBlock(lines, i);
+      html += res.html;
+      i = res.nextIdx;
+      continue;
     }
-    if (/^\s*\d+[.)]\s+/.test(ln)) {
-      html += '<ol>';
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        html += `<li>${renderInline(lines[i].replace(/^\s*\d+[.)]\s+/, ''))}</li>`; i++;
-      }
-      html += '</ol>'; continue;
+    const paraLines = [];
+    while (i < lines.length && !isMdBlockStart(lines, i)) {
+      paraLines.push(lines[i].trim());
+      i++;
     }
-    html += `<p>${renderInline(st)}</p>`; i++;
+    if (paraLines.length) {
+      html += `<p>${paraLines.map(renderInline).join('<br />')}</p>`;
+    } else {
+      html += `<p>${renderInline(st)}</p>`;
+      i++;
+    }
   }
   return html;
 }
@@ -1237,8 +1323,10 @@ function renderAssistantMsgNode(m, msgIndex, isLast) {
   const aDiv = document.createElement('div');
   aDiv.className = 'msg assistant';
   aDiv.dataset.msgIdx = String(msgIndex);
-  const thHtml = m.thinking ? `<details class="thinking"><summary>Razonamiento</summary><pre class="th-body">${escHtml(m.thinking)}</pre></details>` : '';
-  aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(m.content || '')}</div>`;
+  const parsed = splitThinkBlocks(m.content || '');
+  const effThinking = [m.thinking || '', parsed.thinking || ''].filter(Boolean).join('\n\n');
+  const thHtml = effThinking ? `<details class="thinking"><summary>Razonamiento</summary><pre class="th-body">${escHtml(effThinking)}</pre></details>` : '';
+  aDiv.innerHTML = `<div class="msg-role-bar"><span class="status-dot loaded"></span><span>${escHtml(m.model || state.selectedModel)}</span></div>${thHtml}<div class="md">${renderMarkdown(parsed.body)}</div>`;
   const actions = document.createElement('div');
   actions.className = 'msg-actions';
   const copyBtn = document.createElement('button');
@@ -1424,14 +1512,22 @@ async function sendChat(text) {
     const dec = new TextDecoder();
     let buf = '';
     let renderRaf = null;
+    const renderStreamState = () => {
+      const pinned = isFeedNearBottom();
+      const parsed = splitThinkBlocks(full);
+      const combinedThink = [thinking, parsed.thinking].filter(Boolean).join('\n\n');
+      if (combinedThink) {
+        thBox.style.display = 'block';
+        thPre.textContent = combinedThink;
+      }
+      if (parsed.body) mdDiv.innerHTML = renderMarkdown(parsed.body);
+      scrollFeedIfPinned(pinned);
+    };
     const scheduleStreamRender = () => {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(() => {
         renderRaf = null;
-        const pinned = isFeedNearBottom();
-        if (thinking) thPre.textContent = thinking;
-        if (full) mdDiv.innerHTML = renderMarkdown(full);
-        scrollFeedIfPinned(pinned);
+        renderStreamState();
       });
     };
     while (true) {
@@ -1482,10 +1578,7 @@ async function sendChat(text) {
       cancelAnimationFrame(renderRaf);
       renderRaf = null;
     }
-    const pinnedEnd = isFeedNearBottom();
-    if (thinking) thPre.textContent = thinking;
-    if (full) mdDiv.innerHTML = renderMarkdown(full);
-    scrollFeedIfPinned(pinnedEnd);
+    renderStreamState();
   } catch (err) {
     if (err && err.name === 'AbortError') {
       wasAborted = true;
@@ -1561,11 +1654,35 @@ async function persistCurrentConversation(model) {
   } catch (_) {}
 }
 
+async function renameConversation(convId, currentTitle, projectId = '') {
+  const nextTitle = prompt('Nuevo nombre de la conversación:', currentTitle || '');
+  if (nextTitle === null) return;
+  const clean = nextTitle.trim();
+  if (!clean || clean === (currentTitle || '').trim()) return;
+  try {
+    const res = await fetch(`/api/conversations/${convId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: clean }),
+    });
+    const d = await res.json();
+    if (!res.ok) return showToast(d.error || 'No se pudo renombrar la conversación', 'err');
+    showToast('Conversación renombrada');
+    loadConversations();
+    if (projectId) {
+      await loadProjectFolderConversations(projectId);
+    }
+  } catch (_) {
+    showToast('Error de red al renombrar', 'err');
+  }
+}
+
 async function loadConversations() {
   try {
     const q = ($('convFilter')?.value || '').trim();
-    const qs = new URLSearchParams({ limit: String(state.convLimit), offset: '0', project_id: '' });
+    const qs = new URLSearchParams({ limit: String(state.convLimit), offset: '0' });
     if (q) qs.set('q', q);
+    else qs.set('project_id', '');
     const res = await fetch(`/api/conversations?${qs.toString()}`);
     const data = await res.json();
     state.conversations = data.conversations || [];
@@ -1581,8 +1698,9 @@ function renderConversationList() {
   if (!list) return;
   list.innerHTML = '';
   const items = state.conversations || [];
+  const hasSearch = Boolean(($('convFilter')?.value || '').trim());
   if (!items.length) {
-    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:6px 8px;">Sin conversaciones guardadas</div>';
+    list.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:6px 8px;">${hasSearch ? 'Sin coincidencias por nombre o contenido' : 'Sin conversaciones guardadas'}</div>`;
     return;
   }
   for (const c of items) {
@@ -1590,9 +1708,23 @@ function renderConversationList() {
     item.className = `history-item ${c.id === state.currentConvId ? 'active' : ''}`;
     const body = document.createElement('div');
     body.className = 'history-body';
-    body.innerHTML = `<div class="history-title">${escHtml(c.title)}</div><div class="history-meta">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs</div>`;
+    const srcBadge = c.match_source === 'rag' ? ' · RAG' : (c.match_source === 'content' ? ' · texto' : '');
+    const snippetHtml = c.match_snippet ? `<div class="history-snippet">${escHtml(c.match_snippet)}</div>` : '';
+    body.innerHTML = `<div class="history-title">${escHtml(c.title)}</div><div class="history-meta">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs${srcBadge}</div>${snippetHtml}`;
     body.onclick = () => openConversation(c.id);
+    const acts = document.createElement('div');
+    acts.className = 'history-actions';
+    const renBtn = document.createElement('button');
+    renBtn.type = 'button';
+    renBtn.className = 'history-act';
+    renBtn.title = 'Renombrar conversación';
+    renBtn.innerHTML = ICONS.edit;
+    renBtn.onclick = (e) => {
+      e.stopPropagation();
+      renameConversation(c.id, c.title, c.project_id || '');
+    };
     const delBtn = document.createElement('button');
+    delBtn.type = 'button';
     delBtn.className = 'history-del';
     delBtn.title = 'Eliminar conversación';
     delBtn.innerHTML = ICONS.trash;
@@ -1604,7 +1736,8 @@ function renderConversationList() {
       loadMemory();
       showToast('Conversación eliminada');
     };
-    item.append(body, delBtn);
+    acts.append(renBtn, delBtn);
+    item.append(body, acts);
     list.appendChild(item);
   }
   const remaining = Math.max(0, state.convTotal - items.length);
@@ -1664,11 +1797,39 @@ async function handleSubmit() {
 }
 
 /* Scheduled Tasks View */
+function renderClockSettings(clock) {
+  if (!clock) return;
+  state.schedClock = clock;
+  const disp = $('schedClockDisplay');
+  if (disp) {
+    const offTxt = clock.offset_minutes ? ` (ajuste ${clock.offset_minutes > 0 ? '+' : ''}${clock.offset_minutes} min)` : '';
+    const tzLabel = clock.effective_timezone || clock.timezone || 'local';
+    disp.textContent = `${clock.effective_now || clock.now_iso || '--:--'} · ${tzLabel}${offTxt}`;
+  }
+  const sel = $('schedTzSelect');
+  if (sel) {
+    const zones = Array.isArray(clock.common_timezones) && clock.common_timezones.length
+      ? [...clock.common_timezones]
+      : ['', 'UTC', 'Europe/Madrid'];
+    const cur = clock.timezone || '';
+    if (!zones.includes(cur)) zones.unshift(cur);
+    sel.innerHTML = zones.map(z =>
+      `<option value="${escHtml(z)}">${!z ? 'Hora local del sistema' : escHtml(z)}</option>`
+    ).join('');
+    sel.value = cur;
+  }
+  const dtInput = $('schedClockTarget');
+  if (dtInput && (clock.effective_now || clock.now_iso) && !dtInput.value) {
+    dtInput.value = String(clock.effective_now || clock.now_iso).replace(' ', 'T').slice(0, 16);
+  }
+}
+
 async function loadSchedules() {
   const res = await fetch('/api/schedules');
   const data = await res.json();
   state.schedTasks = data.tasks || [];
   state.schedSuggestions = data.suggestions || [];
+  if (data.clock) renderClockSettings(data.clock);
   if (data.storage_path && $('schedStorageHint')) {
     $('schedStorageHint').title = `Base de datos dedicada: ${data.storage_path}`;
   }
@@ -1855,6 +2016,14 @@ function renderTaskRunsDrawer(task, drawer, runs) {
 
 function updateSchedPresetFields() {
   const p = $('schedPreset').value;
+  if ($('schedDateField')) {
+    $('schedDateField').style.display = (p === 'once') ? 'flex' : 'none';
+    if (p === 'once' && $('schedDate') && !$('schedDate').value) {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      $('schedDate').value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    }
+  }
   $('schedTimeField').style.display = (p === 'custom') ? 'none' : 'flex';
   $('schedDayField').style.display = (p === 'weekly') ? 'flex' : 'none';
   $('schedCronField').style.display = (p === 'custom') ? 'flex' : 'none';
@@ -1892,6 +2061,9 @@ async function loadNotifications() {
     state.notifCfg = d.notifications || {};
     $('notifPushChk').checked = Boolean(state.notifCfg.browser_push_enabled);
     $('notifTgChk').checked = Boolean(state.notifCfg.telegram_enabled);
+    if ($('notifTgAssistantChk')) {
+      $('notifTgAssistantChk').checked = state.notifCfg.telegram_assistant_enabled !== false;
+    }
     $('notifTgChatId').value = state.notifCfg.telegram_chat_id || '';
     $('notifTgToken').placeholder = state.notifCfg.telegram_has_token
       ? 'Token guardado (deja vacío para conservar)' : '123456:ABC-DEF...';
@@ -1929,6 +2101,12 @@ function connectNotificationStream() {
       if (d.added > 0) {
         showToast(`Memoria actualizada (+${d.added})`);
       }
+    });
+    es.addEventListener('schedule_updated', () => {
+      loadSchedules();
+    });
+    es.addEventListener('mcp_updated', () => {
+      loadMcps();
     });
   } catch (_) {}
 }
@@ -2547,8 +2725,12 @@ function renderProjectsSidebar() {
         for (const c of cached) {
           const ci = document.createElement('div');
           ci.className = `proj-child-item ${c.id === state.currentConvId ? 'active' : ''}`;
-          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(c.title)}">${escHtml(c.title)}</span><button type="button" class="history-del" title="Eliminar conversación">${ICONS.trash}</button>`;
+          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(c.title)}">${escHtml(c.title)}</span><span class="history-actions"><button type="button" class="history-act" title="Renombrar conversación">${ICONS.edit}</button><button type="button" class="history-del" title="Eliminar conversación">${ICONS.trash}</button></span>`;
           ci.onclick = () => openConversation(c.id);
+          ci.querySelector('.history-act').onclick = (e) => {
+            e.stopPropagation();
+            renameConversation(c.id, c.title, p.id);
+          };
           ci.querySelector('.history-del').onclick = async (e) => {
             e.stopPropagation();
             await fetch(`/api/conversations/${c.id}`, { method: 'DELETE' });
@@ -3193,13 +3375,14 @@ function renderNodes() {
   }
 }
 
-// Event bindings
-$('navChat').onclick = () => resetToEmptyState({ keepProject: false });
-$('navScheduled').onclick = () => switchView('scheduled');
-$('navMcps').onclick = () => switchView('mcps');
-$('navNodes').onclick = () => switchView('nodes');
-$('navMemory').onclick = () => switchView('memory');
-$('navPrivacy').onclick = () => switchView('privacy');
+// Event bindings — wire every sidebar nav button via data-view (including Modelos & Diagnóstico)
+for (const navBtn of document.querySelectorAll('.nav-btn[data-view]')) {
+  navBtn.onclick = () => {
+    const view = navBtn.dataset.view;
+    if (view === 'chat') resetToEmptyState({ keepProject: false });
+    else if (view) switchView(view);
+  };
+}
 
 $('refreshNodesBtn').onclick = async () => {
   await loadNodes();
@@ -3537,6 +3720,7 @@ $('saveNotifBtn').onclick = async () => {
   const payload = {
     browser_push_enabled: $('notifPushChk').checked,
     telegram_enabled: $('notifTgChk').checked,
+    telegram_assistant_enabled: $('notifTgAssistantChk') ? $('notifTgAssistantChk').checked : true,
     telegram_bot_token: $('notifTgToken').value.trim(),
     telegram_chat_id: $('notifTgChatId').value.trim(),
     discord_enabled: $('notifDcChk').checked,
@@ -3600,11 +3784,51 @@ for (const btn of $('mcpTransportSeg').querySelectorAll('button')) {
   };
 }
 
+if ($('syncBrowserClockBtn')) {
+  $('syncBrowserClockBtn').onclick = async () => {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    let tz = 'local';
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
+    } catch (_) {}
+    const r = await fetch('/api/schedules/clock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timezone: tz, target_iso: localIso }),
+    });
+    const d = await r.json();
+    if (!r.ok) return showToast(d.error || 'No se pudo sincronizar el reloj', 'err');
+    if ($('schedClockTarget')) $('schedClockTarget').value = localIso.replace(' ', 'T');
+    renderClockSettings(d.clock);
+    showToast(`Reloj sincronizado (${d.clock.effective_now} · ${d.clock.timezone})`);
+  };
+}
+if ($('saveClockBtn')) {
+  $('saveClockBtn').onclick = async () => {
+    const tz = $('schedTzSelect')?.value || 'local';
+    const rawTarget = ($('schedClockTarget')?.value || '').trim();
+    const payload = { timezone: tz };
+    if (rawTarget) payload.target_iso = rawTarget.replace('T', ' ').slice(0, 16);
+    const r = await fetch('/api/schedules/clock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!r.ok) return showToast(d.error || 'Error guardando fecha y hora', 'err');
+    renderClockSettings(d.clock);
+    showToast(`Fecha y hora guardadas (${d.clock.effective_now})`);
+  };
+}
+
 $('saveSchedBtn').onclick = async () => {
   const payload = {
     title: $('schedTitle').value.trim(),
     prompt: $('schedPrompt').value.trim(),
     preset: $('schedPreset').value,
+    run_date: $('schedDate') ? $('schedDate').value.trim() : '',
     time: $('schedTime').value,
     weekday: Number($('schedWeekday').value),
     custom_cron: $('schedCron').value.trim(),

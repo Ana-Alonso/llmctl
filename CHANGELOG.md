@@ -2,6 +2,26 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.21.0] - 2026-12-06
+
+### Added
+- **Conversational Scheduled Tasks & MCP Creation (`assistant_tools.py`, `web_ui.py`)**:
+  - Built-in assistant tools (`llmctl__create_scheduled_task`, `llmctl__list_scheduled_tasks`, `llmctl__create_mcp_server`, `llmctl__list_mcp_servers`) allow defining and creating scheduled tasks and MCP connectors directly by chatting (with Homelab remote-stdio security enforcement and live SSE UI refresh via `schedule_updated` / `mcp_updated`).
+- **Telegram Command Assistant — Google Mini Mode (`telegram_bot.py`, `notifications.py`, `web_ui.py`)**:
+  - Zero-dependency Telegram Bot long-polling daemon restricted strictly to the configured `telegram_chat_id`, supporting instant commands (`/status`, `/models`, `/load`, `/unload`, `/tasks`, `/mcps`, `/help`) and natural-language voice/text commands with tool calling.
+  - Verifies live on every command whether the server/device hosting `llmctl` is active, showing explicit active status or returning a clear offline error when unreachable.
+- **Server Clock, Timezone & Exact Date/Time One-Shot Schedules (`scheduler.py`, `web_ui.py`, `static/`)**:
+  - Added configurable server timezone (`zoneinfo`) and manual/browser clock synchronization (`GET/POST /api/schedules/clock`), live date/time injection into LLM system prompts, and exact date/time `@once YYYY-MM-DD HH:MM` schedules that auto-disable after execution.
+- **Conversation Rename & Hybrid Local RAG Search (`history.py`, `rag.py`, `web_ui.py`, `static/`)**:
+  - Added `PUT /api/conversations/<id>` and sidebar rename actions for both general and project chats.
+  - General conversations are now indexed in `rag.db` (strictly isolated from project RAG scopes), powering `GET /api/conversations?q=...` hybrid search by title and message content with inline matched snippets.
+
+### Fixed
+- **Sidebar Navigation for Diagnóstico y logs & Modelos (`static/app.js`)**:
+  - Replaced the hardcoded sidebar click-handler list with dynamic binding across all `.nav-btn[data-view]` buttons so **Diagnóstico y logs** and **Modelos** always open reliably.
+- **Chat Markdown & Reasoning Formatting (`static/app.js`, `static/styles.css`)**:
+  - Protected inline code spans prior to inline Markdown formatting, added `h1`–`h6`, nested list rendering, merged multi-line paragraphs, scrollable `.table-wrap` tables, and automatic extraction of inline `<think>...</think>` blocks into the collapsible **Razonamiento** section.
+
 ## [0.20.0] - 2026-12-06
 
 ### Changed

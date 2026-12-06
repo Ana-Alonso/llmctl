@@ -299,12 +299,20 @@
   .history-body { min-width: 0; flex: 1; }
   .history-title { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .history-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
-  .history-del {
+  .history-snippet {
+    font-size: 11px; color: var(--text-soft); margin-top: 3px; line-height: 1.35;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .history-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .history-act, .history-del {
     opacity: 0; width: 22px; height: 22px; border-radius: 6px; border: none; background: transparent;
     color: var(--muted); cursor: pointer; display: grid; place-items: center; flex-shrink: 0;
     transition: opacity .14s ease, background .14s ease, color .14s ease;
   }
-  .history-item:hover .history-del, .history-del:focus { opacity: 1; }
+  .history-item:hover .history-act, .history-item:hover .history-del,
+  .proj-child-item:hover .history-act, .proj-child-item:hover .history-del,
+  .history-act:focus, .history-del:focus { opacity: 1; }
+  .history-act:hover { background: var(--accent-bg); color: var(--accent); }
   .history-del:hover { background: var(--err-bg); color: var(--err); }
 
   .sb-footer {
@@ -655,12 +663,19 @@
   .report-actions { display: flex; gap: 7px; flex-wrap: wrap; }
 
   /* Markdown */
-  .md h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 12px; color: var(--text); }
-  .md h2 { font-size: 17.5px; font-weight: 600; margin: 20px 0 8px; color: var(--heading-accent); }
+  .md { line-height: 1.68; word-break: break-word; }
+  .md h1 { font-size: 21px; font-weight: 650; letter-spacing: -0.02em; margin: 16px 0 10px; color: var(--text); }
+  .md h1:first-child, .md h2:first-child, .md h3:first-child { margin-top: 0; }
+  .md h2 { font-size: 17.5px; font-weight: 600; margin: 18px 0 8px; color: var(--heading-accent); padding-bottom: 4px; border-bottom: 1px solid var(--border); }
   .md h3 { font-size: 15px; font-weight: 600; margin: 14px 0 6px; color: var(--text); }
-  .md p { margin: 0 0 10px; color: var(--text-body); }
+  .md h4, .md h5, .md h6 { font-size: 13.5px; font-weight: 600; margin: 12px 0 4px; color: var(--text-soft); }
+  .md p { margin: 0 0 11px; color: var(--text-body); }
+  .md p:last-child { margin-bottom: 0; }
   .md ul, .md ol { margin: 6px 0 12px; padding-left: 22px; }
-  .md li { margin-bottom: 4px; color: var(--text-body); }
+  .md ul ul, .md ul ol, .md ol ul, .md ol ol { margin: 4px 0 4px; }
+  .md li { margin-bottom: 5px; color: var(--text-body); }
+  .md li > strong:first-child { color: var(--text); }
+  .md strong { color: var(--text); font-weight: 600; }
   .md blockquote {
     margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--accent);
     background: var(--surface-tint); border-radius: 0 9px 9px 0; color: var(--text-soft);
@@ -718,11 +733,15 @@
     border-bottom: 1px solid var(--border); font-size: 13px;
   }
   .health-check-row:last-child { border-bottom: none; }
-  .md code { font-family: var(--font-mono); font-size: 12.5px; background: var(--code-inline-bg); padding: 1px 5px; border-radius: 5px; }
+  .md code { font-family: var(--font-mono); font-size: 12.5px; background: var(--code-inline-bg); padding: 1.5px 5.5px; border-radius: 5px; }
   .md pre code { background: none; padding: 0; }
-  .md table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px; }
-  .md th, .md td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; }
-  .md th { background: var(--surface-tint); font-weight: 600; }
+  .table-wrap { width: 100%; overflow-x: auto; margin: 14px 0; border-radius: 10px; border: 1px solid var(--border); }
+  .md table { width: 100%; border-collapse: collapse; margin: 0; font-size: 13px; }
+  .md th, .md td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 8px 11px; text-align: left; }
+  .md th:last-child, .md td:last-child { border-right: none; }
+  .md tr:last-child td { border-bottom: none; }
+  .md th { background: var(--surface-tint); font-weight: 600; color: var(--text); }
+  .md tbody tr:nth-child(even) { background: rgba(128, 128, 128, 0.035); }
   .md a { color: var(--accent); text-decoration: none; }
   .md a:hover { text-decoration: underline; }
   .cite-pill {

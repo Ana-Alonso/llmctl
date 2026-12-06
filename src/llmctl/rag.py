@@ -635,6 +635,24 @@ def reindex_workspace_rag(
                     requester=requester,
                 )
 
+    for conv in list_web_conversations(config, limit=2000, project_id=""):
+        conv_text = "\n\n".join(
+            f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
+            for m in conv.messages
+            if str(m.get("content") or "").strip()
+        )
+        if conv_text:
+            conv_chunks += index_document(
+                config,
+                project_id="",
+                source_type="conversation",
+                source_id=conv.id,
+                title=conv.title,
+                text=conv_text,
+                embed_model=embed_model,
+                requester=requester,
+            )
+
     mem = load_user_memory(config)
     for fact in mem.facts:
         mem_chunks += index_document(

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
 import sqlite3
 import threading
 import time
 from collections.abc import Generator, Iterable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import timezone as dt_timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.history import history_db_path
@@ -248,9 +252,184 @@ def _parse_cron_field(expr: str, min_val: int, max_val: int, *, dow: bool = Fals
     return values
 
 
+_ONCE_EXPR_RE = re.compile(r"^@once\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})$")
+
+COMMON_TIMEZONES: tuple[str, ...] = (
+    "",
+    "Europe/Madrid",
+    "Europe/London",
+    "Europe/Paris",
+    "Europe/Berlin",
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Los_Angeles",
+    "America/Mexico_City",
+    "America/Bogota",
+    "America/Argentina/Buenos_Aires",
+    "Asia/Tokyo",
+    "UTC",
+)
+
+
+_FALLBACK_TZ_OFFSETS_MIN: dict[str, int] = {
+    "UTC": 0,
+    "GMT": 0,
+    "Etc/UTC": 0,
+    "Europe/London": 0,
+    "Europe/Madrid": 60,
+    "Europe/Paris": 60,
+    "Europe/Berlin": 60,
+    "America/New_York": -300,
+    "America/Chicago": -360,
+    "America/Denver": -420,
+    "America/Los_Angeles": -480,
+    "America/Mexico_City": -360,
+    "America/Bogota": -300,
+    "America/Argentina/Buenos_Aires": -180,
+    "Asia/Tokyo": 540,
+}
+
+_UTC_OFFSET_RE = re.compile(r"^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d{2}))?$", re.IGNORECASE)
+
+
+def _resolve_tzinfo(tz_name: str) -> tzinfo | None:
+    """Resolve an IANA timezone or UTC offset (zero-dep fallback for Windows without tzdata)."""
+    clean = tz_name.strip()
+    if not clean or clean.lower() == "local":
+        return None
+    if clean.upper() in {"UTC", "GMT", "ETC/UTC", "Z"}:
+        return UTC
+    m_off = _UTC_OFFSET_RE.match(clean)
+    if m_off:
+        sign = 1 if m_off.group(1) == "+" else -1
+        hrs = int(m_off.group(2))
+        mins = int(m_off.group(3) or 0)
+        if 0 <= hrs <= 14 and 0 <= mins < 60:
+            return dt_timezone(timedelta(minutes=sign * (hrs * 60 + mins)), name=clean.upper())
+        raise ValueError(f"Zona horaria inválida: '{clean}'.")
+    try:
+        return ZoneInfo(clean)
+    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+        if clean in _FALLBACK_TZ_OFFSETS_MIN:
+            return dt_timezone(timedelta(minutes=_FALLBACK_TZ_OFFSETS_MIN[clean]), name=clean)
+        raise ValueError(f"Zona horaria inválida: '{clean}'.") from exc
+
+
+def clock_settings_path(config: AppConfig) -> Path:
+    """Return the JSON file storing scheduler timezone & clock offset preferences."""
+    return config.state_dir / "clock.json"
+
+
+def _compute_effective_now(tz_name: str, offset_minutes: int) -> datetime:
+    if tz_name:
+        try:
+            tz = _resolve_tzinfo(tz_name)
+            base = datetime.now(tz) if tz is not None else datetime.now().astimezone()
+        except ValueError:
+            base = datetime.now().astimezone()
+    else:
+        base = datetime.now().astimezone()
+    return base + timedelta(minutes=offset_minutes)
+
+
+def get_clock_settings(config: AppConfig) -> dict[str, Any]:
+    """Load scheduler timezone/offset settings and current effective clock."""
+    tz_name = ""
+    offset_min = 0
+    path = clock_settings_path(config)
+    if path.is_file():
+        with contextlib.suppress(OSError, json.JSONDecodeError, ValueError):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                tz_name = str(raw.get("timezone") or "").strip()
+                if tz_name.lower() == "local":
+                    tz_name = ""
+                offset_min = max(-527040, min(527040, int(raw.get("offset_minutes") or 0)))
+    now_dt = _compute_effective_now(tz_name, offset_min)
+    eff_tz = tz_name or (str(now_dt.tzname() or "local"))
+    return {
+        "timezone": tz_name,
+        "effective_timezone": eff_tz,
+        "offset_minutes": offset_min,
+        "effective_now": now_dt.strftime("%Y-%m-%d %H:%M"),
+        "now_iso": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "now_date": now_dt.strftime("%Y-%m-%d"),
+        "now_time": now_dt.strftime("%H:%M"),
+        "weekday": now_dt.weekday(),
+        "common_timezones": list(COMMON_TIMEZONES),
+    }
+
+
+def save_clock_settings(
+    config: AppConfig,
+    *,
+    timezone: str | None = None,
+    offset_minutes: int | None = None,
+    target_iso: str | None = None,
+) -> dict[str, Any]:
+    """Persist scheduler timezone and/or clock offset (or align directly to *target_iso*)."""
+    cur = get_clock_settings(config)
+    tz_name = cur["timezone"] if timezone is None else timezone.strip()
+    if tz_name.lower() == "local":
+        tz_name = ""
+    if tz_name:
+        _resolve_tzinfo(tz_name)
+
+    offset_min = int(cur["offset_minutes"])
+    if target_iso and target_iso.strip():
+        clean_iso = target_iso.strip().replace("T", " ")[:16]
+        try:
+            desired = datetime.strptime(clean_iso, "%Y-%m-%d %H:%M")
+        except ValueError as exc:
+            raise ValueError("Formato de fecha/hora inválido. Usa YYYY-MM-DD HH:MM.") from exc
+        base_now = _compute_effective_now(tz_name, 0).replace(tzinfo=None, second=0, microsecond=0)
+        diff_min = round((desired - base_now).total_seconds() / 60.0)
+        offset_min = max(-527040, min(527040, int(diff_min)))
+    elif offset_minutes is not None:
+        offset_min = max(-527040, min(527040, int(offset_minutes)))
+
+    path = clock_settings_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"timezone": tz_name, "offset_minutes": offset_min}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return get_clock_settings(config)
+
+
+def now_for_scheduler(config: AppConfig) -> datetime:
+    """Return the effective current datetime using the user's configured timezone and offset."""
+    cur = get_clock_settings(config)
+    return _compute_effective_now(str(cur["timezone"]), int(cur["offset_minutes"]))
+
+
+def format_clock_context(config: AppConfig) -> str:
+    """Format a compact current date/time line for LLM prompt context."""
+    cur = get_clock_settings(config)
+    now_dt = _compute_effective_now(str(cur["timezone"]), int(cur["offset_minutes"]))
+    days_es = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+    day_name = days_es[now_dt.weekday()]
+    tz_lbl = cur["effective_timezone"]
+    return (
+        f"Fecha y hora actual del servidor: {day_name} {now_dt.strftime('%Y-%m-%d %H:%M')} "
+        f"(zona horaria: {tz_lbl})."
+    )
+
+
 def validate_cron_expression(expr: str) -> str:
-    """Validate a standard 5-field cron expression (`min hour dom mon dow`)."""
-    parts = expr.strip().split()
+    """Validate a 5-field cron expression (`min hour dom mon dow`) or `@once YYYY-MM-DD HH:MM`."""
+    clean = expr.strip()
+    m_once = _ONCE_EXPR_RE.match(clean)
+    if m_once:
+        date_s, time_s = m_once.group(1), m_once.group(2)
+        try:
+            datetime.strptime(f"{date_s} {time_s}", "%Y-%m-%d %H:%M")
+        except ValueError as exc:
+            raise ValueError(f"Fecha/hora inválida en '{expr}'.") from exc
+        return f"@once {date_s} {time_s}"
+
+    parts = clean.split()
     if len(parts) != 5:
         raise ValueError(
             tr(
@@ -271,8 +450,15 @@ def validate_cron_expression(expr: str) -> str:
 
 
 def cron_matches(expr: str, dt: datetime) -> bool:
-    """Return True when *dt* matches the 5-field cron expression *expr*."""
-    parts = expr.strip().split()
+    """Return True when *dt* matches a 5-field cron expression or `@once YYYY-MM-DD HH:MM`."""
+    clean = expr.strip()
+    m_once = _ONCE_EXPR_RE.match(clean)
+    if m_once:
+        return dt.strftime("%Y-%m-%d") == m_once.group(1) and dt.strftime("%H:%M") == m_once.group(
+            2
+        )
+
+    parts = clean.split()
     if len(parts) != 5:
         return False
     try:
@@ -300,8 +486,9 @@ def build_schedule_expr(
     time_hhmm: str = "09:00",
     weekday: int = 1,
     custom_cron: str = "",
+    run_date: str = "",
 ) -> tuple[str, str]:
-    """Convert UI schedule preset or custom cron into `(cron_expr, human_label)`."""
+    """Convert UI schedule preset, one-shot date/time, or custom cron into `(expr, label)`."""
     clean = preset.strip().lower()
     if clean == "custom":
         expr = validate_cron_expression(custom_cron)
@@ -313,6 +500,16 @@ def build_schedule_expr(
         if h_s.isdigit() and m_s.isdigit():
             hh = max(0, min(23, int(h_s)))
             mm = max(0, min(59, int(m_s)))
+
+    if clean == "once":
+        clean_date = run_date.strip()
+        if not clean_date:
+            clean_date = datetime.now().strftime("%Y-%m-%d")
+        expr = validate_cron_expression(f"@once {clean_date} {hh:02d}:{mm:02d}")
+        return expr, tr(
+            f"Una vez · {clean_date} {hh:02d}:{mm:02d}",
+            f"Once · {clean_date} {hh:02d}:{mm:02d}",
+        )
 
     if clean == "hourly":
         return f"{mm} * * * *", tr(f"Cada hora (:{mm:02d})", f"Hourly (:{mm:02d})")
@@ -686,7 +883,7 @@ class TaskSchedulerDaemon:
 
     def tick(self, now: datetime | None = None) -> list[int]:
         """Collect due tasks for *now*, group by model (loaded first), and enqueue execution."""
-        current = now or datetime.now()
+        current = now or now_for_scheduler(self.config)
         minute_key = current.strftime("%Y-%m-%d %H:%M")
         due_tasks: list[ScheduledTask] = []
         for task in list_scheduled_tasks(self.config):
@@ -700,6 +897,8 @@ class TaskSchedulerDaemon:
             if cron_matches(task.schedule_expr, current):
                 self._ran_keys.add(sig)
                 due_tasks.append(task)
+                if task.schedule_expr.strip().startswith("@once "):
+                    toggle_scheduled_task(self.config, task.id, False)
 
         if not due_tasks:
             return []
