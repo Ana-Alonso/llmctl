@@ -178,6 +178,18 @@ class ProcessBackend(ServiceBackend):
                 close_fds=True,
                 creationflags=create_new_group | detached,
             )
+        spawn_env = None
+        if argv:
+            try:
+                bin_dir = Path(argv[0]).resolve().parent
+                if bin_dir.is_dir() and any(bin_dir.glob("*.so*")):
+                    spawn_env = dict(os.environ)
+                    prev_ld = spawn_env.get("LD_LIBRARY_PATH", "")
+                    spawn_env["LD_LIBRARY_PATH"] = (
+                        f"{bin_dir}:{prev_ld}" if prev_ld else str(bin_dir)
+                    )
+            except OSError:
+                pass
         return subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
@@ -185,6 +197,7 @@ class ProcessBackend(ServiceBackend):
             stderr=subprocess.STDOUT,
             close_fds=True,
             start_new_session=True,
+            env=spawn_env,
         )
 
     def start(self) -> ServiceActionResult:

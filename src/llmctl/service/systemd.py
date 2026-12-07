@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from llmctl.config import AppConfig
@@ -28,6 +29,64 @@ def _systemd_quote(arg: str) -> str:
         escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         return f'"{escaped}"'
     return arg
+
+
+def _server_lib_dir(binary: Path) -> Path | None:
+    """Return the directory containing sibling `.so` libraries for *binary*, if any."""
+    candidates: list[Path] = []
+    try:
+        resolved = binary.resolve().parent
+        candidates.append(resolved)
+    except OSError:
+        pass
+    parent = binary.parent
+    if parent not in candidates:
+        candidates.append(parent)
+    for folder in candidates:
+        try:
+            if folder.is_dir() and any(folder.glob("*.so*")):
+                return folder
+        except OSError:
+            continue
+    return None
+
+
+def _diagnose_systemd_failure(unit: str, log_tail: str, port: int, api_root: str) -> str:
+    """Turn raw systemd/journalctl output into an actionable Spanish diagnosis."""
+    low = log_tail.lower()
+    hint = ""
+    if "address already in use" in low or "failed to bind" in low:
+        hint = (
+            f"El puerto {port} ya está ocupado por otro servicio. "
+            "Cámbialo en un comando con: llmctl config --port 8090"
+        )
+    elif "cannot open shared object file" in low or "libllama" in low or "libggml" in low:
+        hint = (
+            "Faltan librerías compartidas junto a llama-server. "
+            "Ejecuta 'llmctl server install --force' o 'llmctl service install && llmctl on'."
+        )
+    elif (
+        "illegal instruction" in low
+        or "sigill" in low
+        or "status=4/ill" in low
+        or "signal=ill" in low
+    ):
+        hint = (
+            "Tu CPU no soporta una instrucción de este binario precompilado (ej. AVX2/F16C). "
+            "Necesitas un binario compilado sin AVX2 o ejecutar el modelo en un nodo con GPU."
+        )
+    elif "models.ini" in low or "preset" in low or "invalid argument" in low:
+        hint = "Revisa tu configuración de presets con 'llmctl validate'."
+    else:
+        hint = (
+            f"Revisa el detalle completo con 'llmctl logs' (o 'journalctl --user -u {unit} -n 30')."
+        )
+
+    excerpt = ""
+    if log_tail.strip():
+        lines = [ln.strip() for ln in log_tail.strip().splitlines() if ln.strip()][-4:]
+        excerpt = "\n  Log: " + " | ".join(lines)
+    return f"{unit} no respondió en {api_root}.{excerpt}\n  Sugerencia: {hint}"
 
 
 def is_systemd_user_available() -> bool:
@@ -122,12 +181,17 @@ class SystemdBackend(ServiceBackend):
         else:
             argv = build_server_argv(self.config, port_override=target_port)
         exec_start = " ".join(_systemd_quote(part) for part in argv)
+        env_line = ""
+        lib_dir = _server_lib_dir(Path(argv[0]))
+        if lib_dir is not None:
+            env_line = f'Environment="LD_LIBRARY_PATH={lib_dir}"\n'
         return (
             "[Unit]\n"
             "Description=llama.cpp Local Router Server (managed by llmctl)\n"
             "After=network.target\n\n"
             "[Service]\n"
             "Type=simple\n"
+            f"{env_line}"
             f"ExecStart={exec_start}\n"
             "Restart=on-failure\n"
             "RestartSec=5\n\n"
@@ -223,13 +287,100 @@ class SystemdBackend(ServiceBackend):
             backend=self.name,
         )
 
-    def start(self) -> ServiceActionResult:
-        if not self.unit_path.exists() or (
+    def _ensure_units_synced(self) -> ServiceActionResult | None:
+        """Install or refresh unit files when missing or out of sync with current config."""
+        needs_install = not self.unit_path.exists() or (
             self.config.web_proxy and not self.web_unit_path.exists()
-        ):
-            installed = self.install()
-            if not installed.ok:
-                return installed
+        )
+        if not needs_install:
+            try:
+                cur_unit = self.unit_path.read_text(encoding="utf-8", errors="replace")
+                desired_unit = self.render_unit()
+                if cur_unit != desired_unit:
+                    needs_install = True
+                elif self.config.web_proxy:
+                    cur_web = self.web_unit_path.read_text(encoding="utf-8", errors="replace")
+                    if cur_web != self.render_web_unit():
+                        needs_install = True
+            except (OSError, FileNotFoundError):
+                needs_install = True
+        if needs_install:
+            res = self.install()
+            if not res.ok:
+                return res
+        return None
+
+    def _read_journal_tail(self, unit: str, *, lines: int = 12) -> str:
+        if not shutil.which("journalctl"):
+            return ""
+        try:
+            proc = subprocess.run(
+                [
+                    "journalctl",
+                    "--user",
+                    "-u",
+                    unit,
+                    "-n",
+                    str(lines),
+                    "--no-pager",
+                    "--output=cat",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            return (proc.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def _unit_crashed(self, unit: str) -> bool:
+        proc = self._run_systemctl("show", "-p", "ActiveState,SubState", "--value", unit)
+        if proc.returncode != 0:
+            return False
+        vals = [ln.strip().lower() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        if len(vals) >= 2:
+            active_state, sub_state = vals[0], vals[1]
+            if active_state in {"failed", "inactive"} or sub_state in {
+                "failed",
+                "auto-restart",
+                "dead",
+            }:
+                return True
+        return False
+
+    def _wait_until_ready(self, *, timeout_s: float = 4.0) -> tuple[bool, str]:
+        """Wait for the HTTP API to answer, failing fast with journalctl logs if systemd crashes."""
+        units = ["llama-server", "llmctl-web"] if self.config.web_proxy else ["llama-server"]
+        deadline = time.monotonic() + max(0.5, timeout_s)
+        while True:
+            api_ok, _ = probe_api_status(self.config)
+            if api_ok:
+                return True, ""
+            for unit in units:
+                if self._unit_crashed(unit):
+                    tail = self._read_journal_tail(unit)
+                    return False, _diagnose_systemd_failure(
+                        unit, tail, self.config.port, self.config.api_root
+                    )
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        api_ok, _ = probe_api_status(self.config)
+        if api_ok:
+            return True, ""
+        primary_unit = "llmctl-web" if self.config.web_proxy else "llama-server"
+        tail = self._read_journal_tail(primary_unit)
+        if not tail and primary_unit != "llama-server":
+            tail = self._read_journal_tail("llama-server")
+        return False, _diagnose_systemd_failure(
+            primary_unit, tail, self.config.port, self.config.api_root
+        )
+
+    def start(self) -> ServiceActionResult:
+        sync_err = self._ensure_units_synced()
+        if sync_err is not None:
+            return sync_err
         proc = self._run_systemctl("start", "llama-server")
         if proc.returncode != 0:
             return ServiceActionResult(
@@ -245,6 +396,10 @@ class SystemdBackend(ServiceBackend):
                     message=wproc.stderr.strip() or "No se pudo iniciar llmctl-web vía systemd.",
                     backend=self.name,
                 )
+        ready, err_msg = self._wait_until_ready()
+        if not ready:
+            return ServiceActionResult(ok=False, message=err_msg, backend=self.name)
+        if self.config.web_proxy:
             return ServiceActionResult(
                 ok=True,
                 message=(
@@ -280,6 +435,9 @@ class SystemdBackend(ServiceBackend):
             self.config.web_proxy and not self.web_unit_path.exists()
         ):
             return self.start()
+        sync_err = self._ensure_units_synced()
+        if sync_err is not None:
+            return sync_err
         proc = self._run_systemctl("restart", "llama-server")
         if proc.returncode != 0:
             return ServiceActionResult(
@@ -288,8 +446,6 @@ class SystemdBackend(ServiceBackend):
                 backend=self.name,
             )
         if self.config.web_proxy:
-            if not self.web_unit_path.exists():
-                self.install()
             wproc = self._run_systemctl("restart", "llmctl-web")
             if wproc.returncode != 0:
                 return ServiceActionResult(
@@ -297,6 +453,10 @@ class SystemdBackend(ServiceBackend):
                     message=wproc.stderr.strip() or "No se pudo reiniciar llmctl-web.",
                     backend=self.name,
                 )
+        ready, err_msg = self._wait_until_ready()
+        if not ready:
+            return ServiceActionResult(ok=False, message=err_msg, backend=self.name)
+        if self.config.web_proxy:
             return ServiceActionResult(
                 ok=True,
                 message=(

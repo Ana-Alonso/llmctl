@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.35.1] - 2026-12-07
+
+### Fixed
+- **Real Startup Health Verification & `LD_LIBRARY_PATH` for Managed `llama-server` (`service/systemd.py`, `service/process.py`)**:
+  - Added `Environment="LD_LIBRARY_PATH=<bin_dir>"` in generated systemd units (and `LD_LIBRARY_PATH` propagation in `ProcessBackend`) whenever sibling `.so` libraries (`libllama.so`, `libggml.so`, `libmtmd.so`) live beside `llama-server`.
+  - Auto-synced stale systemd unit files on `llmctl on` / `llmctl restart`.
+  - Added post-start readiness polling (`_wait_until_ready`) to `SystemdBackend.start()` and `restart()` so `llmctl on` no longer reports false success when `llama-server` crashes immediately after launch; instead it surfaces the `journalctl` error tail and actionable fix suggestions (port conflict, missing shared library, `SIGILL` CPU incompatibility, or `models.ini` error).
+
 ## [0.35.0] - 2026-12-07
 
 ### Added
