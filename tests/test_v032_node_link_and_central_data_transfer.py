@@ -649,3 +649,159 @@ def test_ssh_sessions_parse_classify_protect_and_cli_close(
             out_all = json.loads(capsys.readouterr().out)
             assert out_all["ok"] is True
             assert len(out_all["closed"]) == 3
+
+
+def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import urllib.error
+    from types import SimpleNamespace
+
+    from llmctl.nodes import (
+        NodeLinkConfig,
+        build_central_connect_info,
+        build_node_bridge_command,
+        probe_central_server,
+    )
+    from llmctl.web_spa import render_spa_html
+
+    # 1. Background SSH bridge command includes -f and ServerAliveCountMax=3
+    bg_cmd = build_node_bridge_command(
+        "demo@100.64.0.10",
+        local_port=8081,
+        remote_port=18081,
+        ssh_bin="/usr/bin/ssh",
+        background=True,
+    )
+    assert "-f" in bg_cmd
+    assert "-N" in bg_cmd
+    assert "ServerAliveCountMax=3" in bg_cmd
+
+    fg_cmd = build_node_bridge_command(
+        "demo@100.64.0.10",
+        local_port=8081,
+        remote_port=18081,
+        ssh_bin="/usr/bin/ssh",
+        background=False,
+    )
+    assert "-f" not in fg_cmd
+
+    # 2. Server-side `build_central_connect_info` detects Tailscale + LAN + custom port
+    cfg = _make_cfg(tmp_path, "invite")
+    cfg.host = "127.0.0.1"
+    cfg.port = 8090
+    ts_status = json.dumps(
+        {
+            "BackendState": "Running",
+            "Self": {
+                "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::1"],
+                "DNSName": "central.example.ts.net.",
+            },
+        }
+    )
+    ts_serve = json.dumps(
+        {
+            "Web": {
+                "central.example.ts.net:443": {
+                    "Handlers": {"/": {"Proxy": "http://127.0.0.1:8090"}}
+                }
+            }
+        }
+    )
+
+    def _fake_ts_run(argv: list[str], **_kw: object) -> SimpleNamespace:
+        if "serve" in argv:
+            return SimpleNamespace(returncode=0, stdout=ts_serve, stderr="")
+        return SimpleNamespace(returncode=0, stdout=ts_status, stderr="")
+
+    with (
+        patch("llmctl.nodes.shutil.which", return_value="/usr/bin/tailscale"),
+        patch("llmctl.nodes.subprocess.run", side_effect=_fake_ts_run),
+        patch("llmctl.nodes._detect_lan_ip", return_value="192.0.2.10"),
+        patch("llmctl.nodes.getpass.getuser", return_value="demo"),
+    ):
+        info = build_central_connect_info(cfg, node_name="portatil")
+    assert info["recommended_url"] == "https://central.example.ts.net"
+    assert info["loopback_only"] is False
+    assert "llmctl node bridge demo@100.64.0.10" in info["bridge_command"]
+    assert "--central-url https://central.example.ts.net" in info["bridge_command"]
+    assert info["register_command"] == "llmctl node add portatil http://127.0.0.1:18081"
+
+    # CLI `llmctl --json node invite` & human output (without Tailscale serve -> loopback_only True)
+    with (
+        patch("llmctl.cli.load_config", return_value=cfg),
+        patch("llmctl.nodes.shutil.which", return_value=None),
+        patch("llmctl.nodes._detect_lan_ip", return_value="192.0.2.10"),
+        patch("llmctl.nodes.getpass.getuser", return_value="demo"),
+    ):
+        rc_inv = cli_main(["--json", "node", "invite", "laptop"])
+        assert rc_inv == 0
+        out_inv = json.loads(capsys.readouterr().out)
+        assert out_inv["loopback_only"] is True
+        assert out_inv["recommended_url"] == "http://192.0.2.10:8090"
+
+        rc_human = cli_main(["node", "invite", "laptop"])
+        assert rc_human == 0
+        txt_human = capsys.readouterr().out
+        assert "http://192.0.2.10:8090" in txt_human
+        assert "llmctl config --host 0.0.0.0 --port 8090" in txt_human
+
+    # 3. CLI `llmctl node bridge` runs in background by default on POSIX
+    ran_cmds: list[list[str]] = []
+
+    def _fake_bridge_run(argv: list[str], **_kw: object) -> SimpleNamespace:
+        ran_cmds.append(list(argv))
+        return SimpleNamespace(returncode=0)
+
+    with (
+        patch("llmctl.cli.load_config", return_value=cfg),
+        patch("llmctl.cli_workspace.shutil.which", return_value="/usr/bin/ssh"),
+        patch("llmctl.cli_workspace.sys.platform", "linux"),
+        patch("llmctl.cli_workspace.subprocess.run", side_effect=_fake_bridge_run),
+    ):
+        rc_bg = cli_main(["node", "bridge", "demo@100.64.0.10", "--name", "laptop"])
+        assert rc_bg == 0
+        out_bg = capsys.readouterr().out
+        assert "segundo plano" in out_bg
+        assert "llmctl ssh" in out_bg
+        assert "llmctl node add laptop" in out_bg
+        assert ran_cmds and "-f" in ran_cmds[0]
+
+    # 4. probe_central_server detects https://host:8080 TLS mismatch and suggests http://
+    bad_link = NodeLinkConfig(node_name="laptop", central_url="https://central.example.ts.net:8080")
+    with patch(
+        "llmctl.nodes.urllib.request.urlopen",
+        side_effect=urllib.error.URLError("[SSL: WRONG_VERSION_NUMBER] wrong version number"),
+    ):
+        st_ssl = probe_central_server(bad_link)
+    assert st_ssl["online"] is False
+    assert st_ssl["suggested_url"] == "http://central.example.ts.net:8080"
+    assert "TLS/HTTPS" in st_ssl["error"]
+
+    # 5. Live HTTP endpoint GET /api/nodes/connect-info + UI edit controls present
+    srv = create_web_server(cfg, host="127.0.0.1", port=0, default_model="demo-model")
+    t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+    t_srv.start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        with (
+            patch("llmctl.nodes.shutil.which", return_value=None),
+            patch("llmctl.nodes._detect_lan_ip", return_value="192.0.2.10"),
+        ):
+            st_c, body_c = _http_json(f"{url}/api/nodes/connect-info?name=laptop")
+        assert st_c == 200
+        assert body_c["ok"] is True
+        assert body_c["recommended_url"] == "http://192.0.2.10:8090"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    html = render_spa_html()
+    for marker in (
+        'id="editNodeLinkBtn"',
+        'id="nodeEditLinkPanel"',
+        'id="nodeLinkErrorBox"',
+        'id="centralConnectCard"',
+        'id="copyCentralUrlBtn"',
+    ):
+        assert marker in html

@@ -873,12 +873,34 @@
             <span class="tag-soft" id="thisDeviceRoleBadge">Servidor central / independiente</span>
           </div>
           <div id="nodeLinkedStatusBox" style="display:none;">
-            <p id="nodeLinkedSummary" style="font-size:13px;margin:0 0 10px 0;line-height:1.5;"></p>
+            <p id="nodeLinkedSummary" style="font-size:13px;margin:0 0 8px 0;line-height:1.5;"></p>
+            <div id="nodeLinkErrorBox" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
             <div id="nodeLocalDataSummary" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <a id="openCentralServerLink" class="btn btn-primary" href="#" target="_blank" rel="noopener" style="text-decoration:none;">Abrir servidor central</a>
+              <button type="button" class="btn" id="editNodeLinkBtn">Editar dirección</button>
               <button type="button" class="btn" id="transferNodeDataBtn">Transferir datos al servidor central</button>
               <button type="button" class="btn btn-sm btn-danger" id="unlinkNodeBtn">Desvincular nodo</button>
+            </div>
+            <div id="nodeEditLinkPanel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+              <div class="form-grid" style="margin-top:0;">
+                <div class="field">
+                  <label>Alias de este nodo</label>
+                  <input class="clean-input" id="nodeEditNameInput" placeholder="ej: portatil" />
+                </div>
+                <div class="field">
+                  <label>URL del servidor central (Web UI — http://IP:puerto o Tailscale HTTPS sin :8080)</label>
+                  <input class="clean-input" id="nodeEditCentralUrlInput" placeholder="ej: http://100.x.y.z:8080" />
+                </div>
+                <div class="field">
+                  <label>SSH del servidor central (opcional)</label>
+                  <input class="clean-input" id="nodeEditCentralSshInput" placeholder="ej: usuario@servidor" />
+                </div>
+              </div>
+              <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;">
+                <button type="button" class="btn btn-sm" id="cancelEditNodeLinkBtn">Cancelar</button>
+                <button type="button" class="btn btn-primary" id="saveEditNodeLinkBtn">Guardar y comprobar</button>
+              </div>
             </div>
             <div id="nodeTransferPanel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
               <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;">
@@ -927,17 +949,31 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-title"><span>Cómo conectar tu equipo local (Modo Híbrido)</span></div>
-          <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
-            Arranca <code>llmctl on</code> en tu equipo con GPU y enlázalo por Tailscale o mediante puente SSH seguro sin abrir puertos:
-          </p>
-          <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
-            <div># 1. En tu equipo local (portátil/PC con GPU):</div>
-            <div>llmctl node bridge usuario@servidor</div>
-            <div style="margin-top:6px;"># 2. Regístralo aquí (o desde terminal):</div>
-            <div>llmctl node add portatil http://127.0.0.1:18081</div>
+        <div class="card" id="centralConnectCard">
+          <div class="card-title">
+            <span>Cómo conectar tu equipo local (Modo Híbrido)</span>
+            <button type="button" class="btn btn-sm" id="copyCentralUrlBtn" style="display:none;">Copiar URL del servidor</button>
           </div>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
+            Arranca <code>llmctl on</code> en tu equipo secundario y enlázalo con el puente SSH automático en segundo plano (puedes cerrar la terminal después y gestionarlo con <code>llmctl ssh</code>):
+          </p>
+          <div id="centralLoopbackWarn" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
+          <div id="centralDetectedUrls" style="display:none;margin-bottom:10px;font-size:12px;line-height:1.6;"></div>
+          <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
+            <div># 1. En tu equipo local (portátil/PC — se queda en segundo plano):</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <code id="centralBridgeCmdText">llmctl node bridge usuario@servidor</code>
+              <button type="button" class="btn btn-sm" id="copyBridgeCmdBtn">Copiar</button>
+            </div>
+            <div style="margin-top:6px;"># 2. Regístralo aquí (o desde terminal del servidor):</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <code id="centralRegisterCmdText">llmctl node add portatil http://127.0.0.1:18081</code>
+              <button type="button" class="btn btn-sm" id="copyRegisterCmdBtn">Copiar</button>
+            </div>
+          </div>
+          <p style="font-size:11.5px;color:var(--muted);margin:8px 0 0 0;">
+            También puedes generar esta dirección desde la terminal del servidor central con <code>llmctl node invite</code>.
+          </p>
         </div>
 
         <div class="card">

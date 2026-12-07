@@ -3741,9 +3741,11 @@ async function loadNodes() {
     state.nodeLink = d.node_link || null;
     state.centralStatus = d.central_status || null;
     state.localDataCounts = d.local_data_counts || null;
+    if (d.connect_info) state.connectInfo = d.connect_info;
     const online = state.nodes.filter(n => n.enabled && n.last_status === 'online').length;
     if ($('nodesCount')) $('nodesCount').textContent = String(online || state.nodes.length);
     renderNodeLinkStatus();
+    renderCentralConnectInfo();
     renderNodes();
   } catch (_) {}
 }
@@ -3785,6 +3787,26 @@ function renderNodeLinkStatus() {
           : '');
       summaryEl.innerHTML = `Este equipo actúa como <strong>Nodo híbrido</strong> (<code>@${escHtml(link.slug || link.node_name)}</code>) conectado al servidor central <code>${escHtml(link.central_url)}</code>${regNote}.`;
     }
+    const errBox = $('nodeLinkErrorBox');
+    if (errBox) {
+      if (!isOnline && st.error) {
+        const sug = String(st.suggested_url || '').trim();
+        errBox.style.display = 'block';
+        errBox.innerHTML = `<div><strong>Motivo de desconexión:</strong> ${escHtml(st.error)}</div>`
+          + (sug
+            ? `<div style="margin-top:6px;"><button type="button" class="btn btn-sm btn-primary" id="applySuggestedCentralUrlBtn">Cambiar a ${escHtml(sug)} y probar</button></div>`
+            : '');
+        const sugBtn = $('applySuggestedCentralUrlBtn');
+        if (sugBtn && sug) {
+          sugBtn.onclick = async () => {
+            await saveNodeLinkFields(link.node_name, sug, link.central_ssh || '');
+          };
+        }
+      } else {
+        errBox.style.display = 'none';
+        errBox.innerHTML = '';
+      }
+    }
     if (dataEl) {
       const cConv = Number(counts.conversations_total || 0);
       const cProj = Number(counts.projects || 0);
@@ -3805,6 +3827,109 @@ function renderNodeLinkStatus() {
     }
     if (linkedBox) linkedBox.style.display = 'none';
     if (unlinkedBox) unlinkedBox.style.display = 'block';
+    const editPanel = $('nodeEditLinkPanel');
+    if (editPanel) editPanel.style.display = 'none';
+  }
+}
+
+function copyText(text, okMsg) {
+  const val = String(text || '');
+  if (!val) return;
+  const finish = () => showToast(okMsg || 'Copiado al portapapeles', 'ok');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(finish).catch(() => {
+      const ta = document.createElement('textarea');
+      ta.value = val; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      ta.remove();
+      finish();
+    });
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = val; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); } catch (_) {}
+  ta.remove();
+  finish();
+}
+
+function renderCentralConnectInfo() {
+  const info = state.connectInfo;
+  if (!info) return;
+  const copyUrlBtn = $('copyCentralUrlBtn');
+  const warnEl = $('centralLoopbackWarn');
+  const urlsEl = $('centralDetectedUrls');
+  const bridgeEl = $('centralBridgeCmdText');
+  const regEl = $('centralRegisterCmdText');
+  if (copyUrlBtn && info.recommended_url) {
+    copyUrlBtn.style.display = 'inline-flex';
+    copyUrlBtn.onclick = () => copyText(info.recommended_url, 'URL del servidor central copiada');
+  }
+  if (warnEl) {
+    if (info.loopback_only) {
+      warnEl.style.display = 'block';
+      warnEl.innerHTML = `Este servidor escucha solo en <code>${escHtml(info.host)}:${escHtml(String(info.port))}</code>. Para que otros nodos puedan abrir su Web UI directamente, ejecuta en este servidor: <code>${escHtml(info.expose_command || 'llmctl config --host 0.0.0.0')}</code>`;
+    } else {
+      warnEl.style.display = 'none';
+      warnEl.innerHTML = '';
+    }
+  }
+  if (urlsEl) {
+    const items = Array.isArray(info.urls) ? info.urls : [];
+    if (items.length > 0) {
+      urlsEl.style.display = 'block';
+      urlsEl.innerHTML = '<strong>URLs detectadas de este servidor central:</strong> '
+        + items.map(u => `<span class="tag-soft" style="margin:2px 4px 2px 0;">${escHtml(u.label)}: <code>${escHtml(u.url)}</code></span>`).join(' ');
+    } else {
+      urlsEl.style.display = 'none';
+      urlsEl.innerHTML = '';
+    }
+  }
+  if (bridgeEl && info.bridge_command) bridgeEl.textContent = info.bridge_command;
+  if (regEl && info.register_command) regEl.textContent = info.register_command;
+  if ($('copyBridgeCmdBtn') && info.bridge_command) {
+    $('copyBridgeCmdBtn').onclick = () => copyText(info.bridge_command, 'Comando de puente copiado');
+  }
+  if ($('copyRegisterCmdBtn') && info.register_command) {
+    $('copyRegisterCmdBtn').onclick = () => copyText(info.register_command, 'Comando de registro copiado');
+  }
+}
+
+async function saveNodeLinkFields(node_name, central_url, central_ssh, btnEl) {
+  if (!node_name || !central_url) {
+    showToast('Indica el alias de este nodo y la URL del servidor central', 'err');
+    return false;
+  }
+  const prevTxt = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Guardando...'; }
+  try {
+    const r = await fetch('/api/node-link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node_name, central_url, central_ssh }),
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      showToast(d.error || 'No se pudo guardar el vínculo del nodo', 'err');
+      return false;
+    }
+    const editPanel = $('nodeEditLinkPanel');
+    if (editPanel) editPanel.style.display = 'none';
+    await loadNodes();
+    showToast(
+      d.central_status?.online
+        ? `Vinculado como nodo @${d.node_link.slug} (conectado al central)`
+        : `Vínculo actualizado como nodo @${d.node_link.slug} (revisa el aviso de conexión)`,
+      d.central_status?.online ? 'ok' : 'warn'
+    );
+    return true;
+  } catch (_) {
+    showToast('Error al vincular con el servidor central', 'err');
+    return false;
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevTxt; }
   }
 }
 
@@ -3816,34 +3941,35 @@ if ($('saveNodeLinkBtn')) {
     const node_name = ($('nodeLinkNameInput')?.value || '').trim();
     const central_url = ($('nodeLinkCentralUrlInput')?.value || '').trim();
     const central_ssh = ($('nodeLinkCentralSshInput')?.value || '').trim();
-    if (!node_name || !central_url) {
-      return showToast('Indica el alias de este nodo y la URL del servidor central', 'err');
+    await saveNodeLinkFields(node_name, central_url, central_ssh, $('saveNodeLinkBtn'));
+  };
+}
+if ($('editNodeLinkBtn')) {
+  $('editNodeLinkBtn').onclick = () => {
+    const panel = $('nodeEditLinkPanel');
+    const link = state.nodeLink;
+    if (!panel || !link) return;
+    const willShow = panel.style.display === 'none';
+    if (willShow) {
+      if ($('nodeEditNameInput')) $('nodeEditNameInput').value = link.node_name || '';
+      if ($('nodeEditCentralUrlInput')) $('nodeEditCentralUrlInput').value = link.central_url || '';
+      if ($('nodeEditCentralSshInput')) $('nodeEditCentralSshInput').value = link.central_ssh || '';
     }
-    const btn = $('saveNodeLinkBtn');
-    btn.disabled = true; btn.textContent = 'Vinculando...';
-    try {
-      const r = await fetch('/api/node-link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ node_name, central_url, central_ssh }),
-      });
-      const d = await r.json();
-      if (!r.ok) {
-        showToast(d.error || 'No se pudo vincular el nodo', 'err');
-      } else {
-        await loadNodes();
-        showToast(
-          d.central_status?.online
-            ? `Vinculado como nodo @${d.node_link.slug} (conectado al central)`
-            : `Vínculo guardado como nodo @${d.node_link.slug} (central sin respuesta ahora)`,
-          d.central_status?.online ? 'ok' : 'warn'
-        );
-      }
-    } catch (_) {
-      showToast('Error al vincular con el servidor central', 'err');
-    } finally {
-      btn.disabled = false; btn.textContent = 'Vincular este equipo como nodo';
-    }
+    panel.style.display = willShow ? 'block' : 'none';
+  };
+}
+if ($('cancelEditNodeLinkBtn')) {
+  $('cancelEditNodeLinkBtn').onclick = () => {
+    const panel = $('nodeEditLinkPanel');
+    if (panel) panel.style.display = 'none';
+  };
+}
+if ($('saveEditNodeLinkBtn')) {
+  $('saveEditNodeLinkBtn').onclick = async () => {
+    const node_name = ($('nodeEditNameInput')?.value || '').trim();
+    const central_url = ($('nodeEditCentralUrlInput')?.value || '').trim();
+    const central_ssh = ($('nodeEditCentralSshInput')?.value || '').trim();
+    await saveNodeLinkFields(node_name, central_url, central_ssh, $('saveEditNodeLinkBtn'));
   };
 }
 if ($('unlinkNodeBtn')) {

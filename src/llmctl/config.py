@@ -760,7 +760,7 @@ def set_config_server_endpoint(
         eff_up = int(upstream_port)
     else:
         raw_up = server_sec.get("web_upstream_port")
-        if raw_up is None or (port is not None and abs(int(raw_up) - old_port) <= 1):
+        if raw_up is None or (port is not None and eff_port != old_port):
             eff_up = eff_port + 1 if eff_port < 65535 else eff_port - 1
         else:
             eff_up = int(raw_up)
