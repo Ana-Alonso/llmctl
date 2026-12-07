@@ -698,30 +698,51 @@ def set_config_server_binary(config_file: Path, binary_path: Path) -> None:
 _WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})  # noqa: S104
 
 
+def _linux_proc_port_in_use(port: int) -> bool:
+    """Check Linux `/proc/net/tcp{,6}` for any listening socket on *port* across all interfaces."""
+    hex_port = f"{int(port):04X}"
+    for proc_file in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
+        if not proc_file.is_file():
+            continue
+        try:
+            lines = proc_file.read_text(encoding="ascii", errors="ignore").splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            local_addr = parts[1]
+            state = parts[3]
+            if state == "0A" and local_addr.endswith(f":{hex_port}"):
+                return True
+    return False
+
+
 def is_port_free(host: str, port: int) -> bool:
     """Return True when TCP *port* can be bound cleanly on *host* (no listener active)."""
     clean_host = host.strip()
     port_num = int(port)
-    bind_targets: tuple[str, ...] = (
-        ("0.0.0.0", "127.0.0.1")  # noqa: S104
-        if clean_host in _WILDCARD_BIND_HOSTS
-        else (clean_host,)
-    )
+    is_wildcard = clean_host in _WILDCARD_BIND_HOSTS
+    if is_wildcard and _linux_proc_port_in_use(port_num):
+        return False
+
+    bind_host = "127.0.0.1" if is_wildcard else clean_host
     excl_opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
-    for target in bind_targets:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                if excl_opt is not None:
-                    sock.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
-                sock.bind((target, port_num))
-        except OSError:
-            return False
-    if clean_host == "::" and socket.has_ipv6:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if excl_opt is not None:
+                sock.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
+            sock.bind((bind_host, port_num))
+    except OSError:
+        return False
+
+    if is_wildcard and socket.has_ipv6:
         try:
             with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock6:
                 if excl_opt is not None:
                     sock6.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
-                sock6.bind(("::", port_num))
+                sock6.bind(("::1", port_num))
         except OSError:
             return False
     return True
