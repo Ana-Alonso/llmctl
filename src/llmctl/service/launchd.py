@@ -69,7 +69,11 @@ class LaunchdBackend(ServiceBackend):
 
     def build_plist_dict(self) -> dict[str, object]:
         argv = (
-            build_server_argv(self.config, port_override=self.config.web_upstream_port)
+            build_server_argv(
+                self.config,
+                host_override="127.0.0.1",
+                port_override=self.config.web_upstream_port,
+            )
             if self.config.web_proxy
             else build_server_argv(self.config)
         )

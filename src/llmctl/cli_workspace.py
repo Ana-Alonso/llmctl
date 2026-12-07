@@ -1304,6 +1304,20 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                     cmd=info["expose_command"],
                 )
             )
+        elif not info.get("web_proxy_enabled", True):
+            console.warn(
+                tr(
+                    "El proxy de Web UI de llmctl está desactivado en este servidor: "
+                    "el puerto :{p} sirve llama-server directo ('llama chat') en lugar de "
+                    "la Web UI de llmctl. Actívalo con:\n"
+                    "  {cmd}",
+                    "llmctl Web UI proxy is disabled on this server: port :{p} serves raw "
+                    "llama-server ('llama chat') instead of llmctl Web UI. Enable it with:\n"
+                    "  {cmd}",
+                    p=info["port"],
+                    cmd=info["web_proxy_command"],
+                )
+            )
         if info["urls"]:
             rows = [[u["label"], u["url"]] for u in info["urls"]]
             console.print_table([tr("ORIGEN", "SOURCE"), tr("URL WEB UI", "WEB UI URL")], rows)

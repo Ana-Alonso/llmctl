@@ -176,25 +176,38 @@ class SystemdBackend(ServiceBackend):
         return None
 
     @staticmethod
-    def _replace_port_in_argv(argv: list[str], port: int) -> list[str]:
+    def _replace_host_and_port_in_argv(argv: list[str], *, host: str, port: int) -> list[str]:
         out: list[str] = []
         i = 0
-        replaced = False
+        replaced_port = False
+        replaced_host = False
         while i < len(argv):
             tok = argv[i]
             if tok == "--port" and i + 1 < len(argv):
                 out.extend(["--port", str(port)])
-                replaced = True
+                replaced_port = True
                 i += 2
                 continue
             if tok.startswith("--port="):
                 out.extend(["--port", str(port)])
-                replaced = True
+                replaced_port = True
+                i += 1
+                continue
+            if tok == "--host" and i + 1 < len(argv):
+                out.extend(["--host", host])
+                replaced_host = True
+                i += 2
+                continue
+            if tok.startswith("--host="):
+                out.extend(["--host", host])
+                replaced_host = True
                 i += 1
                 continue
             out.append(tok)
             i += 1
-        if not replaced:
+        if not replaced_host:
+            out.extend(["--host", host])
+        if not replaced_port:
             out.extend(["--port", str(port)])
         return out
 
@@ -208,7 +221,11 @@ class SystemdBackend(ServiceBackend):
                 self.config.server_binary is None or Path(existing[0]) == self.config.server_binary
             )
         ):
-            argv = self._replace_port_in_argv(existing, target_port)
+            argv = self._replace_host_and_port_in_argv(existing, host="127.0.0.1", port=target_port)
+        elif self.config.web_proxy:
+            argv = build_server_argv(
+                self.config, host_override="127.0.0.1", port_override=target_port
+            )
         else:
             argv = build_server_argv(self.config, port_override=target_port)
         exec_start = " ".join(_systemd_quote(part) for part in argv)
@@ -318,7 +335,7 @@ class SystemdBackend(ServiceBackend):
             backend=self.name,
         )
 
-    def _ensure_units_synced(self) -> ServiceActionResult | None:
+    def _ensure_units_synced(self) -> tuple[ServiceActionResult | None, bool]:
         """Install or refresh unit files when missing or out of sync with current config."""
         needs_install = not self.unit_path.exists() or (
             self.config.web_proxy and not self.web_unit_path.exists()
@@ -338,8 +355,9 @@ class SystemdBackend(ServiceBackend):
         if needs_install:
             res = self.install()
             if not res.ok:
-                return res
-        return None
+                return res, False
+            return None, True
+        return None, False
 
     def _read_journal_tail(self, unit: str, *, lines: int = 20) -> str:
         if not shutil.which("journalctl"):
@@ -403,21 +421,37 @@ class SystemdBackend(ServiceBackend):
         units = ["llama-server", "llmctl-web"] if self.config.web_proxy else ["llama-server"]
         deadline = time.monotonic() + max(0.5, timeout_s)
         while True:
-            api_ok, _ = probe_api_status(self.config)
-            if api_ok:
-                return True, ""
             for unit in units:
                 if self._unit_crashed(unit):
                     tail = self._read_journal_tail(unit)
                     return False, _diagnose_systemd_failure(
                         unit, tail, self.config.port, self.config.api_root
                     )
+            web_ok = (
+                not self.config.web_proxy
+                or self._run_systemctl("is-active", "llmctl-web").returncode == 0
+            )
+            if web_ok:
+                api_ok, _ = probe_api_status(self.config)
+                if api_ok:
+                    return True, ""
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.2)
-        api_ok, _ = probe_api_status(self.config)
-        if api_ok:
-            return True, ""
+        for unit in units:
+            if self._unit_crashed(unit):
+                tail = self._read_journal_tail(unit)
+                return False, _diagnose_systemd_failure(
+                    unit, tail, self.config.port, self.config.api_root
+                )
+        web_ok = (
+            not self.config.web_proxy
+            or self._run_systemctl("is-active", "llmctl-web").returncode == 0
+        )
+        if web_ok:
+            api_ok, _ = probe_api_status(self.config)
+            if api_ok:
+                return True, ""
         primary_unit = "llmctl-web" if self.config.web_proxy else "llama-server"
         tail = self._read_journal_tail(primary_unit)
         if not tail and primary_unit != "llama-server":
@@ -427,11 +461,21 @@ class SystemdBackend(ServiceBackend):
         )
 
     def start(self) -> ServiceActionResult:
+        had_existing_unit = self.unit_path.exists()
         reassigned_from = self._ensure_ports_available()
-        sync_err = self._ensure_units_synced()
+        sync_err, units_changed = self._ensure_units_synced()
         if sync_err is not None:
             return sync_err
-        proc = self._run_systemctl("start", "llama-server")
+        # If llama-server is already running with an older unit (e.g. before web_proxy moved it to
+        # the upstream port), restart it first so it releases the public port for llmctl-web.
+        llama_verb = (
+            "restart"
+            if had_existing_unit
+            and units_changed
+            and self._run_systemctl("is-active", "llama-server").returncode == 0
+            else "start"
+        )
+        proc = self._run_systemctl(llama_verb, "llama-server")
         if proc.returncode != 0:
             return ServiceActionResult(
                 ok=False,
@@ -439,7 +483,8 @@ class SystemdBackend(ServiceBackend):
                 backend=self.name,
             )
         if self.config.web_proxy:
-            wproc = self._run_systemctl("start", "llmctl-web")
+            web_verb = "restart" if units_changed else "start"
+            wproc = self._run_systemctl(web_verb, "llmctl-web")
             if wproc.returncode != 0:
                 return ServiceActionResult(
                     ok=False,
@@ -487,12 +532,10 @@ class SystemdBackend(ServiceBackend):
         )
 
     def restart(self) -> ServiceActionResult:
-        if not self.unit_path.exists() or (
-            self.config.web_proxy and not self.web_unit_path.exists()
-        ):
+        if not self.unit_path.exists():
             return self.start()
         reassigned_from = self._ensure_ports_available()
-        sync_err = self._ensure_units_synced()
+        sync_err, _units_changed = self._ensure_units_synced()
         if sync_err is not None:
             return sync_err
         proc = self._run_systemctl("restart", "llama-server")

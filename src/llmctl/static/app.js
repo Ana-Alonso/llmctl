@@ -859,7 +859,9 @@ function renderModelsUI() {
   for (const m of models) {
     if (seenSched.has(m.alias)) continue;
     seenSched.add(m.alias);
-    const lbl = m.is_hybrid_node ? `${m.alias} (nodo online)` : m.alias;
+    const lbl = m.is_central_server
+      ? `${m.alias} (servidor central)`
+      : (m.is_hybrid_node ? `${m.alias} (nodo online)` : m.alias);
     schedOpts.push(`<option value="${escHtml(m.alias)}">${escHtml(lbl)}</option>`);
   }
   for (const n of (state.nodes || [])) {
@@ -929,7 +931,9 @@ function renderModelsUI() {
     row.title = suit.reason || m.alias;
 
     let statusBadge = '';
-    if (m.is_hybrid_node) {
+    if (m.is_central_server) {
+      statusBadge = '<span class="tag-soft ok">Servidor central</span>';
+    } else if (m.is_hybrid_node) {
       statusBadge = `<span class="tag-soft ok">Híbrido · ${escHtml(m.node_name || m.node_slug)}</span>`;
     } else if (suit.cls === 'err') {
       statusBadge = '<span class="tag-soft err">No disponible</span>';
@@ -988,7 +992,10 @@ function updateCapabilityBanner() {
   const eligibleCount = models.filter(m => m.deep_research_eligible || m.is_hybrid_node).length;
   if (selected && selected.is_hybrid_node) {
     banner.className = 'dr-cap-bar ok';
-    banner.innerHTML = `<span><strong>Modo híbrido activo (@ ${escHtml(selected.node_name || selected.node_slug)}):</strong> inferencia en tu nodo remoto, informes guardados en este servidor.</span>`;
+    const targetDesc = selected.is_central_server
+      ? 'inferencia en el servidor central.'
+      : 'inferencia en tu nodo remoto, informes guardados en este servidor.';
+    banner.innerHTML = `<span><strong>Modo híbrido activo (@ ${escHtml(selected.node_name || selected.node_slug)}):</strong> ${targetDesc}</span>`;
     $('sendBtn').disabled = false;
     return;
   }

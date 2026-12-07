@@ -25,6 +25,7 @@ DEFAULT_SEARCH_PROVIDER = "duckduckgo"
 DEFAULT_RESEARCH_DEPTH = "standard"
 DEFAULT_RESEARCH_RIGOR = 3
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}  # noqa: S104
+_LOCAL_ONLY_BIND_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 _RIGOR_ALIASES: dict[str, int] = {
     "1": 1,
@@ -813,10 +814,12 @@ def set_config_server_endpoint(
     host: str | None = None,
     port: int | None = None,
     upstream_port: int | None = None,
+    web_proxy: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist [server] host/port/web_upstream_port/api_root atomically in config.toml."""
+    """Persist [server]/[web] host, port, upstream_port, web_proxy, and api_root atomically."""
     raw = _load_toml_file(config_file)
     server_sec = dict(_toml_section(raw, "server"))
+    web_sec = dict(_toml_section(raw, "web"))
     eff_host = (
         host.strip() if host and host.strip() else str(server_sec.get("host") or DEFAULT_HOST)
     )
@@ -827,7 +830,7 @@ def set_config_server_endpoint(
     if upstream_port is not None:
         eff_up = int(upstream_port)
     else:
-        raw_up = server_sec.get("web_upstream_port")
+        raw_up = web_sec.get("upstream_port") or server_sec.get("web_upstream_port")
         if raw_up is None or (port is not None and eff_port != old_port):
             eff_up = eff_port + 1 if eff_port < 65535 else eff_port - 1
         else:
@@ -837,17 +840,31 @@ def set_config_server_endpoint(
     api_host = "127.0.0.1" if eff_host in _WILDCARD_BIND_HOSTS else eff_host
     api_root = f"http://{api_host}:{eff_port}"
 
+    if web_proxy is not None:
+        eff_web_proxy = bool(web_proxy)
+        web_sec["proxy"] = eff_web_proxy
+    elif eff_host.lower() not in _LOCAL_ONLY_BIND_HOSTS:
+        # Exposing on LAN/Tailscale must serve llmctl Web UI + API proxy, not raw llama-server chat
+        eff_web_proxy = True
+        web_sec["proxy"] = True
+    else:
+        eff_web_proxy = bool(web_sec.get("proxy", False))
+
+    web_sec["upstream_port"] = eff_up
+
     server_sec["host"] = eff_host
     server_sec["port"] = eff_port
     server_sec["web_upstream_port"] = eff_up
     server_sec["api_url"] = api_root
     server_sec.pop("api_root", None)
     raw["server"] = server_sec
+    raw["web"] = web_sec
     _save_toml_file(config_file, raw)
     return {
         "host": eff_host,
         "port": eff_port,
         "web_upstream_port": eff_up,
+        "web_proxy": eff_web_proxy,
         "api_root": api_root,
     }
 
@@ -876,6 +893,7 @@ def ensure_available_server_ports(config: AppConfig) -> tuple[bool, int, int]:
             host=config.host,
             port=new_port,
             upstream_port=new_up,
+            web_proxy=config.web_proxy,
         )
         config.port = int(saved["port"])
         config.web_upstream_port = int(saved["web_upstream_port"])
@@ -1181,17 +1199,22 @@ def load_config(
         default=DEFAULT_RESEARCH_RIGOR,
     )
 
+    homelab_enabled = bool(homelab_sec.get("enabled", False))
     web_proxy_env = environ.get("LLMCTL_WEB_PROXY", "").strip().lower()
     if web_proxy_env in {"1", "true", "yes", "on"}:
         web_proxy = True
     elif web_proxy_env in {"0", "false", "no", "off"}:
         web_proxy = False
+    elif "proxy" in web_sec:
+        web_proxy = bool(web_sec["proxy"])
     else:
-        web_proxy = bool(web_sec.get("proxy", False))
+        # Network-exposed servers default to llmctl Web UI + proxy (opt-out via [web].proxy=false)
+        web_proxy = homelab_enabled or (host.lower() not in _LOCAL_ONLY_BIND_HOSTS)
 
     web_up_raw = (
         environ.get("LLMCTL_WEB_UPSTREAM_PORT")
         or web_sec.get("upstream_port")
+        or server_sec.get("web_upstream_port")
         or (port + 1 if port < 65535 else DEFAULT_WEB_UPSTREAM_PORT)
     )
     try:
@@ -1201,7 +1224,6 @@ def load_config(
     if web_upstream_port == port:
         web_upstream_port = port + 1 if port < 65535 else DEFAULT_WEB_UPSTREAM_PORT
 
-    homelab_enabled = bool(homelab_sec.get("enabled", False))
     homelab_bind_host = (
         str(homelab_sec.get("bind_host") or ("0.0.0.0" if homelab_enabled else host)).strip()  # noqa: S104
         or DEFAULT_HOST
