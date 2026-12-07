@@ -753,6 +753,7 @@ class NodeLinkConfig:
     local_port: int = DEFAULT_BRIDGE_LOCAL_PORT
     remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT
     linked_at: str = ""
+    central_user: str = "default"
 
     @property
     def slug(self) -> str:
@@ -776,6 +777,7 @@ class NodeLinkConfig:
                 1, min(65535, int(raw.get("remote_port") or DEFAULT_BRIDGE_REMOTE_PORT))
             ),
             linked_at=str(raw.get("linked_at") or "").strip(),
+            central_user=str(raw.get("central_user") or "default").strip() or "default",
         )
 
 
@@ -816,6 +818,7 @@ def save_node_link(config: AppConfig, link: NodeLinkConfig) -> NodeLinkConfig:
         local_port=max(1, min(65535, int(link.local_port or DEFAULT_BRIDGE_LOCAL_PORT))),
         remote_port=max(1, min(65535, int(link.remote_port or DEFAULT_BRIDGE_REMOTE_PORT))),
         linked_at=link.linked_at or datetime.now(UTC).isoformat(timespec="seconds"),
+        central_user=link.central_user.strip() or "default",
     )
     path = node_link_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)

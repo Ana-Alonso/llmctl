@@ -123,6 +123,8 @@ const state = {
   chatTempCustom: false,
   chatTemp: 0.7,
   chatSystemPrompt: '',
+  reasoningEffort: (typeof localStorage !== 'undefined' && localStorage.getItem('llmctl_reasoning_effort')) || 'auto',
+  deviceRole: 'central',
   managedPresets: [],
   projectFiles: [],
 };
@@ -1795,6 +1797,7 @@ async function sendChat(text) {
         project_id: state.activeProjectId || '',
         conversation_id: state.currentConvId || '',
         ...(assistantMode ? { assistant_mode: assistantMode } : {}),
+        ...(state.reasoningEffort && state.reasoningEffort !== 'auto' ? { reasoning_effort: state.reasoningEffort } : {}),
         ...(state.chatTempCustom ? { temperature: state.chatTemp } : {}),
         ...(state.chatSystemPrompt.trim() ? { system_prompt: state.chatSystemPrompt.trim() } : {}),
       }),
@@ -2203,6 +2206,28 @@ async function loadSchedules() {
   renderSchedules();
 }
 
+function parseSchedExprForEdit(expr) {
+  const s = String(expr || '').trim();
+  if (s.startsWith('once:')) {
+    const rest = s.slice(5).trim();
+    const parts = rest.split(/\s+/);
+    return { preset: 'once', run_date: parts[0] || '', time: parts[1] || '09:00', weekday: 1, custom_cron: '' };
+  }
+  const fields = s.split(/\s+/);
+  if (fields.length === 5) {
+    const [m, h, dom, mon, dow] = fields;
+    if (m === '0' && h === '*' && dom === '*' && mon === '*' && dow === '*') {
+      return { preset: 'hourly', time: '09:00', weekday: 1, run_date: '', custom_cron: '' };
+    }
+    if (/^\d+$/.test(m) && /^\d+$/.test(h) && dom === '*' && mon === '*') {
+      const hhmm = `${String(Number(h)).padStart(2, '0')}:${String(Number(m)).padStart(2, '0')}`;
+      if (dow === '*') return { preset: 'daily', time: hhmm, weekday: 1, run_date: '', custom_cron: '' };
+      if (/^[0-6]$/.test(dow)) return { preset: 'weekly', time: hhmm, weekday: Number(dow), run_date: '', custom_cron: '' };
+    }
+  }
+  return { preset: 'custom', time: '09:00', weekday: 1, run_date: '', custom_cron: s };
+}
+
 function renderSchedules() {
   const sugBox = $('schedSuggestions');
   sugBox.innerHTML = '';
@@ -2231,10 +2256,14 @@ function renderSchedules() {
     list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay tareas programadas en este filtro. Elige una sugerencia o crea una arriba.</div>';
     return;
   }
+  const allModelOpts = ($('schedModel') ? $('schedModel').innerHTML : '<option value="auto">Auto</option>');
+  const fbModelOpts = ($('schedFallbackModel') ? $('schedFallbackModel').innerHTML : '<option value="">Auto</option>');
+
   for (const t of filtered) {
     const card = document.createElement('div');
     card.className = 'item-card';
     const isOpen = Boolean(state.openSchedRuns[t.id]);
+    const parsedSch = parseSchedExprForEdit(t.schedule_expr);
     const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
       : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
       : (t.last_status === 'waiting_node' ? '<span class="tag-soft warn">Esperando nodo</span>'
@@ -2259,14 +2288,126 @@ function renderSchedules() {
         </div>
         <div class="item-actions">
           <label class="switch" title="Activar / Pausar"><input type="checkbox" ${t.enabled ? 'checked' : ''} class="tog-chk" /><span class="slider"></span></label>
+          <button type="button" class="btn btn-sm sched-edit-btn">${ICONS.edit}<span>Editar</span></button>
           <button class="btn btn-sm run-btn">${ICONS.play}<span>Ejecutar ahora</span></button>
           <button class="btn btn-sm runs-btn ${isOpen ? 'btn-primary' : ''}"><span>Historial</span></button>
           <button class="btn btn-sm btn-danger del-btn">${ICONS.trash}</button>
         </div>
       </div>
+      <div class="mcp-edit-panel sched-edit-panel" style="display:none;margin-top:10px;">
+        <div class="field" style="width:100%;">
+          <label>Título</label>
+          <input class="clean-input sed-title" value="${escHtml(t.title)}" />
+        </div>
+        <div class="field" style="width:100%;">
+          <label>Instrucción / prompt</label>
+          <textarea class="clean-textarea sed-prompt" rows="2">${escHtml(t.prompt)}</textarea>
+        </div>
+        <div class="form-grid" style="margin-top:0;width:100%;">
+          <div class="field">
+            <label>Frecuencia</label>
+            <select class="clean-select sed-preset">
+              <option value="daily">Diario</option>
+              <option value="once">Una vez (fecha y hora)</option>
+              <option value="hourly">Cada hora</option>
+              <option value="weekly">Semanal</option>
+              <option value="custom">Cron personalizado</option>
+            </select>
+          </div>
+          <div class="field sed-date-f" style="display:none;"><label>Fecha</label><input class="clean-input sed-date" type="date" value="${escHtml(parsedSch.run_date || '')}" /></div>
+          <div class="field sed-time-f"><label>Hora</label><input class="clean-input sed-time" type="time" value="${escHtml(parsedSch.time || '09:00')}" /></div>
+          <div class="field sed-day-f" style="display:none;">
+            <label>Día</label>
+            <select class="clean-select sed-day">
+              <option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option>
+              <option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option>
+            </select>
+          </div>
+          <div class="field sed-cron-f" style="display:none;"><label>Cron (5 campos)</label><input class="clean-input sed-cron" value="${escHtml(parsedSch.custom_cron || '')}" placeholder="0 9 * * 1-5" /></div>
+          <div class="field"><label>Modelo</label><select class="clean-select sed-model">${allModelOpts}</select></div>
+          <div class="field sed-pol-f" style="display:none;">
+            <label>Si el nodo está apagado</label>
+            <select class="clean-select sed-pol">
+              <option value="fallback">Usar modelo del servidor (respaldo)</option>
+              <option value="defer">Esperar a que se encienda el nodo</option>
+              <option value="skip">Omitir esta ejecución</option>
+            </select>
+          </div>
+          <div class="field sed-fb-f" style="display:none;"><label>Modelo respaldo</label><select class="clean-select sed-fb">${fbModelOpts}</select></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;width:100%;margin-top:8px;">
+          <button type="button" class="btn btn-sm sed-cancel">Cancelar</button>
+          <button type="button" class="btn btn-sm btn-primary sed-save">Guardar cambios</button>
+        </div>
+      </div>
       <div class="sched-runs-drawer ${isOpen ? 'open' : ''}"></div>`;
     const drawer = card.querySelector('.sched-runs-drawer');
     const runsBtn = card.querySelector('.runs-btn');
+    const edPanel = card.querySelector('.sched-edit-panel');
+    const sedPreset = card.querySelector('.sed-preset');
+    const sedDay = card.querySelector('.sed-day');
+    const sedModel = card.querySelector('.sed-model');
+    const sedPol = card.querySelector('.sed-pol');
+    const sedFb = card.querySelector('.sed-fb');
+
+    sedPreset.value = parsedSch.preset;
+    sedDay.value = String(parsedSch.weekday);
+    if (t.model && ![...sedModel.options].some(o => o.value === t.model)) {
+      const opt = document.createElement('option');
+      opt.value = t.model; opt.textContent = t.model;
+      sedModel.appendChild(opt);
+    }
+    sedModel.value = t.model || 'auto';
+    sedPol.value = t.offline_policy || 'fallback';
+    if (t.fallback_model) sedFb.value = t.fallback_model;
+
+    const syncEditFields = () => {
+      const p = sedPreset.value;
+      card.querySelector('.sed-date-f').style.display = p === 'once' ? 'flex' : 'none';
+      card.querySelector('.sed-time-f').style.display = (p === 'daily' || p === 'weekly' || p === 'once') ? 'flex' : 'none';
+      card.querySelector('.sed-day-f').style.display = p === 'weekly' ? 'flex' : 'none';
+      card.querySelector('.sed-cron-f').style.display = p === 'custom' ? 'flex' : 'none';
+      const isNodeM = (sedModel.value || '').includes('@');
+      card.querySelector('.sed-pol-f').style.display = isNodeM ? 'flex' : 'none';
+      card.querySelector('.sed-fb-f').style.display = (isNodeM && sedPol.value === 'fallback') ? 'flex' : 'none';
+    };
+    syncEditFields();
+    sedPreset.onchange = syncEditFields;
+    sedModel.onchange = syncEditFields;
+    sedPol.onchange = syncEditFields;
+
+    card.querySelector('.sched-edit-btn').onclick = () => {
+      edPanel.style.display = edPanel.style.display === 'none' ? 'flex' : 'none';
+    };
+    card.querySelector('.sed-cancel').onclick = () => { edPanel.style.display = 'none'; };
+    card.querySelector('.sed-save').onclick = async () => {
+      const saveB = card.querySelector('.sed-save');
+      saveB.disabled = true;
+      saveB.innerHTML = `${ICONS.loader}<span>Guardando...</span>`;
+      const payload = {
+        title: card.querySelector('.sed-title').value.trim(),
+        prompt: card.querySelector('.sed-prompt').value.trim(),
+        preset: sedPreset.value,
+        time: card.querySelector('.sed-time').value || '09:00',
+        weekday: Number(sedDay.value || 1),
+        run_date: card.querySelector('.sed-date').value || '',
+        custom_cron: card.querySelector('.sed-cron').value.trim(),
+        model: sedModel.value || 'auto',
+        offline_policy: sedPol.value || 'fallback',
+        fallback_model: sedFb.value || '',
+      };
+      const r = await fetch(`/api/schedules/${t.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json().catch(() => ({}));
+      saveB.disabled = false;
+      saveB.textContent = 'Guardar cambios';
+      if (!r.ok) return showToast(d.error || 'Error guardando cambios', 'err');
+      showToast('Tarea programada actualizada', 'ok');
+      await loadSchedules();
+    };
 
     card.querySelector('.tog-chk').onchange = async (e) => {
       await fetch(`/api/schedules/${t.id}/toggle`, {
@@ -4007,10 +4148,11 @@ function renderNodeLinkStatus() {
   if (link && link.enabled) {
     const isOnline = st.online === true;
     if (sbBadge) {
+      const centralDisp = String(link.central_url || '').replace(/^https?:\/\//, '');
       sbBadge.style.display = 'block';
       sbBadge.style.borderColor = isOnline ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.5)';
       sbBadge.style.background = isOnline ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)';
-      sbBadge.innerHTML = `<div style="font-weight:600;display:flex;align-items:center;gap:6px;"><span class="status-dot ${isOnline ? 'loaded' : 'warn'}"></span><span>NODO · @${escHtml(link.slug || link.node_name)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;">${isOnline ? 'Conectado al servidor central' : 'Servidor central sin conexión'}</div>`;
+      sbBadge.innerHTML = `<div style="font-weight:600;display:flex;align-items:center;gap:6px;"><span class="status-dot ${isOnline ? 'loaded' : 'warn'}"></span><span>NODO · @${escHtml(link.slug || link.node_name)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isOnline ? 'Central:' : 'Sin conexión:'} ${escHtml(centralDisp || 'servidor central')}</div>`;
     }
     if (roleBadge) {
       roleBadge.className = `tag-soft ${isOnline ? 'ok' : 'warn'}`;
@@ -4682,10 +4824,25 @@ async function loadUsers() {
     const d = await r.json();
     state.users = d.users || [];
     state.activeUser = d.active_user || null;
+    state.deviceRole = d.device_role || 'central';
     const uname = (state.activeUser && (state.activeUser.display_name || state.activeUser.username)) || 'Usuario';
-    if ($('sidebarUserLabel')) $('sidebarUserLabel').textContent = state.users.length > 1 ? uname : 'Usuario';
+    if ($('sidebarUserLabel')) $('sidebarUserLabel').textContent = (state.deviceRole === 'node' || state.users.length > 1) ? uname : 'Usuario';
     if ($('usersNavCount')) $('usersNavCount').textContent = String(state.users.length || 1);
-    if ($('accountActiveBadge')) $('accountActiveBadge').textContent = `Usuario activo: ${uname}`;
+    if ($('accountActiveBadge')) {
+      $('accountActiveBadge').textContent = state.deviceRole === 'node'
+        ? `Nodo secundario: ${uname}`
+        : `Usuario activo: ${uname}`;
+    }
+    const nodeBanner = $('accountNodeRoleBanner');
+    const nodeBannerTxt = $('accountNodeRoleText');
+    if (nodeBanner && nodeBannerTxt) {
+      if (state.deviceRole === 'node' && d.node_link) {
+        nodeBanner.style.display = 'block';
+        nodeBannerTxt.innerHTML = `Este equipo está vinculado como <strong>nodo secundario</strong> (<code>@${escHtml(d.node_link.slug || d.node_link.node_name)}</code>) conectado al servidor central <code>${escHtml(d.node_link.central_url)}</code> (usuario central: <code>${escHtml(d.node_link.central_user || 'default')}</code>). Los usuarios principales se administran desde el servidor central.`;
+      } else {
+        nodeBanner.style.display = 'none';
+      }
+    }
     if ($('acctQuickMemCount') && $('memoryCount')) $('acctQuickMemCount').textContent = `${$('memoryCount').textContent} recuerdos`;
     if ($('acctQuickModelsCount') && $('modelsNavCount')) $('acctQuickModelsCount').textContent = `${$('modelsNavCount').textContent} modelos`;
     if ($('acctQuickNodesCount')) $('acctQuickNodesCount').textContent = `${(state.nodes || []).length} nodos`;
@@ -4702,12 +4859,13 @@ function renderUsersView() {
     const isAct = u.id === activeId;
     const row = document.createElement('div');
     row.className = `user-row ${isAct ? 'is-active' : ''}`;
+    const roleLabel = u.role === 'node' ? 'Nodo secundario' : (u.role === 'admin' ? 'Admin' : 'Miembro');
     row.innerHTML = `
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong>${escHtml(u.display_name || u.username)}</strong>
           <span class="tool-badge">@${escHtml(u.username)}</span>
-          <span class="tag-soft ${u.role === 'admin' ? 'ok' : ''}">${u.role === 'admin' ? 'Admin' : 'Miembro'}</span>
+          <span class="tag-soft ${u.role === 'admin' || u.role === 'node' ? 'ok' : ''}">${roleLabel}</span>
           ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
         </div>
         <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">
@@ -5480,19 +5638,53 @@ $('chatOptsBtn').onclick = (e) => {
   $('modelsMenu').classList.remove('open');
   $('chatOptsMenu').classList.toggle('open');
 };
+const REASONING_EFFORT_LABELS = { auto: 'Auto', low: 'Bajo', medium: 'Medio', high: 'Alto' };
+const REASONING_EFFORT_ORDER = ['auto', 'low', 'medium', 'high'];
+
+function setReasoningEffort(level, silent = false) {
+  const clean = REASONING_EFFORT_ORDER.includes(level) ? level : 'auto';
+  state.reasoningEffort = clean;
+  try { localStorage.setItem('llmctl_reasoning_effort', clean); } catch (_) {}
+  syncChatOptsUI();
+  if (!silent) showToast(`Nivel de razonamiento: ${REASONING_EFFORT_LABELS[clean]}`);
+}
+
 function syncChatOptsUI() {
+  const eff = REASONING_EFFORT_ORDER.includes(state.reasoningEffort) ? state.reasoningEffort : 'auto';
+  const effLbl = REASONING_EFFORT_LABELS[eff] || 'Auto';
+  if ($('reasoningEffortVal')) $('reasoningEffortVal').textContent = effLbl;
+  if ($('reasoningEffortSeg')) {
+    for (const b of $('reasoningEffortSeg').querySelectorAll('button[data-effort]')) {
+      b.classList.toggle('active', b.dataset.effort === eff);
+    }
+  }
+  if ($('reasoningQuickLabel')) $('reasoningQuickLabel').textContent = `Razonamiento: ${effLbl}`;
+  if ($('reasoningQuickBtn')) $('reasoningQuickBtn').classList.toggle('active', eff !== 'auto');
   $('chatTempCustomChk').checked = state.chatTempCustom;
   $('chatTempRange').value = String(state.chatTemp);
   $('chatTempRange').disabled = !state.chatTempCustom;
   $('chatTempVal').textContent = state.chatTempCustom ? state.chatTemp.toFixed(2) : 'Por defecto';
   $('chatSysPromptInput').value = state.chatSystemPrompt;
-  $('chatOptsBtn').classList.toggle('active', state.chatTempCustom || Boolean(state.chatSystemPrompt.trim()));
+  $('chatOptsBtn').classList.toggle('active', eff !== 'auto' || state.chatTempCustom || Boolean(state.chatSystemPrompt.trim()));
   updateCtxUsagePill();
+}
+if ($('reasoningEffortSeg')) {
+  for (const b of $('reasoningEffortSeg').querySelectorAll('button[data-effort]')) {
+    b.onclick = () => setReasoningEffort(b.dataset.effort || 'auto');
+  }
+}
+if ($('reasoningQuickBtn')) {
+  $('reasoningQuickBtn').onclick = () => {
+    const idx = REASONING_EFFORT_ORDER.indexOf(state.reasoningEffort || 'auto');
+    const next = REASONING_EFFORT_ORDER[(idx + 1) % REASONING_EFFORT_ORDER.length];
+    setReasoningEffort(next);
+  };
 }
 $('chatTempCustomChk').onchange = (e) => { state.chatTempCustom = e.target.checked; syncChatOptsUI(); };
 $('chatTempRange').oninput = (e) => { state.chatTemp = parseFloat(e.target.value); state.chatTempCustom = true; syncChatOptsUI(); };
 $('chatSysPromptInput').oninput = (e) => { state.chatSystemPrompt = e.target.value || ''; syncChatOptsUI(); };
-$('resetChatOptsBtn').onclick = () => { state.chatTempCustom = false; state.chatTemp = 0.7; state.chatSystemPrompt = ''; syncChatOptsUI(); showToast('Ajustes de sesión restablecidos'); };
+$('resetChatOptsBtn').onclick = () => { state.chatTempCustom = false; state.chatTemp = 0.7; state.chatSystemPrompt = ''; setReasoningEffort('auto', true); showToast('Ajustes de sesión restablecidos'); };
+syncChatOptsUI();
 
 async function loadProjectFiles(projectId) {
   const list = $('projDocsList');

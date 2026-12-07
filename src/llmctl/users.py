@@ -130,7 +130,7 @@ class UserAccount:
     id: str
     username: str
     display_name: str
-    role: str = "member"  # "admin" | "member"
+    role: str = "member"  # "admin" | "member" | "node"
     created_at: str = ""
     node_sharing: NodeSharingPolicy = field(default_factory=NodeSharingPolicy)
 
@@ -148,7 +148,7 @@ class UserAccount:
     def from_dict(cls, raw: dict[str, Any]) -> UserAccount:
         uid = slugify_user_id(str(raw.get("id") or raw.get("username") or DEFAULT_USER_ID))
         role = str(raw.get("role") or ("admin" if uid == DEFAULT_USER_ID else "member")).strip()
-        if role not in {"admin", "member"}:
+        if role not in {"admin", "member", "node"}:
             role = "member"
         uname = str(raw.get("username") or uid).strip()
         dname = str(raw.get("display_name") or uname).strip()
@@ -167,7 +167,19 @@ def users_store_path(base_config: AppConfig) -> Path:
     return base_config.config_file.parent / "users.json"
 
 
-def _default_user() -> UserAccount:
+def _default_user(base_config: AppConfig | None = None) -> UserAccount:
+    if base_config is not None:
+        from llmctl.nodes import load_node_link
+
+        link = load_node_link(base_config)
+        if link is not None and link.enabled:
+            return UserAccount(
+                id=DEFAULT_USER_ID,
+                username=link.slug,
+                display_name=f"Nodo secundario (@{link.slug})",
+                role="node",
+                created_at=link.linked_at or datetime.now(UTC).isoformat(timespec="seconds"),
+            )
     return UserAccount(
         id=DEFAULT_USER_ID,
         username="principal",
@@ -177,36 +189,85 @@ def _default_user() -> UserAccount:
     )
 
 
-def list_users(base_config: AppConfig) -> list[UserAccount]:
-    """Return all registered users (always guaranteeing the primary `default` user exists)."""
+def _read_users_payload(base_config: AppConfig) -> dict[str, Any]:
     path = users_store_path(base_config)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def list_users(base_config: AppConfig) -> list[UserAccount]:
+    """Return all registered users (reflecting secondary-node role when linked as a node)."""
+    from llmctl.nodes import load_node_link
+
+    raw = _read_users_payload(base_config)
+    items = raw.get("users", [])
     users: list[UserAccount] = []
-    if path.is_file():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            items = raw.get("users", []) if isinstance(raw, dict) else []
-            if isinstance(items, list):
-                users.extend(
-                    UserAccount.from_dict(item) for item in items if isinstance(item, dict)
-                )
-        except (OSError, json.JSONDecodeError):
-            users = []
+    if isinstance(items, list):
+        users.extend(UserAccount.from_dict(item) for item in items if isinstance(item, dict))
+    link = load_node_link(base_config)
+    is_secondary_node = link is not None and link.enabled
     if not any(u.id == DEFAULT_USER_ID for u in users):
-        users.insert(0, _default_user())
+        users.insert(0, _default_user(base_config))
+    elif is_secondary_node and link is not None:
+        for u in users:
+            if u.id == DEFAULT_USER_ID:
+                u.role = "node"
+                u.username = link.slug
+                u.display_name = f"Nodo secundario (@{link.slug})"
+                break
     return users
 
 
-def _save_users(base_config: AppConfig, users: list[UserAccount]) -> None:
+def _save_users(
+    base_config: AppConfig,
+    users: list[UserAccount],
+    *,
+    active_user_id: str | None = None,
+) -> None:
     path = users_store_path(base_config)
     path.parent.mkdir(parents=True, exist_ok=True)
+    existing = _read_users_payload(base_config)
+    eff_active = (
+        active_user_id
+        if active_user_id is not None
+        else str(existing.get("active_user_id") or DEFAULT_USER_ID)
+    )
+    if not any(u.id == eff_active for u in users):
+        eff_active = DEFAULT_USER_ID
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(
-        json.dumps({"users": [u.to_dict() for u in users]}, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(
+            {"active_user_id": eff_active, "users": [u.to_dict() for u in users]},
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     _restrict_file_permissions(tmp)
     os.replace(tmp, path)
     _restrict_file_permissions(path)
+
+
+def get_active_cli_user_id(base_config: AppConfig) -> str:
+    """Return the persisted active user ID for CLI / headless workflows."""
+    raw = _read_users_payload(base_config)
+    return resolve_active_user_id(base_config, str(raw.get("active_user_id") or DEFAULT_USER_ID))
+
+
+def set_active_cli_user_id(base_config: AppConfig, user_ref: str) -> UserAccount:
+    """Persist the active user for CLI / headless workflows."""
+    target = get_user(base_config, user_ref)
+    if target is None:
+        raise ValueError(f"Usuario «{user_ref}» no encontrado.")
+    users = list_users(base_config)
+    _save_users(base_config, users, active_user_id=target.id)
+    return target
 
 
 def get_user(base_config: AppConfig, user_id: str) -> UserAccount | None:

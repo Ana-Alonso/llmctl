@@ -665,6 +665,27 @@ def _run_cli_mcp_slash_if_matched(
     return updated, tools, dispatch, all_by_name
 
 
+VALID_REASONING_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
+
+
+def normalize_reasoning_effort(raw: str | None) -> str:
+    """Normalize reasoning effort to ``''`` (auto) or ``'low' | 'medium' | 'high'``."""
+    clean = (raw or "").strip().lower()
+    if clean in {"", "auto", "default", "none"}:
+        return ""
+    aliases = {"bajo": "low", "medio": "medium", "alto": "high"}
+    mapped = aliases.get(clean, clean)
+    if mapped not in VALID_REASONING_EFFORTS:
+        raise ValueError(
+            tr(
+                "Nivel de razonamiento inválido '{val}'. Usa: auto, low, medium o high.",
+                "Invalid reasoning effort '{val}'. Use: auto, low, medium, or high.",
+                val=raw,
+            )
+        )
+    return mapped
+
+
 def _send_turn(
     alias: str,
     messages: list[dict[str, Any]],
@@ -675,6 +696,7 @@ def _send_turn(
     max_tokens: int | None = None,
     stream: bool = True,
     show_thinking: bool = False,
+    reasoning_effort: str = "",
     workspace_agent: WorkspaceAgentSession | None = None,
     workspace_ctx: HostNodeContext | None = None,
 ) -> tuple[str, str, TurnStats] | None:
@@ -767,6 +789,8 @@ def _send_turn(
             }
             if max_tokens is not None:
                 payload["max_tokens"] = max_tokens
+            if reasoning_effort in VALID_REASONING_EFFORTS:
+                payload["reasoning_effort"] = reasoning_effort
             if mcp_tools and round_idx < max_rounds - 1:
                 payload["tools"] = mcp_tools
                 payload["tool_choice"] = "auto"
@@ -852,6 +876,8 @@ def _send_turn(
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
+        if reasoning_effort in VALID_REASONING_EFFORTS:
+            payload["reasoning_effort"] = reasoning_effort
         if mcp_tools and round_idx < max_rounds - 1:
             payload["tools"] = mcp_tools
             payload["tool_choice"] = "auto"
@@ -1079,6 +1105,7 @@ def run_chat(
     max_tokens: int | None = None,
     stream: bool = True,
     show_thinking: bool = False,
+    reasoning_effort: str = "",
     log_history: bool = True,
     ephemeral: bool = False,
     project_ref: str = "",
@@ -1167,6 +1194,11 @@ def run_chat(
             if oneshot_ws_enabled
             else None
         )
+        try:
+            eff_reasoning = normalize_reasoning_effort(reasoning_effort)
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
         result = _send_turn(
             alias,
             messages,
@@ -1176,6 +1208,7 @@ def run_chat(
             max_tokens=max_tokens,
             stream=stream,
             show_thinking=show_thinking,
+            reasoning_effort=eff_reasoning,
             workspace_agent=oneshot_agent,
             workspace_ctx=host_ctx,
         )
@@ -1203,6 +1236,11 @@ def run_chat(
 
     active_alias = alias
     thinking_enabled = show_thinking
+    try:
+        active_reasoning = normalize_reasoning_effort(reasoning_effort)
+    except ValueError as exc:
+        console.error(str(exc))
+        return 1
     ws_enabled = True if workspace_mode is None else bool(workspace_mode)
     ws_agent = WorkspaceAgentSession(
         workspace_root=ws_root,
@@ -1270,13 +1308,15 @@ def run_chat(
                     "/attach <ruta...> (adjuntar PDF/DOCX/MD/img), "
                     "/research [--rigor 1..5] [tema] (Deep Research), "
                     "/export <ruta.md|.docx>, /save <ruta.md|.docx>, /model [alias], "
-                    "/system <texto>, /stats, /think, /clear, /exit",
+                    "/reasoning [auto|low|medium|high], /system <texto>, /stats, /think, "
+                    "/clear, /exit",
                     "/learn [[cat]] <fact> (save to user memory), "
                     "/<mcp> <query> (invoke MCP connector), "
                     "/attach <path...> (attach PDF/DOCX/MD/img), "
                     "/research [--rigor 1..5] [topic] (Deep Research), "
                     "/export <path.md|.docx>, /save <path.md|.docx>, /model [alias], "
-                    "/system <text>, /stats, /think, /clear, /exit",
+                    "/reasoning [auto|low|medium|high], /system <text>, /stats, /think, "
+                    "/clear, /exit",
                 )
             )
             continue
@@ -1513,6 +1553,31 @@ def run_chat(
                 )
             )
             continue
+        if user_input.startswith("/reasoning"):
+            arg_r = user_input[len("/reasoning") :].strip()
+            if not arg_r:
+                cur_lbl = active_reasoning or "auto"
+                console.info(
+                    tr(
+                        "Nivel de razonamiento actual: {lvl} (usa /reasoning auto|low|medium|high)",
+                        "Current reasoning effort: {lvl} (use /reasoning auto|low|medium|high)",
+                        lvl=cur_lbl,
+                    )
+                )
+            else:
+                try:
+                    active_reasoning = normalize_reasoning_effort(arg_r)
+                except ValueError as exc:
+                    console.error(str(exc))
+                else:
+                    console.ok(
+                        tr(
+                            "Nivel de razonamiento cambiado a: {lvl}",
+                            "Reasoning effort set to: {lvl}",
+                            lvl=active_reasoning or "auto",
+                        )
+                    )
+            continue
         if user_input.startswith("/system "):
             new_sys = user_input[len("/system ") :].strip()
             messages = [m for m in messages if m["role"] != "system"]
@@ -1541,6 +1606,7 @@ def run_chat(
             max_tokens=max_tokens,
             stream=stream,
             show_thinking=thinking_enabled,
+            reasoning_effort=active_reasoning,
             workspace_agent=ws_agent if ws_enabled else None,
             workspace_ctx=host_ctx,
         )

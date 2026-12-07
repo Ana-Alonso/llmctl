@@ -74,6 +74,7 @@ from llmctl.scheduler import (
     list_scheduled_tasks,
     rename_node_slug_in_schedules,
     toggle_scheduled_task,
+    update_scheduled_task,
 )
 from llmctl.slash_commands import (
     delete_custom_slash_command,
@@ -702,6 +703,62 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
             )
         return 0
 
+    if action == "edit":
+        existing = get_scheduled_task(config, args.task_id)
+        if existing is None:
+            console.error(tr("Tarea no encontrada.", "Task not found."))
+            return 1
+        try:
+            sched_expr: str | None = None
+            sched_label: str | None = None
+            has_sched_change = any(
+                getattr(args, attr, None) is not None
+                for attr in ("preset", "time", "weekday", "cron", "run_date")
+            )
+            if has_sched_change:
+                sched_expr, sched_label = build_schedule_expr(
+                    str(getattr(args, "preset", None) or "daily"),
+                    time_hhmm=str(getattr(args, "time", None) or "09:00"),
+                    weekday=int(
+                        getattr(args, "weekday", 1)
+                        if getattr(args, "weekday", None) is not None
+                        else 1
+                    ),
+                    custom_cron=str(getattr(args, "cron", None) or ""),
+                    run_date=str(getattr(args, "run_date", None) or ""),
+                )
+            updated = update_scheduled_task(
+                config,
+                args.task_id,
+                title=getattr(args, "title", None),
+                prompt=getattr(args, "prompt", None),
+                schedule_expr=sched_expr,
+                schedule_label=sched_label,
+                model=getattr(args, "model", None),
+                max_runs=getattr(args, "max_runs", None),
+                offline_policy=getattr(args, "offline_policy", None),
+                fallback_model=getattr(args, "fallback_model", None),
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if updated is None:
+            console.error(tr("Tarea no encontrada.", "Task not found."))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "task": updated.to_dict()})
+        else:
+            console.ok(
+                tr(
+                    "Tarea #{id} «{t}» actualizada ({lbl}).",
+                    "Task #{id} '{t}' updated ({lbl}).",
+                    id=updated.id,
+                    t=updated.title,
+                    lbl=updated.schedule_label,
+                )
+            )
+        return 0
+
     if action == "run":
         try:
             run = execute_scheduled_task(config, args.task_id, notify=not args.no_notify)
@@ -872,15 +929,80 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
     """Handler for `llmctl node [ls|add|test|on|off|rm|bridge]`."""
     action = getattr(args, "node_cmd", None) or "ls"
 
+    if action in {"status", "central", "info", "whoami"}:
+        link = load_node_link(config)
+        if link is None or not link.enabled:
+            if console.json_mode:
+                console.emit_json({"role": "central", "linked": False, "node_link": None})
+                return 0
+            console.header(tr("Rol de este dispositivo", "Device role"))
+            console.info(
+                tr(
+                    "Este equipo actúa como Servidor central / independiente "
+                    "(no está vinculado a ningún servidor central).",
+                    "This device acts as a Central / standalone server "
+                    "(not linked to any central server).",
+                )
+            )
+            return 0
+        c_status = probe_central_server(link)
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "role": "node",
+                    "linked": True,
+                    "node_link": link.to_dict(),
+                    "central_status": c_status,
+                }
+            )
+            return 0 if c_status.get("online") else 1
+        console.header(tr("Conexión al servidor central", "Central server connection"))
+        console.line(f"  Rol:              Nodo secundario (@{link.slug})")
+        console.line(f"  Servidor central: {link.central_url}")
+        if link.central_ssh:
+            console.line(f"  SSH central:      {link.central_ssh} (puerto {link.ssh_port})")
+        console.line(f"  Usuario central:  {link.central_user}")
+        console.line(f"  Puente puertos:   127.0.0.1:{link.local_port} -> :{link.remote_port}")
+        if c_status.get("online"):
+            reg = (
+                "registrado en el central"
+                if c_status.get("registered_on_central") is True
+                else "aún no registrado en el central"
+            )
+            console.ok(f"Estado: Online ({reg})")
+            return 0
+        err_txt = str(c_status.get("error") or "sin respuesta")
+        console.warn(f"Estado: Offline ({err_txt})")
+        if c_status.get("suggested_url"):
+            console.hint(f"URL sugerida: llmctl node link {c_status['suggested_url']}")
+        return 1
+
     if action in {"ls", "list"}:
         nodes = load_nodes(config)
+        cur_link = load_node_link(config)
         _, summaries = collect_hybrid_models(config, timeout=1.5)
         if not summaries:
             summaries = [n.to_public_dict() for n in nodes]
         if console.json_mode:
-            console.emit_json({"nodes": summaries})
+            console.emit_json(
+                {
+                    "nodes": summaries,
+                    "node_link": cur_link.to_dict() if cur_link is not None else None,
+                }
+            )
             return 0
         console.header(tr("Nodos híbridos de inferencia", "Hybrid inference nodes"))
+        if cur_link is not None and cur_link.enabled:
+            console.info(
+                tr(
+                    "Este equipo es un Nodo secundario (@{s}) conectado al servidor central: {u} "
+                    "(comprueba estado con 'llmctl node status').",
+                    "This device is a Secondary node (@{s}) connected to central server: {u} "
+                    "(check live status with 'llmctl node status').",
+                    s=cur_link.slug,
+                    u=cur_link.central_url,
+                )
+            )
         if not summaries:
             console.info(
                 tr(
@@ -1071,6 +1193,8 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                     enabled=True,
                     central_ssh=str(getattr(args, "central_ssh", "") or "").strip(),
                     ssh_port=int(getattr(args, "ssh_port", 22) or 22),
+                    central_user=str(getattr(args, "central_user", "default") or "default").strip()
+                    or "default",
                 ),
             )
         except ValueError as exc:
@@ -1872,4 +1996,273 @@ def run_ssh_cmd(_config: AppConfig, console: Console, args: argparse.Namespace) 
         return 0 if ok_all else 1
 
     console.error(f"Subcomando ssh desconocido: {action}")
+    return 1
+
+
+# ── Multi-User Management (CLI / headless central servers) ───────────────────
+
+
+def run_user_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+    """Handler for `llmctl user [ls|add|rm|use|sharing|space]`."""
+    from llmctl.users import (
+        add_user_shared_space,
+        config_for_user,
+        create_user,
+        delete_user,
+        delete_user_shared_space,
+        get_active_cli_user_id,
+        get_user,
+        list_users,
+        set_active_cli_user_id,
+        update_user_sharing_policy,
+    )
+
+    action = getattr(args, "user_cmd", None) or "ls"
+
+    if action in {"ls", "list", "whoami"}:
+        users = list_users(config)
+        active_uid = get_active_cli_user_id(config)
+        cur_link = load_node_link(config)
+        device_role = "node" if (cur_link is not None and cur_link.enabled) else "central"
+        if console.json_mode:
+            console.emit_json(
+                {
+                    "device_role": device_role,
+                    "active_user_id": active_uid,
+                    "node_link": cur_link.to_dict() if cur_link is not None else None,
+                    "users": [u.to_dict() for u in users],
+                }
+            )
+            return 0
+        console.header(tr("Usuarios (aislamiento por espacio)", "Users (isolated workspaces)"))
+        if device_role == "node" and cur_link is not None:
+            console.info(
+                tr(
+                    "Rol de este equipo: Nodo secundario (@{slug}) -> servidor central {url} "
+                    "(usuario central: {cu}).",
+                    "Device role: Secondary node (@{slug}) -> central server {url} "
+                    "(central user: {cu}).",
+                    slug=cur_link.slug,
+                    url=cur_link.central_url,
+                    cu=cur_link.central_user,
+                )
+            )
+        else:
+            console.info(
+                tr(
+                    "Rol de este equipo: Servidor central / independiente (usuario activo: {uid}).",
+                    "Device role: Central / standalone server (active user: {uid}).",
+                    uid=active_uid,
+                )
+            )
+        rows = []
+        for u in users:
+            scoped = config_for_user(config, u.id)
+            mark = "*" if u.id == active_uid else ""
+            role_lbl = (
+                "nodo secundario"
+                if u.role == "node"
+                else ("admin" if u.role == "admin" else "miembro")
+            )
+            rows.append(
+                [
+                    f"{mark}{u.id}",
+                    u.username,
+                    u.display_name,
+                    role_lbl,
+                    u.node_sharing.mode,
+                    str(scoped.state_dir),
+                ]
+            )
+        console.print_table(
+            ["ID", "USUARIO", "NOMBRE", "ROL", "NODOS", "DATOS AISLADOS"],
+            rows,
+        )
+        return 0
+
+    if action == "add":
+        try:
+            acc = create_user(
+                config,
+                username=str(args.username or ""),
+                display_name=str(getattr(args, "display_name", "") or ""),
+                role=str(getattr(args, "role", "member") or "member"),
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        scoped = config_for_user(config, acc.id)
+        if console.json_mode:
+            console.emit_json(
+                {"ok": True, "user": acc.to_dict(), "state_dir": str(scoped.state_dir)}
+            )
+        else:
+            console.ok(
+                tr(
+                    "Usuario «{u}» ({id}) creado con espacio aislado en {dir}.",
+                    "User '{u}' ({id}) created with isolated workspace at {dir}.",
+                    u=acc.display_name,
+                    id=acc.id,
+                    dir=scoped.state_dir,
+                )
+            )
+        return 0
+
+    if action in {"use", "switch"}:
+        try:
+            acc = set_active_cli_user_id(config, str(args.user_ref or ""))
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "active_user_id": acc.id, "user": acc.to_dict()})
+        else:
+            console.ok(
+                tr(
+                    "Usuario activo cambiado a «{name}» ({id}).",
+                    "Active user switched to '{name}' ({id}).",
+                    name=acc.display_name,
+                    id=acc.id,
+                )
+            )
+        return 0
+
+    if action in {"rm", "delete", "remove"}:
+        purge = bool(getattr(args, "purge", False))
+        try:
+            removed = delete_user(config, str(args.user_ref or ""), purge_data=purge)
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if not removed:
+            console.error(tr("Usuario no encontrado.", "User not found."))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "deleted": True, "purged": purge})
+        else:
+            console.ok(
+                tr(
+                    "Usuario «{u}» eliminado{p}.",
+                    "User '{u}' removed{p}.",
+                    u=args.user_ref,
+                    p=" (datos borrados)" if purge else "",
+                )
+            )
+        return 0
+
+    if action == "sharing":
+        target_ref = str(getattr(args, "user_ref", "") or "").strip() or get_active_cli_user_id(
+            config
+        )
+        u = get_user(config, target_ref)
+        if u is None:
+            console.error(tr("Usuario no encontrado.", "User not found."))
+            return 1
+        raw_mode = getattr(args, "mode", None)
+        raw_scopes = getattr(args, "scopes", None)
+        raw_root = getattr(args, "shared_root", None)
+        raw_nodes = getattr(args, "target_nodes", None)
+        if any(v is not None for v in (raw_mode, raw_scopes, raw_root, raw_nodes)):
+            scopes_list = (
+                [s.strip() for s in str(raw_scopes).split(",") if s.strip()]
+                if raw_scopes is not None
+                else None
+            )
+            nodes_list = (
+                [n.strip() for n in str(raw_nodes).split(",") if n.strip()]
+                if raw_nodes is not None
+                else None
+            )
+            try:
+                u = update_user_sharing_policy(
+                    config,
+                    u.id,
+                    mode=raw_mode,
+                    shared_scopes=scopes_list,
+                    shared_root=raw_root,
+                    target_node_ids=nodes_list,
+                )
+            except ValueError as exc:
+                console.error(str(exc))
+                return 1
+        pol = u.node_sharing
+        if console.json_mode:
+            console.emit_json({"ok": True, "user_id": u.id, "node_sharing": pol.to_dict()})
+            return 0
+        console.header(
+            tr(
+                "Compartición entre nodos de «{u}»",
+                "Node sharing policy for '{u}'",
+                u=u.display_name,
+            )
+        )
+        console.info(f"Modo:      {pol.mode}")
+        console.info(f"Alcances:  {', '.join(pol.shared_scopes) or '-'}")
+        console.info(f"Ubicación: {pol.shared_root or '(espacio local del usuario)'}")
+        if pol.mode == "selected":
+            console.info(f"Nodos:     {', '.join(pol.target_node_ids) or '(ninguno)'}")
+        if pol.spaces:
+            rows = [
+                [sp.id, sp.name, sp.location, ", ".join(sp.node_ids) or "todos"]
+                for sp in pol.spaces
+            ]
+            console.print_table(["ID", "ESPACIO", "UBICACIÓN", "NODOS"], rows)
+        return 0
+
+    if action == "space":
+        sp_act = getattr(args, "space_cmd", None) or "ls"
+        target_ref = str(getattr(args, "user_ref", "") or "").strip() or get_active_cli_user_id(
+            config
+        )
+        u = get_user(config, target_ref)
+        if u is None:
+            console.error(tr("Usuario no encontrado.", "User not found."))
+            return 1
+        if sp_act in {"ls", "list"}:
+            spaces = u.node_sharing.spaces
+            if console.json_mode:
+                console.emit_json({"user_id": u.id, "spaces": [s.to_dict() for s in spaces]})
+                return 0
+            console.header(f"Espacios compartidos ({u.display_name})")
+            if not spaces:
+                console.info(tr("Sin espacios compartidos.", "No shared spaces yet."))
+                return 0
+            rows = [
+                [sp.id, sp.name, sp.location, ", ".join(sp.node_ids) or "todos", sp.description]
+                for sp in spaces
+            ]
+            console.print_table(["ID", "NOMBRE", "UBICACIÓN", "NODOS", "DESCRIPCIÓN"], rows)
+            return 0
+        if sp_act == "add":
+            raw_nodes = str(getattr(args, "space_nodes", "") or "")
+            nodes_list = [n.strip() for n in raw_nodes.split(",") if n.strip()] if raw_nodes else []
+            try:
+                sp = add_user_shared_space(
+                    config,
+                    u.id,
+                    name=str(args.space_name or ""),
+                    location=str(getattr(args, "space_location", "") or ""),
+                    node_ids=nodes_list,
+                    description=str(getattr(args, "space_desc", "") or ""),
+                )
+            except ValueError as exc:
+                console.error(str(exc))
+                return 1
+            if console.json_mode:
+                console.emit_json({"ok": True, "space": sp.to_dict()})
+            else:
+                console.ok(f"Espacio compartido «{sp.name}» ({sp.id}) creado en {sp.location}.")
+            return 0
+        if sp_act in {"rm", "delete"}:
+            removed = delete_user_shared_space(config, u.id, str(args.space_id or ""))
+            if not removed:
+                console.error(tr("Espacio compartido no encontrado.", "Shared space not found."))
+                return 1
+            if console.json_mode:
+                console.emit_json({"ok": True, "deleted": True})
+            else:
+                console.ok(f"Espacio compartido {args.space_id} eliminado.")
+            return 0
+
+    console.error(f"Subcomando user desconocido: {action}")
     return 1
