@@ -62,13 +62,6 @@
           <span>Nueva conversación</span>
         </span>
       </button>
-      <button class="nav-btn" id="navModels" data-view="models">
-        <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
-          <span>Modelos</span>
-        </span>
-        <span class="count-pill" id="modelsNavCount">0</span>
-      </button>
       <button class="nav-btn" id="navScheduled" data-view="scheduled">
         <span class="nav-btn-left">
           <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
@@ -86,39 +79,12 @@
         </span>
         <span class="count-pill" id="mcpCount">0</span>
       </button>
-      <button class="nav-btn" id="navMemory" data-view="memory">
+      <button class="nav-btn nav-btn-user" id="navAccount" data-view="account" title="Perfil, memoria, modelos y sistema y red">
         <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
-          <span>Memoria</span>
+          <svg class="ic" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span id="sidebarUserLabel">Usuario</span>
         </span>
-        <span class="count-pill" id="memoryCount">0</span>
-      </button>
-      <div class="sb-nav-group-lbl">Sistema y red</div>
-      <button class="nav-btn" id="navNodes" data-view="nodes">
-        <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
-          <span>Nodos híbridos</span>
-        </span>
-        <span class="count-pill" id="nodesCount">0</span>
-      </button>
-      <button class="nav-btn" id="navNotifications" data-view="notifications" title="Configurar avisos propios en la app, Telegram Bot y Discord">
-        <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-          <span>Notificaciones</span>
-        </span>
-        <span class="count-pill" id="notifNavStatus">OFF</span>
-      </button>
-      <button class="nav-btn" id="navPrivacy" data-view="privacy">
-        <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <span>Privacidad y datos</span>
-        </span>
-      </button>
-      <button class="nav-btn" id="navHealth" data-view="health">
-        <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          <span>Diagnóstico y logs</span>
-        </span>
+        <span class="count-pill" id="usersNavCount">1</span>
       </button>
     </nav>
 
@@ -244,6 +210,105 @@
       </div>
       <div class="top-activity-bar" id="topActivityBar" role="progressbar" aria-label="Actividad en curso" aria-hidden="true"></div>
     </header>
+
+    <!-- USUARIO HUB BAR (visible in account, memory, models, nodes, notifications, privacy, health) -->
+    <div class="user-hub-bar" id="userHubBar" style="display:none;" role="navigation" aria-label="Secciones de usuario">
+      <div class="user-hub-tabs">
+        <button type="button" class="nav-btn user-hub-tab" id="hubTabAccount" data-view="account">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span>Perfil y usuarios</span>
+        </button>
+        <button type="button" class="nav-btn user-hub-tab" id="navMemory" data-view="memory">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+          <span>Memoria</span>
+          <span class="count-pill" id="memoryCount">0</span>
+        </button>
+        <button type="button" class="nav-btn user-hub-tab" id="navModels" data-view="models">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+          <span>Modelos</span>
+          <span class="count-pill" id="modelsNavCount">0</span>
+        </button>
+        <button type="button" class="nav-btn user-hub-tab" id="hubTabSystem" data-view="nodes">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>
+          <span>Sistema y red</span>
+        </button>
+      </div>
+      <div class="user-hub-subbar" id="userHubSystemSubbar" style="display:none;">
+        <button type="button" class="nav-btn user-hub-sub" id="navNodes" data-view="nodes">
+          <span>Nodos híbridos</span>
+          <span class="count-pill" id="nodesCount">0</span>
+        </button>
+        <button type="button" class="nav-btn user-hub-sub" id="navNotifications" data-view="notifications" title="Configurar avisos propios en la app, Telegram Bot y Discord">
+          <span>Notificaciones</span>
+          <span class="count-pill" id="notifNavStatus">OFF</span>
+        </button>
+        <button type="button" class="nav-btn user-hub-sub" id="navPrivacy" data-view="privacy">
+          <span>Privacidad y datos</span>
+        </button>
+        <button type="button" class="nav-btn user-hub-sub" id="navHealth" data-view="health">
+          <span>Diagnóstico y logs</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- VIEW 0: USUARIO (PERFIL, MULTI-USUARIO Y ACCESO RÁPIDO) -->
+    <section class="view-panel" id="accountView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Espacio de usuario</h1>
+            <p>Gestiona tu perfil, memoria personal, modelos y red de nodos. Preparado para entornos compartidos multi-usuario: los datos de cada usuario viven aislados y nunca se mezclan.</p>
+          </div>
+          <span class="tag-soft ok" id="accountActiveBadge">Usuario activo: principal</span>
+        </div>
+
+        <div class="user-hub-quick-grid">
+          <button type="button" class="card user-hub-quick-card" data-jump-view="memory">
+            <div class="card-title"><span>Memoria personal</span><span class="tag-soft" id="acctQuickMemCount">0</span></div>
+            <p style="margin:0;font-size:12.5px;color:var(--muted);">Recuerdos y preferencias aisladas de este usuario.</p>
+          </button>
+          <button type="button" class="card user-hub-quick-card" data-jump-view="models">
+            <div class="card-title"><span>Modelos</span><span class="tag-soft" id="acctQuickModelsCount">0</span></div>
+            <p style="margin:0;font-size:12.5px;color:var(--muted);">Descarga GGUF, optimiza presets y controla VRAM.</p>
+          </button>
+          <button type="button" class="card user-hub-quick-card" data-jump-view="nodes">
+            <div class="card-title"><span>Sistema y red</span><span class="tag-soft" id="acctQuickNodesCount">0 nodos</span></div>
+            <p style="margin:0;font-size:12.5px;color:var(--muted);">Nodos jerárquicos, compartición, notificaciones, privacidad y logs.</p>
+          </button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Usuarios del servidor central (aislamiento estricto)</span>
+            <span class="tag-soft ok">Sin mezcla de datos entre usuarios</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);margin:0 0 12px 0;line-height:1.45;">
+            Cada usuario dispone de su propio espacio privado en disco (conversaciones, proyectos, memoria, tareas programadas, conectores MCP y nodos). Cambia de usuario o añade uno nuevo para compartir el mismo servidor central con total separación.
+          </p>
+          <div id="usersList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field">
+              <label>Nombre de usuario (ID)</label>
+              <input class="clean-input" id="newUserUsername" placeholder="ej: usuario2" />
+            </div>
+            <div class="field">
+              <label>Nombre visible</label>
+              <input class="clean-input" id="newUserDisplayName" placeholder="ej: Equipo Diseño" />
+            </div>
+            <div class="field">
+              <label>Rol</label>
+              <select class="clean-select" id="newUserRole">
+                <option value="member" selected>Miembro (espacio aislado)</option>
+                <option value="admin">Administrador</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-primary" id="createUserBtn">Crear usuario aislado</button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- VIEW 1: CHAT & DEEP RESEARCH -->
     <section class="view-panel active" id="chatView">
@@ -474,17 +539,17 @@
         <div class="card" id="schedChatCard">
           <div class="card-title">
             <span>Crear tarea chateando</span>
-            <span class="tag-soft ok" title="Todas las tareas se guardan y ejecutan desde el servidor central">Se guarda en el servidor central</span>
+            <span class="tag-soft ok" title="Abre una nueva conversación y crea la tarea automáticamente en el servidor central">Abre chat · Se guarda en el servidor central</span>
           </div>
           <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
-            Describe qué quieres automatizar y cuándo. El modelo sabe que está creando una tarea programada en <strong>llmctl</strong> y la guardará siempre en este dispositivo central (incluso si chateas usando un modelo de un nodo).
+            Describe qué quieres automatizar y cuándo. Al pulsar <strong>Crear en conversación</strong>, se abrirá un nuevo chat enviando esta petición y guardando la tarea programada directamente en <strong>Programado</strong>.
           </p>
-          <div id="schedChatLog" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
+          <div id="schedChatLog" style="display:none;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
           <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
             <textarea class="clean-textarea" id="schedChatInput" rows="2" style="flex:1;min-width:220px;" placeholder="ej: Cada lunes a las 8:30 resume mis eventos de la semana con Nextcloud usando el modelo del nodo secundario (y si está apagado usa el servidor)"></textarea>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="btn btn-sm" id="schedChatResetBtn" title="Reiniciar conversación del asistente">Limpiar</button>
-              <button type="button" class="btn btn-primary" id="schedChatSendBtn">Enviar</button>
+              <button type="button" class="btn btn-sm" id="schedChatResetBtn" title="Limpiar texto">Limpiar</button>
+              <button type="button" class="btn btn-primary" id="schedChatSendBtn">Crear en conversación</button>
             </div>
           </div>
         </div>
@@ -1022,7 +1087,10 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><span>Registrar nodo de inferencia</span></div>
+          <div class="card-title"><span>Registrar nodo de inferencia (jerarquía escalable)</span></div>
+          <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
+            Un servidor central puede tener nodos, y cualquier nodo puede alojar a su vez sus propios sub-nodos para escalar la red sin mezclar usuarios.
+          </p>
           <div class="form-grid">
             <div class="field">
               <label>Nombre del nodo</label>
@@ -1031,6 +1099,12 @@
             <div class="field">
               <label>URL de su API (llama-server)</label>
               <input class="clean-input" id="nodeUrlInput" placeholder="ej: http://127.0.0.1:18081 o http://<ip-nodo>:8081" />
+            </div>
+            <div class="field">
+              <label>Nodo padre (jerarquía)</label>
+              <select class="clean-select" id="nodeParentSelect">
+                <option value="">Servidor central (raíz)</option>
+              </select>
             </div>
             <div class="field">
               <label>API Key Bearer (opcional — solo si el nodo usa --api-key)</label>
@@ -1046,7 +1120,77 @@
           </div>
         </div>
 
-        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Nodos registrados</span></div>
+        <div class="card" id="nodeSharingPolicyCard">
+          <div class="card-title">
+            <span>Información compartida entre tus nodos</span>
+            <span class="tag-soft" id="nodeSharingModeBadge">Sin compartir</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);margin:0 0 12px 0;line-height:1.45;">
+            Decide si tus nodos comparten información entre sí, qué categorías se comparten y dónde se guardan, o crea espacios compartidos concretos asignados solo a los nodos que elijas (nunca se comparten con otros usuarios).
+          </p>
+          <div class="form-grid" style="margin-top:0;">
+            <div class="field">
+              <label>¿Compartir información entre tus nodos?</label>
+              <select class="clean-select" id="nodeSharingModeSelect">
+                <option value="none">No compartir (cada nodo trabaja aislado)</option>
+                <option value="all">Sí, todos mis nodos comparten la información indicada</option>
+                <option value="selected">Solo entre los nodos que seleccione</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Ubicación de la información compartida (carpeta o ruta central)</label>
+              <input class="clean-input" id="nodeSharingRootInput" placeholder="ej: ~/.local/share/llmctl/shared o /mnt/compartido" />
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label>Qué información compartir</label>
+            <div class="sharing-checks" id="nodeSharingScopesBox">
+              <label class="chk-label"><input type="checkbox" value="memory" checked /><span>Memoria</span></label>
+              <label class="chk-label"><input type="checkbox" value="projects" checked /><span>Proyectos</span></label>
+              <label class="chk-label"><input type="checkbox" value="skills" checked /><span>Skills / Comandos</span></label>
+              <label class="chk-label"><input type="checkbox" value="rag" /><span>Índice RAG</span></label>
+              <label class="chk-label"><input type="checkbox" value="conversations" /><span>Conversaciones</span></label>
+            </div>
+          </div>
+          <div class="field" id="nodeSharingTargetsField" style="margin-top:10px;display:none;">
+            <label>Nodos autorizados a compartir esta información</label>
+            <div class="sharing-checks" id="nodeSharingTargetsBox"></div>
+          </div>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-primary" id="saveNodeSharingBtn">Guardar política de compartición</button>
+          </div>
+
+          <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+            <div class="card-title" style="margin-bottom:8px;">
+              <span>Espacios de información compartida personalizados</span>
+            </div>
+            <div id="sharedSpacesList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field">
+                <label>Nombre del espacio compartido</label>
+                <input class="clean-input" id="sharedSpaceNameInput" placeholder="ej: Documentación técnica" />
+              </div>
+              <div class="field">
+                <label>Ubicación / carpeta (opcional, se crea en tu espacio si queda vacío)</label>
+                <input class="clean-input" id="sharedSpaceLocationInput" placeholder="ej: /ruta/compartida/docs" />
+              </div>
+              <div class="field">
+                <label>Descripción (opcional)</label>
+                <input class="clean-input" id="sharedSpaceDescInput" placeholder="ej: Manuales y contexto común" />
+              </div>
+            </div>
+            <div class="field" style="margin-top:8px;">
+              <label>Con qué nodos compartir este espacio (vacío = todos tus nodos)</label>
+              <div class="sharing-checks" id="sharedSpaceNodesBox"></div>
+            </div>
+            <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn" id="createSharedSpaceBtn">+ Crear espacio compartido</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Nodos registrados y jerarquía</span></div>
+        <div id="nodeHierarchyBox" style="margin-bottom:10px;"></div>
         <div id="nodesList"></div>
       </div>
     </section>

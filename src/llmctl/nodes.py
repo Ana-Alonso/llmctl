@@ -56,6 +56,10 @@ class InferenceNode:
     last_status: str = "idle"
     last_error: str = ""
     cached_models: list[str] = field(default_factory=list)
+    parent_node_id: str = ""
+    owner_user_id: str = "default"
+    can_host_subnodes: bool = True
+    shared_scopes: list[str] = field(default_factory=list)
 
     @property
     def slug(self) -> str:
@@ -79,6 +83,10 @@ class InferenceNode:
             "last_error": self.last_error,
             "models": list(self.cached_models),
             "model_count": len(self.cached_models),
+            "parent_node_id": self.parent_node_id,
+            "owner_user_id": self.owner_user_id,
+            "can_host_subnodes": self.can_host_subnodes,
+            "shared_scopes": list(self.shared_scopes),
         }
 
     @classmethod
@@ -87,6 +95,12 @@ class InferenceNode:
         models = (
             [str(m).strip() for m in raw_models if str(m).strip()]
             if isinstance(raw_models, list)
+            else []
+        )
+        raw_scopes = data.get("shared_scopes")
+        scopes = (
+            [str(s).strip().lower() for s in raw_scopes if str(s).strip()]
+            if isinstance(raw_scopes, list)
             else []
         )
         try:
@@ -104,6 +118,10 @@ class InferenceNode:
             last_status=str(data.get("last_status") or "idle"),
             last_error=str(data.get("last_error") or ""),
             cached_models=models,
+            parent_node_id=str(data.get("parent_node_id") or "").strip(),
+            owner_user_id=str(data.get("owner_user_id") or "default").strip() or "default",
+            can_host_subnodes=bool(data.get("can_host_subnodes", True)),
+            shared_scopes=scopes,
         )
 
 
@@ -220,6 +238,8 @@ def update_node(
     clear_api_key: bool = False,
     ssh_target: str | None = None,
     ssh_port: int | None = None,
+    parent_node_id: str | None = None,
+    shared_scopes: list[str] | None = None,
 ) -> tuple[InferenceNode, str, str]:
     """Update a registered node and return `(node, old_slug, new_slug)`."""
     target = find_node(config, node_ref)
@@ -227,6 +247,21 @@ def update_node(
         raise KeyError(tr("Nodo '{ref}' no encontrado.", "Node '{ref}' not found.", ref=node_ref))
 
     old_slug = target.slug
+    next_parent = target.parent_node_id
+    if parent_node_id is not None:
+        clean_parent = parent_node_id.strip()
+        if clean_parent == target.id:
+            raise ValueError(
+                tr("Un nodo no puede ser padre de sí mismo.", "A node cannot be its own parent.")
+            )
+        next_parent = clean_parent
+
+    next_scopes = (
+        [str(s).strip().lower() for s in shared_scopes if str(s).strip()]
+        if shared_scopes is not None
+        else list(target.shared_scopes)
+    )
+
     updated = InferenceNode(
         id=target.id,
         name=name.strip() if name is not None and name.strip() else target.name,
@@ -238,9 +273,59 @@ def update_node(
         last_status=target.last_status,
         last_error=target.last_error,
         cached_models=list(target.cached_models),
+        parent_node_id=next_parent,
+        owner_user_id=target.owner_user_id,
+        can_host_subnodes=target.can_host_subnodes,
+        shared_scopes=next_scopes,
     )
     saved = save_node(config, updated, allow_empty_key=clear_api_key)
     return saved, old_slug, saved.slug
+
+
+def build_node_hierarchy(nodes: Sequence[InferenceNode]) -> list[dict[str, Any]]:
+    """Build a cycle-safe recursive tree of ``Central -> Nodes -> Sub-nodes``.
+
+    Nodes whose ``parent_node_id`` is empty or points to an unknown node are attached at
+    the root level (directly under the central server).
+    """
+    by_id: dict[str, InferenceNode] = {n.id: n for n in nodes}
+    children_map: dict[str, list[InferenceNode]] = {}
+    roots: list[InferenceNode] = []
+
+    for node in nodes:
+        pid = node.parent_node_id.strip()
+        if pid and pid in by_id and pid != node.id:
+            children_map.setdefault(pid, []).append(node)
+        else:
+            roots.append(node)
+
+    def _serialize(node: InferenceNode, visited: set[str], depth: int) -> dict[str, Any]:
+        if node.id in visited or depth > 16:
+            return {**node.to_public_dict(), "depth": depth, "children": []}
+        next_visited = visited | {node.id}
+        kids = [
+            _serialize(child, next_visited, depth + 1) for child in children_map.get(node.id, [])
+        ]
+        parent = by_id.get(node.parent_node_id)
+        return {
+            **node.to_public_dict(),
+            "depth": depth,
+            "parent_name": parent.name if parent is not None else "",
+            "children": kids,
+        }
+
+    # Handle any isolated cycle (A -> B -> A) by promoting unvisited nodes to roots
+    tree = [_serialize(root, set(), 0) for root in roots]
+    visited_ids: set[str] = set()
+
+    def _collect(items: list[dict[str, Any]]) -> None:
+        for item in items:
+            visited_ids.add(str(item.get("id", "")))
+            _collect(item.get("children", []))
+
+    _collect(tree)
+    tree.extend(_serialize(node, set(), 0) for node in nodes if node.id not in visited_ids)
+    return tree
 
 
 def _extract_model_ids(payload: Any) -> list[str]:

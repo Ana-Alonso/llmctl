@@ -1,0 +1,400 @@
+"""Scalable multi-user isolation and per-user node information-sharing policies.
+
+Each user on a centralized llmctl server has strictly isolated local data (conversations,
+projects, memory, scheduled tasks, MCPs, slash commands, RAG index, and node registry).
+The primary ``default`` admin user maps directly to the base ``AppConfig`` paths for
+100% backwards compatibility; every additional user gets an isolated workspace under
+``<state_dir>/users/<user_id>/`` so user data can never mix.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from llmctl.config import AppConfig, _restrict_file_permissions
+
+DEFAULT_USER_ID = "default"
+_SAFE_USER_RE = re.compile(r"[^a-z0-9_-]+")
+VALID_SHARING_MODES: frozenset[str] = frozenset({"none", "all", "selected"})
+VALID_SHARED_SCOPES: tuple[str, ...] = (
+    "memory",
+    "projects",
+    "skills",
+    "rag",
+    "conversations",
+)
+
+
+def slugify_user_id(raw: str) -> str:
+    """Normalize a username into a safe filesystem-isolated identifier."""
+    cleaned = _SAFE_USER_RE.sub("-", raw.strip().lower()).strip("-_")
+    return cleaned[:40] or "user"
+
+
+@dataclass
+class SharedSpace:
+    """A user-defined shared dataset/folder shared across specific hybrid nodes."""
+
+    id: str
+    name: str
+    location: str
+    scopes: list[str] = field(default_factory=lambda: ["memory", "projects"])
+    node_ids: list[str] = field(default_factory=list)  # empty = all allowed nodes
+    description: str = ""
+    created_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> SharedSpace:
+        scopes = [
+            str(s).strip().lower()
+            for s in (raw.get("scopes") or [])
+            if str(s).strip().lower() in VALID_SHARED_SCOPES or str(s).strip().lower() == "files"
+        ]
+        node_ids = [str(n).strip() for n in (raw.get("node_ids") or []) if str(n).strip()]
+        return cls(
+            id=str(raw.get("id") or f"sp_{uuid.uuid4().hex[:8]}"),
+            name=str(raw.get("name") or "Espacio compartido").strip()[:80],
+            location=str(raw.get("location") or "").strip(),
+            scopes=scopes or ["files"],
+            node_ids=node_ids,
+            description=str(raw.get("description") or "").strip()[:240],
+            created_at=str(raw.get("created_at") or ""),
+        )
+
+
+@dataclass
+class NodeSharingPolicy:
+    """Per-user policy declaring whether, what, where, and with which nodes data is shared."""
+
+    mode: str = "none"  # "none" | "all" | "selected"
+    shared_scopes: list[str] = field(default_factory=lambda: ["memory", "projects", "skills"])
+    shared_root: str = ""
+    target_node_ids: list[str] = field(default_factory=list)
+    spaces: list[SharedSpace] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode if self.mode in VALID_SHARING_MODES else "none",
+            "shared_scopes": list(self.shared_scopes),
+            "shared_root": self.shared_root,
+            "target_node_ids": list(self.target_node_ids),
+            "spaces": [s.to_dict() for s in self.spaces],
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any] | None) -> NodeSharingPolicy:
+        if not isinstance(raw, dict):
+            return cls()
+        mode = str(raw.get("mode") or "none").strip().lower()
+        if mode not in VALID_SHARING_MODES:
+            mode = "none"
+        scopes = [
+            str(s).strip().lower()
+            for s in (raw.get("shared_scopes") or [])
+            if str(s).strip().lower() in VALID_SHARED_SCOPES
+        ]
+        target_nodes = [
+            str(n).strip() for n in (raw.get("target_node_ids") or []) if str(n).strip()
+        ]
+        spaces = [
+            SharedSpace.from_dict(item)
+            for item in (raw.get("spaces") or [])
+            if isinstance(item, dict)
+        ]
+        return cls(
+            mode=mode,
+            shared_scopes=scopes
+            if raw.get("shared_scopes") is not None
+            else ["memory", "projects"],
+            shared_root=str(raw.get("shared_root") or "").strip(),
+            target_node_ids=target_nodes,
+            spaces=spaces,
+        )
+
+
+@dataclass
+class UserAccount:
+    """An isolated user account on a centralized llmctl server."""
+
+    id: str
+    username: str
+    display_name: str
+    role: str = "member"  # "admin" | "member"
+    created_at: str = ""
+    node_sharing: NodeSharingPolicy = field(default_factory=NodeSharingPolicy)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "username": self.username,
+            "display_name": self.display_name,
+            "role": self.role,
+            "created_at": self.created_at,
+            "node_sharing": self.node_sharing.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> UserAccount:
+        uid = slugify_user_id(str(raw.get("id") or raw.get("username") or DEFAULT_USER_ID))
+        role = str(raw.get("role") or ("admin" if uid == DEFAULT_USER_ID else "member")).strip()
+        if role not in {"admin", "member"}:
+            role = "member"
+        uname = str(raw.get("username") or uid).strip()
+        dname = str(raw.get("display_name") or uname).strip()
+        return cls(
+            id=uid,
+            username=uname,
+            display_name=dname,
+            role=role,
+            created_at=str(raw.get("created_at") or ""),
+            node_sharing=NodeSharingPolicy.from_dict(raw.get("node_sharing")),
+        )
+
+
+def users_store_path(base_config: AppConfig) -> Path:
+    """Return path to the central multi-user registry (`users.json`)."""
+    return base_config.config_file.parent / "users.json"
+
+
+def _default_user() -> UserAccount:
+    return UserAccount(
+        id=DEFAULT_USER_ID,
+        username="principal",
+        display_name="Usuario principal",
+        role="admin",
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+
+
+def list_users(base_config: AppConfig) -> list[UserAccount]:
+    """Return all registered users (always guaranteeing the primary `default` user exists)."""
+    path = users_store_path(base_config)
+    users: list[UserAccount] = []
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            items = raw.get("users", []) if isinstance(raw, dict) else []
+            if isinstance(items, list):
+                users.extend(
+                    UserAccount.from_dict(item) for item in items if isinstance(item, dict)
+                )
+        except (OSError, json.JSONDecodeError):
+            users = []
+    if not any(u.id == DEFAULT_USER_ID for u in users):
+        users.insert(0, _default_user())
+    return users
+
+
+def _save_users(base_config: AppConfig, users: list[UserAccount]) -> None:
+    path = users_store_path(base_config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps({"users": [u.to_dict() for u in users]}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    _restrict_file_permissions(tmp)
+    os.replace(tmp, path)
+    _restrict_file_permissions(path)
+
+
+def get_user(base_config: AppConfig, user_id: str) -> UserAccount | None:
+    """Look up a user by ID or username."""
+    needle = (user_id or "").strip().lower()
+    if not needle:
+        needle = DEFAULT_USER_ID
+    for u in list_users(base_config):
+        if u.id == needle or u.username.lower() == needle:
+            return u
+    return None
+
+
+def resolve_active_user_id(base_config: AppConfig, requested_id: str | None) -> str:
+    """Validate *requested_id* against registered users, falling back safely to `default`."""
+    clean = (requested_id or "").strip().lower()
+    if not clean or clean == DEFAULT_USER_ID:
+        return DEFAULT_USER_ID
+    found = get_user(base_config, clean)
+    return found.id if found is not None else DEFAULT_USER_ID
+
+
+def create_user(
+    base_config: AppConfig,
+    *,
+    username: str,
+    display_name: str = "",
+    role: str = "member",
+) -> UserAccount:
+    """Create a new isolated user account with its own private data directory."""
+    clean_uname = username.strip()
+    if not clean_uname:
+        raise ValueError("El nombre de usuario es obligatorio.")
+    uid = slugify_user_id(clean_uname)
+    if uid == DEFAULT_USER_ID:
+        raise ValueError("El identificador 'default' está reservado para el usuario principal.")
+    users = list_users(base_config)
+    if any(u.id == uid or u.username.lower() == clean_uname.lower() for u in users):
+        raise ValueError(f"Ya existe un usuario llamado «{clean_uname}».")
+    eff_role = role if role in {"admin", "member"} else "member"
+    acc = UserAccount(
+        id=uid,
+        username=clean_uname,
+        display_name=(display_name.strip() or clean_uname),
+        role=eff_role,
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    users.append(acc)
+    _save_users(base_config, users)
+    # Materialize isolated workspace directory immediately
+    scoped = config_for_user(base_config, acc.id)
+    scoped.state_dir.mkdir(parents=True, exist_ok=True)
+    scoped.config_file.parent.mkdir(parents=True, exist_ok=True)
+    return acc
+
+
+def delete_user(base_config: AppConfig, user_id: str, *, purge_data: bool = False) -> bool:
+    """Remove a non-default user account (optionally purging its isolated data directory)."""
+    uid = slugify_user_id(user_id)
+    if uid == DEFAULT_USER_ID:
+        raise ValueError("No se puede eliminar el usuario principal.")
+    users = list_users(base_config)
+    kept = [u for u in users if u.id != uid]
+    if len(kept) == len(users):
+        return False
+    _save_users(base_config, kept)
+    if purge_data:
+        import shutil
+
+        user_root = base_config.state_dir / "users" / uid
+        if user_root.is_dir():
+            shutil.rmtree(user_root, ignore_errors=True)
+    return True
+
+
+def update_user_sharing_policy(
+    base_config: AppConfig,
+    user_id: str,
+    *,
+    mode: str | None = None,
+    shared_scopes: list[str] | None = None,
+    shared_root: str | None = None,
+    target_node_ids: list[str] | None = None,
+) -> UserAccount:
+    """Persist a user's node information-sharing policy."""
+    uid = resolve_active_user_id(base_config, user_id)
+    users = list_users(base_config)
+    target: UserAccount | None = None
+    for u in users:
+        if u.id == uid:
+            target = u
+            break
+    if target is None:
+        raise ValueError("Usuario no encontrado.")
+    pol = target.node_sharing
+    if mode is not None:
+        clean_mode = mode.strip().lower()
+        if clean_mode not in VALID_SHARING_MODES:
+            raise ValueError("Modo de compartición inválido (usa none, all o selected).")
+        pol.mode = clean_mode
+    if shared_scopes is not None:
+        pol.shared_scopes = [
+            str(s).strip().lower()
+            for s in shared_scopes
+            if str(s).strip().lower() in VALID_SHARED_SCOPES
+        ]
+    if shared_root is not None:
+        pol.shared_root = shared_root.strip()
+    if target_node_ids is not None:
+        pol.target_node_ids = [str(n).strip() for n in target_node_ids if str(n).strip()]
+    _save_users(base_config, users)
+    return target
+
+
+def add_user_shared_space(
+    base_config: AppConfig,
+    user_id: str,
+    *,
+    name: str,
+    location: str,
+    scopes: list[str] | None = None,
+    node_ids: list[str] | None = None,
+    description: str = "",
+) -> SharedSpace:
+    """Create a custom shared information space and assign which nodes can share it."""
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("El nombre del espacio compartido es obligatorio.")
+    uid = resolve_active_user_id(base_config, user_id)
+    users = list_users(base_config)
+    target = next((u for u in users if u.id == uid), None)
+    if target is None:
+        raise ValueError("Usuario no encontrado.")
+    scoped_cfg = config_for_user(base_config, uid)
+    eff_loc = location.strip() or str(scoped_cfg.state_dir / "shared" / slugify_user_id(clean_name))
+    space = SharedSpace(
+        id=f"sp_{uuid.uuid4().hex[:8]}",
+        name=clean_name[:80],
+        location=eff_loc,
+        scopes=[
+            str(s).strip().lower()
+            for s in (scopes or ["files", "projects"])
+            if str(s).strip().lower() in (*VALID_SHARED_SCOPES, "files")
+        ]
+        or ["files"],
+        node_ids=[str(n).strip() for n in (node_ids or []) if str(n).strip()],
+        description=description.strip()[:240],
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    target.node_sharing.spaces.append(space)
+    if target.node_sharing.mode == "none":
+        target.node_sharing.mode = "selected" if space.node_ids else "all"
+    _save_users(base_config, users)
+    return space
+
+
+def delete_user_shared_space(base_config: AppConfig, user_id: str, space_id: str) -> bool:
+    """Remove a custom shared information space from a user's node sharing policy."""
+    uid = resolve_active_user_id(base_config, user_id)
+    users = list_users(base_config)
+    target = next((u for u in users if u.id == uid), None)
+    if target is None:
+        return False
+    before = len(target.node_sharing.spaces)
+    target.node_sharing.spaces = [s for s in target.node_sharing.spaces if s.id != space_id]
+    if len(target.node_sharing.spaces) == before:
+        return False
+    _save_users(base_config, users)
+    return True
+
+
+def config_for_user(base_config: AppConfig, user_id: str | None) -> AppConfig:
+    """Return an isolated `AppConfig` scoped to *user_id* (zero cross-user data mixing).
+
+    Shared read-only engine settings (`models_ini`, `api_root`, `server_binary`, `port`) stay
+    anchored to the central server, while all personal data (`state_dir`, `config_file` parent
+    for JSON stores, `skills_dir`, `log_dir`) is strictly isolated per user.
+    """
+    uid = resolve_active_user_id(base_config, user_id)
+    if uid == DEFAULT_USER_ID:
+        return base_config
+    user_root = base_config.state_dir / "users" / uid
+    user_cfg_dir = user_root / "config"
+    user_state_dir = user_root / "state"
+    return dataclasses.replace(
+        base_config,
+        config_file=user_cfg_dir / "config.toml",
+        state_dir=user_state_dir,
+        skills_dir=user_cfg_dir / "skills",
+        log_dir=user_root / "logs",
+    )
