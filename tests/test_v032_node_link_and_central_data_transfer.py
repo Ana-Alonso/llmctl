@@ -334,13 +334,58 @@ def test_systemd_restart_auto_installs_missing_unit_and_html_error_diagnosis(
     unit_dir = tmp_path / "systemd_units"
     backend = SystemdBackend(cfg, unit_dir=unit_dir)
     ok_proc = subprocess.CompletedProcess(args=["systemctl"], returncode=0, stdout="", stderr="")
-    with patch.object(backend, "_run_systemctl", return_value=ok_proc) as sc_mock:
+    with (
+        patch.object(backend, "_run_systemctl", return_value=ok_proc) as sc_mock,
+        patch("llmctl.service.systemd.probe_api_status", return_value=(True, [])),
+    ):
         res = backend.restart()
     assert res.ok is True
     assert backend.unit_path.is_file()
     called_cmds = [c.args for c in sc_mock.call_args_list]
     assert ("daemon-reload",) in called_cmds
     assert ("start", "llama-server") in called_cmds
+
+    # 1b. Sibling `.so` library emits LD_LIBRARY_PATH and crash diagnosis surfaces journalctl hint
+    (tmp_path / "libllama.so").write_bytes(b"ELF")
+    rendered_with_so = backend.render_unit()
+    assert 'Environment="LD_LIBRARY_PATH=' in rendered_with_so
+
+    crashed_proc = subprocess.CompletedProcess(
+        args=["systemctl"], returncode=0, stdout="activating\nauto-restart\n", stderr=""
+    )
+
+    def _fake_sc_crash(*sc_args: str) -> subprocess.CompletedProcess[str]:
+        if sc_args and sc_args[0] == "show":
+            return crashed_proc
+        return ok_proc
+
+    with (
+        patch.object(backend, "_run_systemctl", side_effect=_fake_sc_crash),
+        patch("llmctl.service.systemd.probe_api_status", return_value=(False, [])),
+        patch.object(
+            backend,
+            "_read_journal_tail",
+            return_value="llama-server: bind: Address already in use",
+        ),
+    ):
+        fail_res = backend.start()
+    assert fail_res.ok is False
+    assert "llmctl config --port 8090" in fail_res.message
+
+    from llmctl.service.systemd import _diagnose_systemd_failure
+
+    assert "AVX2" in _diagnose_systemd_failure(
+        "llama-server",
+        "Main process exited, code=killed, status=4/ILL",
+        8080,
+        "http://127.0.0.1:8080",
+    )
+    assert "llmctl server install" in _diagnose_systemd_failure(
+        "llama-server",
+        "error while loading shared libraries: libllama.so",
+        8080,
+        "http://127.0.0.1:8080",
+    )
 
     # 2. request_json converts <!DOCTYPE html> response into a clean diagnostic HttpError
     class _FakeHtmlResp:
