@@ -12,6 +12,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,9 +24,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.config import AppConfig, _restrict_file_permissions, is_port_free
 from llmctl.http_client import default_headers, validate_http_url
 from llmctl.i18n import tr
+from llmctl.ssh_sessions import SshConnection, classify_ssh_command, list_ssh_connections
 
 _SAFE_NODE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 DEFAULT_BRIDGE_LOCAL_PORT = 8081
@@ -688,11 +690,251 @@ def _detect_tailscale_info(port: int) -> dict[str, Any]:
     return info
 
 
+def is_remote_forward_failure(stderr_text: str) -> bool:
+    """Return True when OpenSSH stderr reports a remote port-forwarding bind failure."""
+    low = (stderr_text or "").lower()
+    return "remote port forwarding failed" in low
+
+
+def _extract_loopback_port(api_url: str) -> int | None:
+    try:
+        parsed = urllib.parse.urlparse(api_url)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host in {"127.0.0.1", "localhost", "::1"} and parsed.port is not None:
+        return int(parsed.port)
+    return None
+
+
+def pick_available_bridge_remote_port(
+    config: AppConfig,
+    *,
+    node_name: str = "",
+    preferred_port: int = DEFAULT_BRIDGE_REMOTE_PORT,
+    max_scan: int = 32,
+) -> int:
+    """Choose a free loopback bridge port on this central server without colliding with nodes."""
+    start_port = max(1, min(65535, int(preferred_port or DEFAULT_BRIDGE_REMOTE_PORT)))
+    target_slug = slugify_node_name(node_name) if node_name.strip() else ""
+    reserved_by_others: set[int] = set()
+    own_port: int | None = None
+
+    for node in load_nodes(config):
+        nport = _extract_loopback_port(node.api_url)
+        if nport is None:
+            continue
+        if target_slug and node.slug == target_slug:
+            own_port = nport
+        else:
+            reserved_by_others.add(nport)
+
+    if own_port is not None and is_port_free("127.0.0.1", own_port):
+        return own_port
+
+    for offset in range(max(1, max_scan)):
+        cand = start_port + offset
+        if cand > 65535:
+            break
+        if cand in reserved_by_others:
+            continue
+        if is_port_free("127.0.0.1", cand):
+            return cand
+
+    return start_port
+
+
+def _list_proc_ssh_bridges() -> list[SshConnection] | None:
+    """Scan `/proc/<pid>/cmdline` on Linux for active local SSH bridges without spawning `ps`."""
+    proc_root = Path("/proc")
+    if not sys.platform.startswith("linux") or not proc_root.is_dir():
+        return None
+    conns: list[SshConnection] = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        name = entry.name
+        if not name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        tokens = [tok.decode("utf-8", errors="replace") for tok in raw.split(b"\x00") if tok]
+        if not tokens:
+            continue
+        cmd = " ".join(tokens)
+        classified = classify_ssh_command(cmd)
+        if classified is None:
+            continue
+        kind, forwards, target = classified
+        if kind != "bridge":
+            continue
+        conns.append(
+            SshConnection(
+                pid=int(name),
+                ppid=0,
+                user="-",
+                kind=kind,
+                target=target,
+                forwards=forwards,
+                elapsed="-",
+                command=cmd,
+                is_current_session=False,
+            )
+        )
+    return conns
+
+
+def find_active_local_bridge(
+    ssh_target: str,
+    *,
+    remote_port: int,
+) -> SshConnection | None:
+    """Return an active local `ssh -R` bridge matching *ssh_target* and *remote_port*, if any."""
+    clean_target = ssh_target.strip().lower()
+    port_needle = f":{int(remote_port)}:"
+    alt_needle = f" {int(remote_port)}:"
+    proc_bridges = _list_proc_ssh_bridges()
+    candidates = (
+        proc_bridges
+        if proc_bridges is not None
+        else list_ssh_connections(include_incoming=False, tunnels_only=True)
+    )
+    for conn in candidates:
+        if conn.kind != "bridge":
+            continue
+        conn_target = conn.target.split(" (", 1)[0].strip().lower()
+        if clean_target and conn_target != clean_target:
+            continue
+        for fwd in conn.forwards:
+            if port_needle in fwd or alt_needle in fwd:
+                return conn
+    return None
+
+
+def diagnose_remote_forward_failure(
+    ssh_target: str,
+    *,
+    remote_port: int,
+    ssh_port: int = 22,
+    ssh_bin: str | None = None,
+) -> dict[str, Any]:
+    """Run a non-interactive `BatchMode=yes` SSH probe to diagnose why `-R <port>` failed.
+
+    Never prompts for passwords: if key auth is unavailable, returns ``reason="unknown"`` quickly.
+    """
+    binary = ssh_bin or shutil.which("ssh") or "ssh"
+    rport = max(1, min(65535, int(remote_port)))
+    probe_py = (
+        "import glob, os, shutil, socket, subprocess, sys\n"
+        "p = int(sys.argv[1])\n"
+        'fw = ""\n'
+        'sshd_bin = shutil.which("sshd") or (\n'
+        '    "/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else ""\n'
+        ")\n"
+        "if sshd_bin:\n"
+        '    r = subprocess.run([sshd_bin, "-T"], capture_output=True, text=True)\n'
+        "    if r.returncode == 0:\n"
+        "        for ln in r.stdout.splitlines():\n"
+        "            parts = ln.strip().split()\n"
+        '            if len(parts) >= 2 and parts[0].lower() == "allowtcpforwarding":\n'
+        "                fw = parts[1].lower()\n"
+        "                break\n"
+        "if not fw:\n"
+        '    cfgs = ["/etc/ssh/sshd_config"]\n'
+        '    cfgs += sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf"))\n'
+        "    for cfg_p in cfgs:\n"
+        "        try:\n"
+        '            for ln in open(cfg_p, encoding="utf-8", errors="replace"):\n'
+        '                s = ln.split("#", 1)[0].strip().split()\n'
+        '                if len(s) >= 2 and s[0].lower() == "allowtcpforwarding":\n'
+        "                    fw = s[1].lower()\n"
+        "                    break\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "        if fw:\n"
+        "            break\n"
+        'if fw in ("no", "local"):\n'
+        '    print("FORWARDING_DISABLED")\n'
+        "    sys.exit(0)\n"
+        "def free(x):\n"
+        "    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        "    try:\n"
+        '        s.bind(("127.0.0.1", x))\n'
+        "        return True\n"
+        "    except OSError:\n"
+        "        return False\n"
+        "    finally:\n"
+        "        s.close()\n"
+        "if free(p):\n"
+        '    print("PORT_FREE")\n'
+        "else:\n"
+        "    nxt = next((c for c in range(p + 1, min(p + 25, 65535)) if free(c)), 0)\n"
+        '    print(f"PORT_IN_USE {nxt}")\n'
+    )
+    probe_script = f"python3 -c '{probe_py}' {rport}"
+    cmd = [
+        binary,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=4",
+        "-p",
+        str(int(ssh_port)),
+        ssh_target.strip(),
+        probe_script,
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=7)
+    except (OSError, subprocess.SubprocessError):
+        return {"reason": "unknown", "batch_ok": False, "detail": "", "suggested_port": None}
+
+    if res.returncode != 0:
+        return {"reason": "unknown", "batch_ok": False, "detail": "", "suggested_port": None}
+
+    out = (res.stdout or "").strip()
+    if "FORWARDING_DISABLED" in out:
+        return {
+            "reason": "forwarding_disabled",
+            "batch_ok": True,
+            "detail": "sshd_config disables remote TCP forwarding (AllowTcpForwarding).",
+            "suggested_port": None,
+        }
+    for line in out.splitlines():
+        parts = line.strip().split()
+        if parts and parts[0] == "PORT_IN_USE":
+            suggested: int | None = None
+            if len(parts) >= 2 and parts[1].isdigit():
+                cand = int(parts[1])
+                if 1 <= cand <= 65535:
+                    suggested = cand
+            return {
+                "reason": "port_in_use",
+                "batch_ok": True,
+                "detail": f"Port {rport} is already bound on the remote server.",
+                "suggested_port": suggested,
+            }
+        if parts and parts[0] == "PORT_FREE":
+            return {
+                "reason": "forwarding_disabled",
+                "batch_ok": True,
+                "detail": f"Port {rport} is free, so sshd is rejecting remote forwarding.",
+                "suggested_port": None,
+            }
+    return {"reason": "unknown", "batch_ok": True, "detail": out[:120], "suggested_port": None}
+
+
 def build_central_connect_info(
     config: AppConfig,
     *,
     node_name: str = "",
-    remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT,
+    remote_port: int | None = None,
 ) -> dict[str, Any]:
     """Compute ready-to-use URLs and CLI commands for linking a hybrid node to THIS server."""
     port = int(config.port)
@@ -740,7 +982,12 @@ def build_central_connect_info(
     recommended_ssh = str(config.homelab_ssh_target or "").strip() or f"{user}@{ssh_host}"
 
     eff_name = slugify_node_name(node_name) if node_name.strip() else "mi-nodo"
-    rport = max(1, min(65535, int(remote_port)))
+    if remote_port is None:
+        rport = pick_available_bridge_remote_port(
+            config, node_name=eff_name, preferred_port=DEFAULT_BRIDGE_REMOTE_PORT
+        )
+    else:
+        rport = max(1, min(65535, int(remote_port)))
 
     bridge_parts = [
         "llmctl",
