@@ -702,25 +702,29 @@ def is_port_free(host: str, port: int) -> bool:
     """Return True when TCP *port* can be bound cleanly on *host* (no listener active)."""
     clean_host = host.strip()
     port_num = int(port)
-    if clean_host in _WILDCARD_BIND_HOSTS:
+    bind_targets: tuple[str, ...] = (
+        ("0.0.0.0", "127.0.0.1")  # noqa: S104
+        if clean_host in _WILDCARD_BIND_HOSTS
+        else (clean_host,)
+    )
+    excl_opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    for target in bind_targets:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.bind(("0.0.0.0", port_num))  # noqa: S104
+                if excl_opt is not None:
+                    sock.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
+                sock.bind((target, port_num))
         except OSError:
             return False
-        if clean_host == "::" and socket.has_ipv6:
-            try:
-                with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock6:
-                    sock6.bind(("::", port_num))
-            except OSError:
-                return False
-        return True
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind((clean_host, port_num))
-            return True
-    except OSError:
-        return False
+    if clean_host == "::" and socket.has_ipv6:
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock6:
+                if excl_opt is not None:
+                    sock6.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
+                sock6.bind(("::", port_num))
+        except OSError:
+            return False
+    return True
 
 
 def is_llmctl_listening_on(port: int, *, timeout: float = 0.6) -> bool:
