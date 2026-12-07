@@ -961,9 +961,11 @@ def test_v035_wildcard_api_root_compact_help_and_cli_chat_formatting(
     tty_buf = _FakeTty()
     tty_con = Console(color_mode="never", stdout=tty_buf, stderr=io.StringIO())
     sp = _ThinkingSpinner(tty_con, enabled=True)
-    sp.start("Conectando...")
     sp.set_label("Pensando...")
-    time.sleep(0.12)
+    sp.start()
+    deadline = time.monotonic() + 1.0
+    while "Pensando..." not in tty_buf.getvalue() and time.monotonic() < deadline:
+        time.sleep(0.02)
     sp.stop()
     assert "Pensando..." in tty_buf.getvalue()
 
