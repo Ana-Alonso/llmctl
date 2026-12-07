@@ -618,7 +618,15 @@ def fallback_create_scheduled_task_from_text(
     run_date = ""
     custom_cron = ""
 
-    m_cron = re.search(r"\b([\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+)\b", clean)
+    tokens = clean.split()
+    cron_tok_re = re.compile(r"^[0-9*/,-]{1,20}$")
+    detected_cron = ""
+    if len(tokens) >= 5:
+        for idx in range(len(tokens) - 4):
+            cand = tokens[idx : idx + 5]
+            if all(cron_tok_re.fullmatch(t) for t in cand):
+                detected_cron = " ".join(cand)
+                break
     weekdays_map = {
         "domingo": 0,
         "sunday": 0,
@@ -638,9 +646,9 @@ def fallback_create_scheduled_task_from_text(
         "saturday": 6,
     }
     m_date = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", clean)
-    if m_cron:
+    if detected_cron:
         preset = "custom"
-        custom_cron = m_cron.group(1)
+        custom_cron = detected_cron
     elif "cada hora" in low or "hourly" in low or "every hour" in low:
         preset = "hourly"
     elif m_date:
@@ -667,9 +675,18 @@ def fallback_create_scheduled_task_from_text(
     elif "omitir" in low or "skip" in low:
         offline_policy = "skip"
 
-    m_at_node = re.search(r"([A-Za-z0-9._-]+@[A-Za-z0-9_-]+)", clean)
-    if m_at_node:
-        model_val = m_at_node.group(1)
+    at_model_re = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+    at_node_re = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+    explicit_ref = ""
+    for raw_tok in tokens:
+        tok = raw_tok.strip(".,;:()[]\"'")
+        if "@" in tok and tok.count("@") == 1:
+            left, right = tok.split("@", 1)
+            if at_model_re.fullmatch(left) and at_node_re.fullmatch(right):
+                explicit_ref = f"{left}@{right}"
+                break
+    if explicit_ref:
+        model_val = explicit_ref
     else:
         for nd in load_nodes(config):
             if not nd.enabled:
