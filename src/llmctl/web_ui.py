@@ -115,6 +115,7 @@ from llmctl.nodes import (
     InferenceNode,
     NodeDuplicateError,
     NodeLinkConfig,
+    build_central_connect_info,
     clear_node_link,
     collect_hybrid_models,
     delete_node,
@@ -1104,6 +1105,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/nodes/connect-info":
+                qs = urllib.parse.parse_qs(parsed.query)
+                req_name = (qs.get("name") or [""])[0]
+                try:
+                    req_rport = int((qs.get("remote_port") or ["18081"])[0])
+                except ValueError:
+                    req_rport = 18081
+                self._send_json(
+                    HTTPStatus.OK,
+                    build_central_connect_info(
+                        state.config, node_name=req_name, remote_port=req_rport
+                    ),
+                )
+                return
+
             if path == "/api/nodes":
                 _, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
                 if not node_summaries:
@@ -1118,6 +1134,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
                         "central_status": central_status,
                         "local_data_counts": inv_counts,
+                        "connect_info": build_central_connect_info(state.config),
                     },
                 )
                 return

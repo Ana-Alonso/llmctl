@@ -2,6 +2,18 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.33.0] - 2026-12-07
+
+### Added
+- **Background Hybrid SSH Bridge by Default (`nodes.py`, `cli.py`, `cli_workspace.py`)**:
+  - `llmctl node bridge` now runs in the background by default on POSIX (`ssh -f -N -R ...`, authenticating interactively first and detaching cleanly so you can close the terminal), with `-F`/`--foreground` for foreground debugging and direct pointers to `llmctl ssh` / `llmctl ssh close`.
+- **Server-Side Connection Address Generator (`nodes.py`, `cli.py`, `cli_workspace.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added `build_central_connect_info()`, `llmctl node invite [name]` (aliases `connect-info`, `pair`), and `GET /api/nodes/connect-info` to automatically detect the central server's Tailscale IP/MagicDNS/HTTPS serve URL, LAN IP, real configured port, and SSH user, warn if bound only to `127.0.0.1`, and output ready-to-copy URLs and `llmctl node bridge` / `link` / `add` commands.
+  - Upgraded the Web UI *Cómo conectar tu equipo local* card with live detected URLs, loopback exposure alert, and 1-click Copy buttons (with HTTP LAN clipboard fallback).
+- **Inline Node Link Editing & Smart TLS/Refused Diagnostics (`nodes.py`, `static/index.html`, `static/app.js`)**:
+  - Added an **Editar dirección** button and inline `#nodeEditLinkPanel` in *Rol de este dispositivo* so linked nodes can update their alias, central URL, or SSH target without unlinking.
+  - Enhanced `probe_central_server()` to detect `https://...:8080` TLS/HTTP mismatches (returning `suggested_url` + a 1-click fix button in the Web UI) and `Connection refused` errors with actionable guidance.
+
 ## [0.32.2] - 2026-12-07
 
 ### Added

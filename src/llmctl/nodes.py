@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
+import getpass
 import json
 import os
 import re
 import shutil
+import socket
+import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Sequence
@@ -421,22 +426,231 @@ def build_node_bridge_command(
     remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT,
     ssh_port: int = 22,
     ssh_bin: str | None = None,
+    background: bool = False,
 ) -> list[str]:
-    """Build the `ssh -N -R` reverse-tunnel command that exposes local llama-server to a homelab."""
+    """Build the `ssh -N -R` reverse-tunnel command that exposes local llama-server to a homelab.
+
+    When *background* is True (POSIX), adds `-f` so OpenSSH handles interactive authentication
+    first and then detaches cleanly into the background.
+    """
     binary = ssh_bin or shutil.which("ssh") or "ssh"
-    return [
-        binary,
-        "-N",
-        "-o",
-        "ExitOnForwardFailure=yes",
-        "-o",
-        "ServerAliveInterval=30",
-        "-R",
-        f"127.0.0.1:{int(remote_port)}:127.0.0.1:{int(local_port)}",
-        "-p",
-        str(int(ssh_port)),
-        ssh_target.strip(),
+    cmd = [binary]
+    if background:
+        cmd.append("-f")
+    cmd.extend(
+        [
+            "-N",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-R",
+            f"127.0.0.1:{int(remote_port)}:127.0.0.1:{int(local_port)}",
+            "-p",
+            str(int(ssh_port)),
+            ssh_target.strip(),
+        ]
+    )
+    return cmd
+
+
+def _detect_lan_ip() -> str:
+    """Return the primary non-loopback LAN IPv4 address without sending network traffic."""
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 80))
+        ip = str(s.getsockname()[0] or "").strip()
+        if ip and not ip.startswith("127."):
+            return ip
+    return ""
+
+
+def _detect_tailscale_info(port: int) -> dict[str, Any]:
+    """Inspect local Tailscale status (IP, MagicDNS, HTTPS serve) if `tailscale` CLI is present."""
+    info: dict[str, Any] = {
+        "installed": False,
+        "running": False,
+        "ip": "",
+        "dns_name": "",
+        "https_serve_url": "",
+    }
+    ts_bin = shutil.which("tailscale")
+    if not ts_bin:
+        return info
+    info["installed"] = True
+    try:
+        res = subprocess.run(
+            [ts_bin, "status", "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2.5,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout)
+            if isinstance(data, dict):
+                backend_state = str(data.get("BackendState") or "")
+                self_node = data.get("Self")
+                if backend_state == "Running" and isinstance(self_node, dict):
+                    info["running"] = True
+                    ips = self_node.get("TailscaleIPs") or []
+                    if isinstance(ips, list):
+                        for cand in ips:
+                            s_ip = str(cand or "").strip()
+                            if "." in s_ip:
+                                info["ip"] = s_ip
+                                break
+                    dns = str(self_node.get("DNSName") or "").strip().rstrip(".")
+                    if dns:
+                        info["dns_name"] = dns
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return info
+
+    # Check if `tailscale serve` proxies this port over HTTPS (:443)
+    if info["running"] and info["dns_name"]:
+        with contextlib.suppress(OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            srv = subprocess.run(
+                [ts_bin, "serve", "status", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=2.0,
+            )
+            if srv.returncode == 0 and srv.stdout.strip():
+                sdata = json.loads(srv.stdout)
+                if isinstance(sdata, dict):
+                    web_cfg = sdata.get("Web") or {}
+                    if isinstance(web_cfg, dict):
+                        target_port_str = f":{int(port)}"
+                        for host_port, spec in web_cfg.items():
+                            if not isinstance(spec, dict):
+                                continue
+                            handlers = spec.get("Handlers") or {}
+                            if not isinstance(handlers, dict):
+                                continue
+                            for h in handlers.values():
+                                proxy = str((h or {}).get("Proxy") or "")
+                                if target_port_str in proxy:
+                                    host_only = str(host_port).split(":", 1)[0].rstrip(".")
+                                    port_part = (
+                                        str(host_port).split(":", 1)[1]
+                                        if ":" in host_port
+                                        else "443"
+                                    )
+                                    if port_part == "443":
+                                        info["https_serve_url"] = f"https://{host_only}"
+                                    else:
+                                        info["https_serve_url"] = f"https://{host_only}:{port_part}"
+                                    break
+    return info
+
+
+def build_central_connect_info(
+    config: AppConfig,
+    *,
+    node_name: str = "",
+    remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT,
+) -> dict[str, Any]:
+    """Compute ready-to-use URLs and CLI commands for linking a hybrid node to THIS server."""
+    port = int(config.port)
+    ssh_port = int(config.homelab_ssh_port or 22)
+    user = ""
+    with contextlib.suppress(Exception):
+        user = getpass.getuser().strip()
+    user = user or "usuario"
+
+    ts = _detect_tailscale_info(port)
+    lan_ip = _detect_lan_ip()
+    configured_addr = str(config.homelab_address or "").strip()
+
+    urls: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _add_url(label: str, url: str, kind: str) -> None:
+        clean = url.strip().rstrip("/")
+        if clean and clean not in seen_urls:
+            seen_urls.add(clean)
+            urls.append({"label": label, "url": clean, "kind": kind})
+
+    if ts["https_serve_url"]:
+        _add_url("Tailscale HTTPS (serve)", ts["https_serve_url"], "tailscale-https")
+    if configured_addr:
+        if configured_addr.startswith(("http://", "https://")):
+            _add_url("Dirección homelab configurada", configured_addr, "configured")
+        else:
+            _add_url(
+                "Dirección homelab configurada",
+                f"http://{configured_addr}:{port}",
+                "configured",
+            )
+    if ts["ip"]:
+        _add_url("Tailscale IP", f"http://{ts['ip']}:{port}", "tailscale-ip")
+    if ts["dns_name"]:
+        _add_url("Tailscale MagicDNS (HTTP)", f"http://{ts['dns_name']}:{port}", "tailscale-dns")
+    if lan_ip and lan_ip != ts["ip"]:
+        _add_url("Red local (LAN)", f"http://{lan_ip}:{port}", "lan")
+
+    recommended_url = urls[0]["url"] if urls else f"http://127.0.0.1:{port}"
+    ssh_host = ts["ip"] or lan_ip or configured_addr or "<ip-servidor>"
+    if ssh_host.startswith(("http://", "https://")):
+        ssh_host = urllib.parse.urlparse(ssh_host).hostname or "<ip-servidor>"
+    recommended_ssh = str(config.homelab_ssh_target or "").strip() or f"{user}@{ssh_host}"
+
+    eff_name = slugify_node_name(node_name) if node_name.strip() else "portatil"
+    rport = max(1, min(65535, int(remote_port)))
+
+    bridge_parts = [
+        "llmctl",
+        "node",
+        "bridge",
+        recommended_ssh,
+        "--central-url",
+        recommended_url,
+        "--name",
+        eff_name,
     ]
+    if rport != DEFAULT_BRIDGE_REMOTE_PORT:
+        bridge_parts.extend(["--remote-port", str(rport)])
+    if ssh_port != 22:
+        bridge_parts.extend(["--ssh-port", str(ssh_port)])
+
+    link_parts = [
+        "llmctl",
+        "node",
+        "link",
+        recommended_url,
+        "--name",
+        eff_name,
+        "--ssh",
+        recommended_ssh,
+    ]
+    if ssh_port != 22:
+        link_parts.extend(["--ssh-port", str(ssh_port)])
+
+    loopback_only = (
+        config.host.strip() in {"127.0.0.1", "localhost", "::1"} and not ts["https_serve_url"]
+    )
+
+    return {
+        "ok": True,
+        "host": config.host,
+        "port": port,
+        "ssh_user": user,
+        "ssh_port": ssh_port,
+        "loopback_only": loopback_only,
+        "tailscale": ts,
+        "lan_ip": lan_ip,
+        "urls": urls,
+        "recommended_url": recommended_url,
+        "recommended_ssh": recommended_ssh,
+        "node_name": eff_name,
+        "remote_port": rport,
+        "bridge_command": " ".join(bridge_parts),
+        "link_command": " ".join(link_parts),
+        "register_command": f"llmctl node add {eff_name} http://127.0.0.1:{rport}",
+        "expose_command": f"llmctl config --host 0.0.0.0 --port {port}",
+    }
 
 
 # ── Node-side link to a Central Server & 1-click Data Transfer ───────────────
@@ -562,6 +776,30 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         last_err = str(exc)
 
+    suggested_url = ""
+    if not online:
+        low_err = last_err.lower()
+        parsed_u = urllib.parse.urlparse(base)
+        if parsed_u.scheme == "https" and (
+            "wrong_version_number" in low_err
+            or "ssl" in low_err
+            or "tls" in low_err
+            or (parsed_u.port is not None and parsed_u.port != 443)
+        ):
+            http_alt = f"http://{parsed_u.netloc}"
+            suggested_url = http_alt
+            last_err = (
+                f"Error TLS/HTTPS en {base}: llmctl sirve HTTP plano en el puerto "
+                f"{parsed_u.port or 8080}. Prueba con {http_alt} "
+                f"(o https://{parsed_u.hostname} sin puerto si usas 'tailscale serve')."
+            )
+        elif "connection refused" in low_err or "111" in low_err:
+            last_err = (
+                f"Conexión rechazada en {base}. Comprueba que el servidor central esté "
+                "arrancado y escuchando en red (ejecuta 'llmctl config --host 0.0.0.0' "
+                "o 'llmctl node invite' en el servidor central)."
+            )
+
     # 2. If reachable & no auth wall, check /api/nodes to see if our slug is registered there
     if online and not auth_required:
         try:
@@ -603,6 +841,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
         "auth_required": auth_required,
         "registered_on_central": registered_on_central,
         "central_version": central_version,
+        "suggested_url": suggested_url,
         "error": "" if online else (last_err or "Servidor central inalcanzable."),
     }
 

@@ -41,6 +41,7 @@ from llmctl.nodes import (
     InferenceNode,
     NodeDuplicateError,
     NodeLinkConfig,
+    build_central_connect_info,
     build_node_bridge_command,
     clear_node_link,
     collect_hybrid_models,
@@ -1150,6 +1151,66 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         )
         return 0
 
+    if action in {"invite", "connect-info", "pair"}:
+        info = build_central_connect_info(
+            config,
+            node_name=str(getattr(args, "node_name", "") or "").strip(),
+            remote_port=int(getattr(args, "remote_port", DEFAULT_BRIDGE_REMOTE_PORT) or 18081),
+        )
+        if console.json_mode:
+            console.emit_json(info)
+            return 0
+        console.header(
+            tr(
+                "Dirección de conexión de este servidor central",
+                "Connection address for this central server",
+            )
+        )
+        if info["loopback_only"]:
+            console.warn(
+                tr(
+                    "Este servidor escucha solo en loopback ({h}:{p}). Otros equipos no "
+                    "podrán abrir su Web UI directamente hasta exponerlo en red con:\n"
+                    "  {cmd}",
+                    "This server listens on loopback only ({h}:{p}). Other devices cannot "
+                    "reach its Web UI directly until you expose it with:\n"
+                    "  {cmd}",
+                    h=info["host"],
+                    p=info["port"],
+                    cmd=info["expose_command"],
+                )
+            )
+        if info["urls"]:
+            rows = [[u["label"], u["url"]] for u in info["urls"]]
+            console.print_table([tr("ORIGEN", "SOURCE"), tr("URL WEB UI", "WEB UI URL")], rows)
+        console.info(
+            tr(
+                "URL recomendada para pegar en el nodo: {u}",
+                "Recommended URL to paste on the node: {u}",
+                u=info["recommended_url"],
+            )
+        )
+        console.info(
+            tr(
+                "1) En tu portátil / nodo (puente SSH en segundo plano + vínculo):\n"
+                "   {bridge}\n"
+                "   O solo vincular sin puente SSH:\n"
+                "   {link}\n"
+                "2) En este servidor (una sola vez, para registrar el nodo):\n"
+                "   {reg}",
+                "1) On your laptop / node (background SSH bridge + link):\n"
+                "   {bridge}\n"
+                "   Or link without SSH bridge:\n"
+                "   {link}\n"
+                "2) On this server (once, to register the node):\n"
+                "   {reg}",
+                bridge=info["bridge_command"],
+                link=info["link_command"],
+                reg=info["register_command"],
+            )
+        )
+        return 0
+
     if action == "bridge":
         ssh_bin = shutil.which("ssh")
         if not ssh_bin:
@@ -1169,6 +1230,7 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         lport = int(args.local_port or DEFAULT_BRIDGE_LOCAL_PORT)
         rport = int(args.remote_port or DEFAULT_BRIDGE_REMOTE_PORT)
         sport = int(args.ssh_port or config.homelab_ssh_port or 22)
+        bg_mode = not bool(getattr(args, "foreground", False))
         # Auto-persist local node_link.json so Web UI & CLI know this device is a linked node
         import socket
 
@@ -1198,12 +1260,14 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                     remote_port=rport,
                 ),
             )
+        posix_bg = bg_mode and sys.platform != "win32"
         argv = build_node_bridge_command(
             eff_target,
             local_port=lport,
             remote_port=rport,
             ssh_port=sport,
             ssh_bin=ssh_bin,
+            background=posix_bg,
         )
         if console.json_mode:
             console.emit_json(
@@ -1213,23 +1277,101 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                     "local_port": lport,
                     "remote_port": rport,
                     "ssh_port": sport,
+                    "background": bg_mode,
+                    "node_name": bridge_name,
+                    "central_url": bridge_central,
                     "command": argv,
                 }
             )
             return 0
+        if bg_mode:
+            console.info(
+                tr(
+                    "Iniciando puente híbrido SSH en segundo plano hacia {t} "
+                    "(local 127.0.0.1:{lp} -> servidor :{rp})...",
+                    "Starting background hybrid SSH bridge to {t} "
+                    "(local 127.0.0.1:{lp} -> server :{rp})...",
+                    t=eff_target,
+                    lp=lport,
+                    rp=rport,
+                )
+            )
+            if sys.platform == "win32":
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+                )
+                child = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+                console.ok(
+                    tr(
+                        "Puente SSH lanzado en segundo plano (PID {pid}). Ya puedes cerrar "
+                        "esta terminal.",
+                        "SSH bridge started in background (PID {pid}). You can close this "
+                        "terminal.",
+                        pid=child.pid,
+                    )
+                )
+                rc_br = 0
+            else:
+                proc = subprocess.run(argv, check=False)
+                rc_br = int(proc.returncode)
+                if rc_br == 0:
+                    console.ok(
+                        tr(
+                            "Puente SSH activo en segundo plano (local 127.0.0.1:{lp} -> "
+                            "servidor :{rp}). Ya puedes cerrar esta terminal.",
+                            "SSH bridge active in background (local 127.0.0.1:{lp} -> "
+                            "server :{rp}). You can close this terminal.",
+                            lp=lport,
+                            rp=rport,
+                        )
+                    )
+                else:
+                    console.error(
+                        tr(
+                            "No se pudo abrir el puente SSH (código {c}). Prueba con "
+                            "'--foreground' para ver el detalle completo.",
+                            "Failed to open SSH bridge (exit code {c}). Retry with "
+                            "'--foreground' to inspect output.",
+                            c=rc_br,
+                        )
+                    )
+                    return rc_br
+            console.info(
+                tr(
+                    "Ver conexiones: llmctl ssh  ·  Cerrar puente: llmctl ssh close\n"
+                    "En el servidor registra este equipo (una sola vez) con:\n"
+                    "  llmctl node add {name} http://127.0.0.1:{rp}",
+                    "Inspect connections: llmctl ssh  ·  Close bridge: llmctl ssh close\n"
+                    "Register this device once on the server with:\n"
+                    "  llmctl node add {name} http://127.0.0.1:{rp}",
+                    name=bridge_name,
+                    rp=rport,
+                )
+            )
+            return rc_br
+
         console.info(
             tr(
-                "Abriendo puente híbrido SSH hacia {t} (local 127.0.0.1:{lp} -> servidor :{rp}).\n"
+                "Abriendo puente híbrido SSH en primer plano hacia {t} "
+                "(local 127.0.0.1:{lp} -> servidor :{rp}).\n"
                 "En el servidor registra este equipo una sola vez con:\n"
-                "  llmctl node add portatil http://127.0.0.1:{rp}\n"
+                "  llmctl node add {name} http://127.0.0.1:{rp}\n"
                 "Pulsa Ctrl+C para desconectar.",
-                "Opening hybrid SSH bridge to {t} (local 127.0.0.1:{lp} -> server :{rp}).\n"
+                "Opening foreground hybrid SSH bridge to {t} "
+                "(local 127.0.0.1:{lp} -> server :{rp}).\n"
                 "Register this machine once on the server with:\n"
-                "  llmctl node add laptop http://127.0.0.1:{rp}\n"
+                "  llmctl node add {name} http://127.0.0.1:{rp}\n"
                 "Press Ctrl+C to stop.",
                 t=eff_target,
                 lp=lport,
                 rp=rport,
+                name=bridge_name,
             )
         )
         proc = subprocess.run(argv, check=False)

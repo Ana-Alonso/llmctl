@@ -417,9 +417,10 @@ def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                 (
                     "node [acción]",
                     tr(
-                        "Modo híbrido: ls, add, edit, test, bridge, link, unlink, "
+                        "Modo híbrido: ls, add, edit, test, bridge, invite, link, unlink, "
                         "transfer-data, rm",
-                        "Hybrid mode: ls, add, edit, test, bridge, link, unlink, transfer-data, rm",
+                        "Hybrid mode: ls, add, edit, test, bridge, invite, link, unlink, "
+                        "transfer-data, rm",
                     ),
                 ),
                 (
@@ -1877,6 +1878,36 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="bridge_central_url",
         default="",
         help="URL Web UI del servidor central (default: http://<host-ssh>:8080)",
+    )
+    p_node_br.add_argument(
+        "-F",
+        "--foreground",
+        action="store_true",
+        help="Mantener el puente SSH en primer plano (por defecto corre en segundo plano)",
+    )
+    p_node_br.add_argument(
+        "-d",
+        "--background",
+        action="store_true",
+        help="Ejecutar el puente SSH en segundo plano (comportamiento por defecto)",
+    )
+    p_node_inv = node_sub.add_parser(
+        "invite",
+        aliases=["connect-info", "pair"],
+        parents=[shared],
+        help="Generar la dirección real y comandos listos para conectar un nodo a ESTE servidor",
+    )
+    p_node_inv.add_argument(
+        "node_name",
+        nargs="?",
+        default="",
+        help="Alias sugerido para el nodo que vas a conectar (ej: portatil)",
+    )
+    p_node_inv.add_argument(
+        "--remote-port",
+        type=int,
+        default=18081,
+        help="Puerto loopback del puente SSH en este servidor (default: 18081)",
     )
     p_node_lnk = node_sub.add_parser(
         "link",
