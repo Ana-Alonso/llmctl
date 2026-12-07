@@ -16,6 +16,7 @@ from llmctl.mcp_client import (
 )
 from llmctl.notifications import get_notification_bus
 from llmctl.scheduler import (
+    ScheduledTask,
     build_schedule_expr,
     create_scheduled_task,
     list_scheduled_tasks,
@@ -577,3 +578,130 @@ def build_schedule_builder_system_prompt(
         "guardada en el servidor central.\n"
         "4. Responde siempre en el mismo idioma del usuario y de forma clara y concisa."
     )
+
+
+def fallback_create_scheduled_task_from_text(
+    config: AppConfig,
+    user_text: str,
+    *,
+    default_model: str = "auto",
+) -> ScheduledTask | None:
+    """Create a scheduled task deterministically if the model replied without tool calls."""
+    import re
+    from datetime import datetime, timedelta
+
+    from llmctl.nodes import load_nodes
+
+    clean = re.sub(r"\s+", " ", (user_text or "").strip())
+    if not clean:
+        return None
+    low = clean.lower()
+
+    # 1. Detect time (HH:MM or "a las H" / "at H")
+    hour_val = 9
+    min_val = 0
+    m_hm = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", low)
+    if m_hm:
+        hour_val = int(m_hm.group(1))
+        min_val = int(m_hm.group(2))
+    else:
+        m_h = re.search(r"(?:a las|at)\s+([01]?\d|2[0-3])(?:\s*(?:h|horas|am|pm))?\b", low)
+        if m_h:
+            hour_val = int(m_h.group(1))
+            if "pm" in low and hour_val < 12:
+                hour_val += 12
+    time_str = f"{hour_val:02d}:{min_val:02d}"
+
+    # 2. Detect schedule frequency
+    preset = "daily"
+    weekday = 1
+    run_date = ""
+    custom_cron = ""
+
+    m_cron = re.search(r"\b([\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+)\b", clean)
+    weekdays_map = {
+        "domingo": 0,
+        "sunday": 0,
+        "lunes": 1,
+        "monday": 1,
+        "martes": 2,
+        "tuesday": 2,
+        "miércoles": 3,
+        "miercoles": 3,
+        "wednesday": 3,
+        "jueves": 4,
+        "thursday": 4,
+        "viernes": 5,
+        "friday": 5,
+        "sábado": 6,
+        "sabado": 6,
+        "saturday": 6,
+    }
+    m_date = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", clean)
+    if m_cron:
+        preset = "custom"
+        custom_cron = m_cron.group(1)
+    elif "cada hora" in low or "hourly" in low or "every hour" in low:
+        preset = "hourly"
+    elif m_date:
+        preset = "once"
+        run_date = m_date.group(1)
+    elif "mañana" in low or "manana" in low or "tomorrow" in low:
+        preset = "once"
+        run_date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    elif "hoy a las" in low or "today at" in low:
+        preset = "once"
+        run_date = datetime.now().strftime("%Y-%m-%d")
+    else:
+        for wname, widx in weekdays_map.items():
+            if wname in low:
+                preset = "weekly"
+                weekday = widx
+                break
+
+    # 3. Detect hybrid node reference & offline policy
+    model_val = default_model or "auto"
+    offline_policy = "fallback"
+    if "esperar" in low or "defer" in low:
+        offline_policy = "defer"
+    elif "omitir" in low or "skip" in low:
+        offline_policy = "skip"
+
+    m_at_node = re.search(r"([A-Za-z0-9._-]+@[A-Za-z0-9_-]+)", clean)
+    if m_at_node:
+        model_val = m_at_node.group(1)
+    else:
+        for nd in load_nodes(config):
+            if not nd.enabled:
+                continue
+            if nd.slug.lower() in low or nd.name.lower() in low:
+                nd_model = nd.cached_models[0] if nd.cached_models else "auto"
+                model_val = f"{nd_model}@{nd.slug}"
+                break
+
+    # 4. Build clean title & create task on central server
+    title = clean[:64].rstrip(" .,:;")
+    if len(clean) > 64:
+        title = title.rsplit(" ", 1)[0] + "..."
+    try:
+        expr, label = build_schedule_expr(
+            preset,
+            time_hhmm=time_str,
+            weekday=weekday,
+            run_date=run_date,
+            custom_cron=custom_cron,
+        )
+        task = create_scheduled_task(
+            config,
+            title=title or "Tarea programada",
+            prompt=clean,
+            model=model_val,
+            schedule_expr=expr,
+            schedule_label=label,
+            mode="chat",
+            offline_policy=offline_policy,
+        )
+    except ValueError:
+        return None
+    get_notification_bus().publish({"event": "schedule_updated", "task_id": task.id})
+    return task

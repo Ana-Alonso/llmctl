@@ -958,16 +958,56 @@ def _send_turn(
             md_streamer.flush()
         except HttpError as exc:
             spinner.stop()
-            console.error(str(exc))
-            hint = diagnose_error(str(exc))
-            if hint:
-                console.hint(hint)
+            md_streamer.flush()
+            if content_parts:
+                console.stdout.write("\n")
+                console.stdout.flush()
+                console.warn(
+                    tr(
+                        "La llamada se cortó antes de terminar ({err}).",
+                        "Stream cut off before completion ({err}).",
+                        err=exc,
+                    )
+                )
+            else:
+                console.error(str(exc))
+                hint = diagnose_error(str(exc))
+                if hint:
+                    console.hint(hint)
+            return None
+        except (TimeoutError, OSError) as exc:
+            spinner.stop()
+            md_streamer.flush()
+            if content_parts:
+                console.stdout.write("\n")
+                console.stdout.flush()
+            console.error(
+                tr(
+                    "Se cortó la conexión con el servidor durante la respuesta ({err}).",
+                    "Connection to the server was interrupted during the response ({err}).",
+                    err=exc,
+                )
+            )
+            console.hint(
+                tr(
+                    "Comprueba que el servidor siga activo con 'llmctl status' o 'llmctl logs'.",
+                    "Check that the server is still running with 'llmctl status' or 'llmctl logs'.",
+                )
+            )
             return None
         except KeyboardInterrupt:
             spinner.stop()
             md_streamer.flush()
-            console.stdout.write("\n")
-            console.stdout.flush()
+            if not content_parts:
+                console.warn(
+                    tr(
+                        "Consulta cancelada por el usuario antes de recibir respuesta.",
+                        "Request cancelled by user before receiving a response.",
+                    )
+                )
+            else:
+                console.stdout.write("\n")
+                console.stdout.flush()
             elapsed = max(0.001, time.monotonic() - t0)
             tokens = pred_n or chunk_tokens
             return (
@@ -998,12 +1038,34 @@ def _send_turn(
             continue
         break
 
-    console.stdout.write("\n")
-    console.stdout.flush()
+    final_content = "".join(content_parts)
+    final_reasoning = "".join(reasoning_parts)
+    if not final_content.strip():
+        if final_reasoning.strip():
+            fallback_msg = tr(
+                "El modelo completó el razonamiento sin emitir una respuesta visible "
+                "(reintenta con --max-tokens más alto o usa --show-thinking para verlo).",
+                "The model finished reasoning without emitting a visible answer "
+                "(retry with a higher --max-tokens or pass --show-thinking to inspect it).",
+            )
+            console.warn(fallback_msg)
+            final_content = fallback_msg
+        else:
+            empty_msg = tr(
+                "No se recibió respuesta del servidor (la llamada terminó vacía o se cortó). "
+                "Revisa 'llmctl status' y 'llmctl logs'.",
+                "No response was received from the server (the stream ended empty or was cut). "
+                "Check 'llmctl status' and 'llmctl logs'.",
+            )
+            console.error(empty_msg)
+            return None
+    else:
+        console.stdout.write("\n")
+        console.stdout.flush()
     elapsed = max(0.001, time.monotonic() - t0)
     tokens = pred_n or chunk_tokens
     stats = TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed))
-    return "".join(content_parts), "".join(reasoning_parts), stats
+    return final_content, final_reasoning, stats
 
 
 def run_chat(

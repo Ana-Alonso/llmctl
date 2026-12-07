@@ -63,6 +63,11 @@ const state = {
   convLimit: 6,
   convTotal: 0,
   convHasMore: false,
+  pendingAssistantMode: '',
+  users: [],
+  activeUser: null,
+  nodeHierarchy: [],
+  nodeSharing: null,
   convCollapsed: false,
   convDebounce: null,
   allReports: [],
@@ -319,9 +324,26 @@ function showToast(msg, type = 'ok') {
   }, 3000);
 }
 
+const USER_HUB_VIEWS = new Set(['account', 'memory', 'models', 'nodes', 'notifications', 'privacy', 'health']);
+const SYSTEM_SUB_VIEWS = new Set(['nodes', 'notifications', 'privacy', 'health']);
+
 function switchView(view) {
   state.activeView = view;
-  for (const b of document.querySelectorAll('.nav-btn')) b.classList.toggle('active', b.dataset.view === view);
+  const inUserHub = USER_HUB_VIEWS.has(view);
+  const inSystemSub = SYSTEM_SUB_VIEWS.has(view);
+  for (const b of document.querySelectorAll('.nav-btn')) {
+    const dv = b.dataset.view;
+    let isAct = dv === view;
+    if (b.id === 'navAccount') isAct = inUserHub;
+    if (b.id === 'hubTabSystem') isAct = inSystemSub;
+    b.classList.toggle('active', isAct);
+  }
+  const hubBar = $('userHubBar');
+  if (hubBar) hubBar.style.display = inUserHub ? 'flex' : 'none';
+  const sysSub = $('userHubSystemSubbar');
+  if (sysSub) sysSub.style.display = inSystemSub ? 'flex' : 'none';
+
+  $('accountView')?.classList.toggle('active', view === 'account');
   $('chatView').classList.toggle('active', view === 'chat');
   $('modelsView').classList.toggle('active', view === 'models');
   $('scheduledView').classList.toggle('active', view === 'scheduled');
@@ -335,6 +357,7 @@ function switchView(view) {
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
+  if (view === 'account') withActivity(loadUsers);
   if (view === 'models') withActivity(loadManagedModels);
   if (view === 'health') withActivity(loadSystemHealth);
   if (view === 'scheduled') {
@@ -1007,6 +1030,12 @@ function getActiveProjectObj() {
 
 function updateTopModeIndicator() {
   const el = $('modeIndicator');
+  if (state.activeView === 'account') {
+    el.className = 'mode-indicator dr-on';
+    const uname = (state.activeUser && (state.activeUser.display_name || state.activeUser.username)) || 'Usuario';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>${escHtml(uname)}</span>`;
+    return;
+  }
   if (state.activeView === 'models') {
     el.className = 'mode-indicator dr-on';
     el.innerHTML = `${ICONS.layers}<span>Modelos locales</span>`;
@@ -1752,6 +1781,8 @@ async function sendChat(text) {
       mcpAct.appendChild(loadPill);
       setStreamPhase(`Cargando en ${memLbl}...`, 'live');
     }
+    const assistantMode = state.pendingAssistantMode || '';
+    state.pendingAssistantMode = '';
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1763,6 +1794,7 @@ async function sendChat(text) {
         ephemeral: state.tempChat,
         project_id: state.activeProjectId || '',
         conversation_id: state.currentConvId || '',
+        ...(assistantMode ? { assistant_mode: assistantMode } : {}),
         ...(state.chatTempCustom ? { temperature: state.chatTemp } : {}),
         ...(state.chatSystemPrompt.trim() ? { system_prompt: state.chatSystemPrompt.trim() } : {}),
       }),
@@ -1847,6 +1879,15 @@ async function sendChat(text) {
           if (!pill) { pill = document.createElement('span'); pill.id = pillId; mcpAct.appendChild(pill); }
           pill.className = `mcp-pill ${data.status === 'done' ? 'done' : ''}`;
           pill.innerHTML = `${data.status === 'done' ? ICONS.check : ICONS.loader}<span>MCP ${escHtml(data.server)} · ${escHtml(data.tool)}</span>`;
+          if (data.status === 'done' && data.tool === 'create_scheduled_task') {
+            loadSchedules();
+            pushAppNotification({
+              title: 'Tarea programada creada',
+              body: data.preview || 'Guardada y activa en Programado.',
+              kind: 'ok',
+              view: 'scheduled',
+            });
+          }
           scrollFeedIfPinned(pinned);
         } else if (evName === 'thinking') {
           dots.style.display = 'none';
@@ -3922,6 +3963,7 @@ async function init() {
   loadMcps();
   loadNodes();
   loadMemory();
+  loadUsers();
   connectNotificationStream();
   bindHeroQuickPrompts();
   startHeroTypewriter();
@@ -3933,13 +3975,19 @@ async function loadNodes() {
     if (!r.ok) return;
     const d = await r.json();
     state.nodes = d.nodes || [];
+    state.nodeHierarchy = d.node_hierarchy || [];
+    state.nodeSharing = d.node_sharing || null;
     state.nodeLink = d.node_link || null;
     state.centralStatus = d.central_status || null;
     state.localDataCounts = d.local_data_counts || null;
     const online = state.nodes.filter(n => n.enabled && n.last_status === 'online').length;
     if ($('nodesCount')) $('nodesCount').textContent = String(online || state.nodes.length);
+    if ($('acctQuickNodesCount')) $('acctQuickNodesCount').textContent = `${state.nodes.length} nodos`;
     renderNodeLinkStatus();
     renderCentralConnectInfo();
+    renderNodeParentSelect();
+    renderNodeHierarchy();
+    renderNodeSharingPolicy();
     renderNodes();
   } catch (_) {}
 }
@@ -4272,6 +4320,117 @@ if ($('confirmTransferNodeDataBtn')) {
   };
 }
 
+function renderNodeParentSelect() {
+  const sel = $('nodeParentSelect');
+  if (!sel) return;
+  const cur = sel.value || '';
+  sel.innerHTML = '<option value="">Servidor central (raíz)</option>';
+  for (const n of state.nodes) {
+    const opt = document.createElement('option');
+    opt.value = n.id;
+    opt.textContent = `${n.name} (@${n.slug})`;
+    sel.appendChild(opt);
+  }
+  if (cur && state.nodes.some(n => n.id === cur)) sel.value = cur;
+}
+
+function renderNodeHierarchy() {
+  const box = $('nodeHierarchyBox');
+  if (!box) return;
+  const tree = state.nodeHierarchy || [];
+  if (!tree.length) {
+    box.innerHTML = '';
+    return;
+  }
+  const lines = [];
+  const walk = (items, depth) => {
+    for (const item of items) {
+      const indent = '&nbsp;'.repeat(depth * 4);
+      const branch = depth === 0 ? '├─' : '└─';
+      const st = item.last_status === 'online' ? 'ok' : (item.last_status === 'offline' ? 'warn' : '');
+      lines.push(
+        `<div class="node-tree-line">${indent}<span>${branch}</span><strong>${escHtml(item.name)}</strong><span class="tool-badge">@${escHtml(item.slug)}</span><span class="tag-soft ${st}">${item.last_status === 'online' ? 'Online' : (item.last_status === 'offline' ? 'Offline' : 'Sin probar')}</span></div>`
+      );
+      if (item.children && item.children.length) walk(item.children, depth + 1);
+    }
+  };
+  walk(tree, 0);
+  box.innerHTML = `<div class="node-tree-card"><div class="node-tree-line"><strong>Servidor central</strong><span class="tag-soft ok">Raíz</span></div>${lines.join('')}</div>`;
+}
+
+function renderNodeSharingPolicy() {
+  const pol = state.nodeSharing || { mode: 'none', shared_scopes: ['memory', 'projects', 'skills'], shared_root: '', target_node_ids: [], spaces: [] };
+  const modeSel = $('nodeSharingModeSelect');
+  const rootInp = $('nodeSharingRootInput');
+  const badge = $('nodeSharingModeBadge');
+  const targetsField = $('nodeSharingTargetsField');
+  const targetsBox = $('nodeSharingTargetsBox');
+  const spaceNodesBox = $('sharedSpaceNodesBox');
+  const spacesList = $('sharedSpacesList');
+
+  const modeLabels = {
+    none: 'Sin compartir',
+    all: 'Compartido en todos tus nodos',
+    selected: `Compartido (${(pol.target_node_ids || []).length} nodos)`,
+  };
+  if (badge) {
+    badge.textContent = modeLabels[pol.mode] || 'Sin compartir';
+    badge.className = `tag-soft ${pol.mode === 'none' ? '' : 'ok'}`;
+  }
+  if (modeSel) modeSel.value = pol.mode || 'none';
+  if (rootInp) rootInp.value = pol.shared_root || '';
+  if ($('nodeSharingScopesBox')) {
+    const activeScopes = new Set(pol.shared_scopes || []);
+    for (const chk of $('nodeSharingScopesBox').querySelectorAll('input[type="checkbox"]')) {
+      chk.checked = activeScopes.has(chk.value);
+    }
+  }
+  if (targetsField) targetsField.style.display = (pol.mode === 'selected') ? 'flex' : 'none';
+
+  const renderNodeCheckboxes = (container, selectedIds) => {
+    if (!container) return;
+    if (!state.nodes.length) {
+      container.innerHTML = '<span style="font-size:12px;color:var(--muted);">Registra al menos un nodo para seleccionarlo aquí.</span>';
+      return;
+    }
+    const selSet = new Set(selectedIds || []);
+    container.innerHTML = state.nodes.map(n => (
+      `<label class="chk-label"><input type="checkbox" value="${escHtml(n.id)}" ${selSet.has(n.id) ? 'checked' : ''} /><span>${escHtml(n.name)} (@${escHtml(n.slug)})</span></label>`
+    )).join('');
+  };
+  renderNodeCheckboxes(targetsBox, pol.target_node_ids || []);
+  renderNodeCheckboxes(spaceNodesBox, []);
+
+  if (spacesList) {
+    const spaces = pol.spaces || [];
+    if (!spaces.length) {
+      spacesList.innerHTML = '<div style="font-size:12px;color:var(--muted);">No has creado espacios compartidos personalizados todavía.</div>';
+    } else {
+      const nodeMap = new Map(state.nodes.map(n => [n.id, `${n.name} (@${n.slug})`]));
+      spacesList.innerHTML = '';
+      for (const sp of spaces) {
+        const div = document.createElement('div');
+        div.className = 'user-row';
+        const sharedWith = (sp.node_ids && sp.node_ids.length)
+          ? sp.node_ids.map(id => nodeMap.get(id) || id).join(', ')
+          : 'Todos tus nodos';
+        div.innerHTML = `
+          <div>
+            <div style="font-weight:600;font-size:13px;">${escHtml(sp.name)}</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">Ubicación: <code>${escHtml(sp.location)}</code> · Nodos: ${escHtml(sharedWith)}${sp.description ? ` · ${escHtml(sp.description)}` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-danger sp-del-btn" title="Eliminar espacio">${ICONS.trash}</button>`;
+        div.querySelector('.sp-del-btn').onclick = async () => {
+          await fetch(`/api/users/shared-spaces/${encodeURIComponent(sp.id)}`, { method: 'DELETE' });
+          showToast('Espacio compartido eliminado');
+          await loadNodes();
+        };
+        spacesList.appendChild(div);
+      }
+    }
+  }
+}
+
 function renderNodes() {
   const box = $('nodesList');
   if (!box) return;
@@ -4280,6 +4439,7 @@ function renderNodes() {
     box.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);font-size:13px;">Aún no hay nodos híbridos registrados. Añade tu portátil o PC con GPU arriba para correr modelos pesados en local guardando todo en este servidor.</div>';
     return;
   }
+  const byId = new Map(state.nodes.map(x => [x.id, x]));
   for (const n of state.nodes) {
     const row = document.createElement('div');
     row.className = 'item-row';
@@ -4288,15 +4448,26 @@ function renderNodes() {
     const statusBadge = isOnline
       ? `<span class="tag-soft ok">Online · ${n.model_count || 0} modelos</span>`
       : (n.last_status === 'offline' ? '<span class="tag-soft warn">Offline</span>' : '<span class="tag-soft">Sin probar</span>');
+    const parentNode = n.parent_node_id ? byId.get(n.parent_node_id) : null;
+    const parentBadge = parentNode
+      ? `<span class="tag-soft" title="Sub-nodo conectado a través de otro nodo">Sub-nodo de @${escHtml(parentNode.slug)}</span>`
+      : '<span class="tag-soft">Raíz (central)</span>';
     const modelsHtml = (n.models && n.models.length)
       ? `<div class="tool-list">${n.models.map(m => `<span class="tool-badge">${escHtml(m)}@${escHtml(n.slug)}</span>`).join('')}</div>`
       : '';
+    const parentOptionsHtml = ['<option value="">Servidor central (raíz)</option>']
+      .concat(
+        state.nodes
+          .filter(other => other.id !== n.id)
+          .map(other => `<option value="${escHtml(other.id)}" ${other.id === (n.parent_node_id || '') ? 'selected' : ''}>${escHtml(other.name)} (@${escHtml(other.slug)})</option>`)
+      ).join('');
     row.innerHTML = `
       <div class="item-row-head">
         <div class="item-row-title">
           <span class="status-dot ${dotCls}"></span>
           <strong>${escHtml(n.name)}</strong>
           <span class="tool-badge">@${escHtml(n.slug)}</span>
+          ${parentBadge}
           ${statusBadge}
         </div>
         <div class="item-row-actions">
@@ -4316,6 +4487,7 @@ function renderNodes() {
         <div class="form-grid" style="margin-top:0;">
           <div class="field"><label>Alias / nombre del nodo</label><input class="clean-input node-ed-name" value="${escHtml(n.name)}" /></div>
           <div class="field"><label>URL de su API (llama-server)</label><input class="clean-input node-ed-url" value="${escHtml(n.api_url)}" /></div>
+          <div class="field"><label>Nodo padre (jerarquía)</label><select class="clean-select node-ed-parent">${parentOptionsHtml}</select></div>
           <div class="field"><label>API Key (opcional · vacío conserva actual)</label><input class="clean-input node-ed-key" type="password" placeholder="${n.has_api_key ? 'Clave guardada (vacío conserva)' : 'Sin clave (opcional)'}" /></div>
           <div class="field"><label>SSH (opcional)</label><input class="clean-input node-ed-ssh" value="${escHtml(n.ssh_target || '')}" placeholder="ej: <usuario>@<nodo>" /></div>
         </div>
@@ -4338,6 +4510,7 @@ function renderNodes() {
       const payload = {
         name: row.querySelector('.node-ed-name').value.trim(),
         api_url: row.querySelector('.node-ed-url').value.trim(),
+        parent_node_id: row.querySelector('.node-ed-parent')?.value || '',
         ssh_target: row.querySelector('.node-ed-ssh').value.trim(),
         auto_test: true,
       };
@@ -4430,12 +4603,13 @@ $('saveNodeBtn').onclick = async () => {
   const api_url = $('nodeUrlInput').value.trim();
   const api_key = $('nodeKeyInput').value.trim();
   const ssh_target = ($('nodeSshInput')?.value || '').trim();
+  const parent_node_id = ($('nodeParentSelect')?.value || '').trim();
   if (!name || !api_url) return showToast('Indica nombre y URL del nodo', 'err');
   const btn = $('saveNodeBtn');
   btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Probando...</span>`;
   const r = await fetch('/api/nodes', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, api_url, api_key, ssh_target, auto_test: true }),
+    body: JSON.stringify({ name, api_url, api_key, ssh_target, parent_node_id, auto_test: true }),
   });
   const d = await r.json();
   btn.disabled = false; btn.textContent = 'Añadir y probar';
@@ -4444,11 +4618,172 @@ $('saveNodeBtn').onclick = async () => {
   $('nodeUrlInput').value = '';
   $('nodeKeyInput').value = '';
   if ($('nodeSshInput')) $('nodeSshInput').value = '';
+  if ($('nodeParentSelect')) $('nodeParentSelect').value = '';
   const ok = d.node && d.node.last_status === 'online';
   showToast(ok ? `Nodo ${d.node.name} conectado (${d.node.model_count} modelos)` : `Nodo ${d.node.name} guardado (offline ahora)`, ok ? 'ok' : 'err');
   await loadNodes();
   await refreshConfigOnly();
 };
+
+if ($('nodeSharingModeSelect')) {
+  $('nodeSharingModeSelect').onchange = () => {
+    const tf = $('nodeSharingTargetsField');
+    if (tf) tf.style.display = $('nodeSharingModeSelect').value === 'selected' ? 'flex' : 'none';
+  };
+}
+if ($('saveNodeSharingBtn')) {
+  $('saveNodeSharingBtn').onclick = async () => {
+    const mode = $('nodeSharingModeSelect')?.value || 'none';
+    const shared_root = ($('nodeSharingRootInput')?.value || '').trim();
+    const shared_scopes = [...($('nodeSharingScopesBox')?.querySelectorAll('input[type="checkbox"]:checked') || [])].map(i => i.value);
+    const target_node_ids = [...($('nodeSharingTargetsBox')?.querySelectorAll('input[type="checkbox"]:checked') || [])].map(i => i.value);
+    const btn = $('saveNodeSharingBtn');
+    btn.disabled = true;
+    const r = await fetch('/api/users/sharing', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, shared_scopes, shared_root, target_node_ids }),
+    });
+    const d = await r.json().catch(() => ({}));
+    btn.disabled = false;
+    if (!r.ok) return showToast(d.error || 'Error guardando política', 'err');
+    state.nodeSharing = d.node_sharing || null;
+    renderNodeSharingPolicy();
+    showToast('Política de compartición entre nodos guardada', 'ok');
+  };
+}
+if ($('createSharedSpaceBtn')) {
+  $('createSharedSpaceBtn').onclick = async () => {
+    const name = ($('sharedSpaceNameInput')?.value || '').trim();
+    const location = ($('sharedSpaceLocationInput')?.value || '').trim();
+    const description = ($('sharedSpaceDescInput')?.value || '').trim();
+    const node_ids = [...($('sharedSpaceNodesBox')?.querySelectorAll('input[type="checkbox"]:checked') || [])].map(i => i.value);
+    if (!name) return showToast('Indica un nombre para el espacio compartido', 'err');
+    const r = await fetch('/api/users/shared-spaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, location, description, node_ids }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return showToast(d.error || 'Error creando espacio compartido', 'err');
+    if ($('sharedSpaceNameInput')) $('sharedSpaceNameInput').value = '';
+    if ($('sharedSpaceLocationInput')) $('sharedSpaceLocationInput').value = '';
+    if ($('sharedSpaceDescInput')) $('sharedSpaceDescInput').value = '';
+    state.nodeSharing = d.node_sharing || state.nodeSharing;
+    renderNodeSharingPolicy();
+    showToast(`Espacio compartido «${name}» creado`, 'ok');
+  };
+}
+
+async function loadUsers() {
+  try {
+    const r = await fetch('/api/users');
+    if (!r.ok) return;
+    const d = await r.json();
+    state.users = d.users || [];
+    state.activeUser = d.active_user || null;
+    const uname = (state.activeUser && (state.activeUser.display_name || state.activeUser.username)) || 'Usuario';
+    if ($('sidebarUserLabel')) $('sidebarUserLabel').textContent = state.users.length > 1 ? uname : 'Usuario';
+    if ($('usersNavCount')) $('usersNavCount').textContent = String(state.users.length || 1);
+    if ($('accountActiveBadge')) $('accountActiveBadge').textContent = `Usuario activo: ${uname}`;
+    if ($('acctQuickMemCount') && $('memoryCount')) $('acctQuickMemCount').textContent = `${$('memoryCount').textContent} recuerdos`;
+    if ($('acctQuickModelsCount') && $('modelsNavCount')) $('acctQuickModelsCount').textContent = `${$('modelsNavCount').textContent} modelos`;
+    if ($('acctQuickNodesCount')) $('acctQuickNodesCount').textContent = `${(state.nodes || []).length} nodos`;
+    renderUsersView();
+  } catch (_) {}
+}
+
+function renderUsersView() {
+  const list = $('usersList');
+  if (!list) return;
+  list.innerHTML = '';
+  const activeId = (state.activeUser && state.activeUser.id) || 'default';
+  for (const u of state.users) {
+    const isAct = u.id === activeId;
+    const row = document.createElement('div');
+    row.className = `user-row ${isAct ? 'is-active' : ''}`;
+    row.innerHTML = `
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong>${escHtml(u.display_name || u.username)}</strong>
+          <span class="tool-badge">@${escHtml(u.username)}</span>
+          <span class="tag-soft ${u.role === 'admin' ? 'ok' : ''}">${u.role === 'admin' ? 'Admin' : 'Miembro'}</span>
+          ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">
+          Espacio privado aislado · Compartición entre sus nodos: <strong>${escHtml((u.node_sharing && u.node_sharing.mode) || 'none')}</strong>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        ${!isAct ? '<button type="button" class="btn btn-sm btn-primary user-switch-btn">Cambiar a este usuario</button>' : ''}
+        ${u.id !== 'default' ? `<button type="button" class="btn btn-sm btn-danger user-del-btn" title="Eliminar usuario">${ICONS.trash}</button>` : ''}
+      </div>`;
+    const swBtn = row.querySelector('.user-switch-btn');
+    if (swBtn) {
+      swBtn.onclick = async () => {
+        const r = await fetch('/api/users/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: u.id }),
+        });
+        if (!r.ok) return showToast('No se pudo cambiar de usuario', 'err');
+        showToast(`Espacio cambiado a ${u.display_name || u.username} (datos aislados)`, 'ok');
+        state.messages = [];
+        state.currentConvId = null;
+        await Promise.all([
+          loadUsers(),
+          loadProjects(),
+          loadConversations(),
+          loadSchedules(),
+          loadMcps(),
+          loadNodes(),
+          loadMemory(),
+          refreshConfigOnly(),
+        ]);
+      };
+    }
+    const delBtn = row.querySelector('.user-del-btn');
+    if (delBtn) {
+      delBtn.onclick = async () => {
+        if (!await uiConfirm(`¿Eliminar el usuario «${u.display_name || u.username}» y sus datos aislados?`, { title: 'Eliminar usuario', confirmLabel: 'Eliminar', danger: true })) return;
+        const r = await fetch(`/api/users/${encodeURIComponent(u.id)}?purge_data=1`, { method: 'DELETE' });
+        if (!r.ok) {
+          const ed = await r.json().catch(() => ({}));
+          return showToast(ed.error || 'No se pudo eliminar', 'err');
+        }
+        showToast('Usuario eliminado');
+        await loadUsers();
+      };
+    }
+    list.appendChild(row);
+  }
+}
+
+for (const jc of document.querySelectorAll('.user-hub-quick-card[data-jump-view]')) {
+  jc.onclick = () => {
+    const v = jc.dataset.jumpView;
+    if (v) switchView(v);
+  };
+}
+if ($('createUserBtn')) {
+  $('createUserBtn').onclick = async () => {
+    const username = ($('newUserUsername')?.value || '').trim();
+    const display_name = ($('newUserDisplayName')?.value || '').trim();
+    const role = $('newUserRole')?.value || 'member';
+    if (!username) return showToast('Indica un nombre de usuario', 'err');
+    const r = await fetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, display_name, role }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return showToast(d.error || 'No se pudo crear el usuario', 'err');
+    if ($('newUserUsername')) $('newUserUsername').value = '';
+    if ($('newUserDisplayName')) $('newUserDisplayName').value = '';
+    showToast(`Usuario «${d.user.display_name}» creado con espacio aislado`, 'ok');
+    await loadUsers();
+  };
+}
 
 $('exportDataBtn').onclick = async () => {
   const res = await fetch('/api/privacy/export');
@@ -5994,7 +6329,6 @@ function renderSchedChatLog() {
 async function sendSchedChatMessage() {
   if (schedChatBusy) return;
   const inp = $('schedChatInput');
-  const sendBtn = $('schedChatSendBtn');
   if (!inp) return;
   const text = inp.value.trim();
   if (!text) return;
@@ -6002,73 +6336,12 @@ async function sendSchedChatMessage() {
   if (!model) return showToast('Selecciona o añade un modelo primero', 'err');
 
   inp.value = '';
-  schedChatMessages.push({ role: 'user', content: text });
-  const assistantMsg = { role: 'assistant', content: 'Pensando...' };
-  schedChatMessages.push(assistantMsg);
-  renderSchedChatLog();
-
-  schedChatBusy = true;
-  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Enviando...'; }
-  let acc = '';
-  let createdSomething = false;
-  try {
-    const r = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages: schedChatMessages.slice(0, -1),
-        ephemeral: true,
-        assistant_mode: 'schedule_builder',
-      }),
-    });
-    if (!r.ok) {
-      const ed = await r.json().catch(() => ({}));
-      assistantMsg.content = `⚠️ ${ed.error || r.statusText || 'Error en el asistente'}`;
-      renderSchedChatLog();
-      return;
-    }
-    const reader = r.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const parts = buf.split('\n\n'); buf = parts.pop() || '';
-      for (const blk of parts) {
-        const evLine = blk.split('\n').find(l => l.startsWith('event:'));
-        const dtLine = blk.split('\n').find(l => l.startsWith('data:'));
-        if (!evLine || !dtLine) continue;
-        const evName = evLine.slice(6).trim();
-        const data = JSON.parse(dtLine.slice(5).trim());
-        if (evName === 'token') {
-          acc += data.text || '';
-          assistantMsg.content = acc;
-          renderSchedChatLog();
-        } else if (evName === 'tool' && data.status === 'done') {
-          createdSomething = true;
-        } else if (evName === 'error') {
-          assistantMsg.content = `⚠️ ${data.message || 'Error en la ejecución'}`;
-          renderSchedChatLog();
-        }
-      }
-    }
-    if (!splitThinkBlocks(acc).body) {
-      assistantMsg.content = '⚠️ El modelo no devolvió respuesta visible. Inténtalo de nuevo.';
-      renderSchedChatLog();
-    }
-    if (createdSomething) {
-      await loadSchedules();
-      showToast('Tarea programada guardada en el servidor central', 'ok');
-    }
-  } catch (_) {
-    assistantMsg.content = '⚠️ Se ha interrumpido la ejecución.';
-    renderSchedChatLog();
-  } finally {
-    schedChatBusy = false;
-    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Enviar'; }
-  }
+  state.selectedModel = model;
+  resetToEmptyState({ keepProject: false });
+  state.pendingAssistantMode = 'schedule_builder';
+  showToast('Abriendo nueva conversación para crear tu tarea programada...', 'ok');
+  await sendChat(text);
+  await loadSchedules();
 }
 
 if ($('schedChatSendBtn')) $('schedChatSendBtn').onclick = () => sendSchedChatMessage();

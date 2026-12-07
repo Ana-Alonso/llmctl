@@ -28,10 +28,12 @@ from typing import Any
 from llmctl import __version__
 from llmctl.assistant_tools import (
     BUILTIN_ASSISTANT_FN_NAMES,
+    CREATE_TASK_FN,
     assistant_tools_system_hint,
     build_builtin_assistant_tools,
     build_schedule_builder_system_prompt,
     execute_builtin_assistant_tool,
+    fallback_create_scheduled_task_from_text,
     should_enable_assistant_tools,
 )
 from llmctl.attachments import (
@@ -116,6 +118,7 @@ from llmctl.nodes import (
     NodeDuplicateError,
     NodeLinkConfig,
     build_central_connect_info,
+    build_node_hierarchy,
     clear_node_link,
     collect_hybrid_models,
     delete_node,
@@ -208,6 +211,18 @@ from llmctl.user_context import (
     load_user_memory,
     parse_learn_command,
     set_user_memory_enabled,
+)
+from llmctl.users import (
+    VALID_SHARED_SCOPES,
+    add_user_shared_space,
+    config_for_user,
+    create_user,
+    delete_user,
+    delete_user_shared_space,
+    get_user,
+    list_users,
+    resolve_active_user_id,
+    update_user_sharing_policy,
 )
 from llmctl.web_models import (
     add_preset_from_web,
@@ -603,6 +618,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return st[len("llmctl_session=") :].strip()
             return ""
 
+        def _extract_user_cookie(self) -> str:
+            raw_cookie = self.headers.get("Cookie") or ""
+            for part in raw_cookie.split(";"):
+                st = part.strip()
+                if st.startswith("llmctl_user="):
+                    return urllib.parse.unquote(st[len("llmctl_user=") :].strip())
+            return ""
+
+        def _active_user_id(self) -> str:
+            hdr_uid = (self.headers.get("X-LLMCTL-User") or "").strip()
+            raw_uid = hdr_uid or self._extract_user_cookie()
+            return resolve_active_user_id(state.config, raw_uid)
+
+        def _user_config(self) -> AppConfig:
+            return config_for_user(state.config, self._active_user_id())
+
         def _is_authenticated(self) -> bool:
             if not state.login_required():
                 return True
@@ -762,11 +793,43 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             body = self._read_json_body()
             if body is None:
                 return
+            ucfg = self._user_config()
+            if path == "/api/users/sharing":
+                uid = self._active_user_id()
+                try:
+                    updated_u = update_user_sharing_policy(
+                        state.config,
+                        uid,
+                        mode=str(body["mode"]) if "mode" in body else None,
+                        shared_scopes=(
+                            [str(s) for s in body["shared_scopes"]]
+                            if isinstance(body.get("shared_scopes"), list)
+                            else None
+                        ),
+                        shared_root=str(body["shared_root"]) if "shared_root" in body else None,
+                        target_node_ids=(
+                            [str(n) for n in body["target_node_ids"]]
+                            if isinstance(body.get("target_node_ids"), list)
+                            else None
+                        ),
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("nodes_updated", user_id=updated_u.id)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "user": updated_u.to_dict(),
+                        "node_sharing": updated_u.node_sharing.to_dict(),
+                    },
+                )
+                return
             m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
             if m_conv_put:
                 new_title = str(body.get("title") or "").strip()
                 try:
-                    renamed = rename_web_conversation(state.config, m_conv_put.group(1), new_title)
+                    renamed = rename_web_conversation(ucfg, m_conv_put.group(1), new_title)
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -789,7 +852,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 try:
                     raw_port = body.get("ssh_port")
                     saved_node, old_slug, new_slug = update_node(
-                        state.config,
+                        ucfg,
                         node_ref,
                         name=str(body["name"]) if "name" in body else None,
                         api_url=(
@@ -801,11 +864,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         clear_api_key=bool(body.get("clear_api_key", False)),
                         ssh_target=str(body["ssh_target"]) if "ssh_target" in body else None,
                         ssh_port=int(raw_port) if raw_port not in (None, "") else None,
+                        parent_node_id=(
+                            str(body["parent_node_id"]) if "parent_node_id" in body else None
+                        ),
+                        shared_scopes=(
+                            [str(s) for s in body["shared_scopes"]]
+                            if isinstance(body.get("shared_scopes"), list)
+                            else None
+                        ),
                     )
                     if old_slug != new_slug:
-                        rename_node_slug_in_schedules(state.config, old_slug, new_slug)
+                        rename_node_slug_in_schedules(ucfg, old_slug, new_slug)
                     if body.get("auto_test", True):
-                        saved_node = test_and_refresh_node(state.config, saved_node.id)
+                        saved_node = test_and_refresh_node(ucfg, saved_node.id)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
                     return
@@ -1023,7 +1094,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     and used_gb > 0
                 ):
                     vram_map[loaded_aliases[0]] = round(float(used_gb), 2)
-                hybrid_models, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
+                ucfg = self._user_config()
+                active_uid = self._active_user_id()
+                all_users = list_users(state.config)
+                active_u = get_user(state.config, active_uid) or all_users[0]
+                hybrid_models, node_summaries = collect_hybrid_models(ucfg, timeout=1.5)
                 all_models: list[dict[str, object]] = []
                 for m in models:
                     md = m.to_dict()
@@ -1068,35 +1143,53 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             if (nl := load_node_link(state.config)) is not None
                             else None
                         ),
+                        "active_user": active_u.to_dict(),
+                        "users_count": len(all_users),
                     },
                 )
                 return
 
+            if path == "/api/users":
+                active_uid = self._active_user_id()
+                users_list = list_users(state.config)
+                active_u = get_user(state.config, active_uid) or users_list[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "active_user_id": active_u.id,
+                        "active_user": active_u.to_dict(),
+                        "users": [u.to_dict() for u in users_list],
+                        "valid_scopes": list(VALID_SHARED_SCOPES),
+                    },
+                )
+                return
+
+            ucfg = self._user_config()
             if path == "/api/schedules":
-                tasks = list_scheduled_tasks(state.config)
+                tasks = list_scheduled_tasks(ucfg)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "tasks": [t.to_dict() for t in tasks],
                         "suggestions": SUGGESTED_TASK_TEMPLATES,
-                        "storage_path": str(schedules_db_path(state.config)),
-                        "clock": get_clock_settings(state.config),
+                        "storage_path": str(schedules_db_path(ucfg)),
+                        "clock": get_clock_settings(ucfg),
                     },
                 )
                 return
 
             if path == "/api/schedules/clock":
-                self._send_json(HTTPStatus.OK, {"clock": get_clock_settings(state.config)})
+                self._send_json(HTTPStatus.OK, {"clock": get_clock_settings(ucfg)})
                 return
 
             m_sruns = re.match(r"^/api/schedules/(\d+)/runs$", path)
             if m_sruns:
-                runs = list_scheduled_runs(state.config, int(m_sruns.group(1)))
+                runs = list_scheduled_runs(ucfg, int(m_sruns.group(1)))
                 self._send_json(HTTPStatus.OK, {"runs": [r.to_dict() for r in runs]})
                 return
 
             if path == "/api/mcps":
-                servers = load_mcp_servers(state.config)
+                servers = load_mcp_servers(ucfg)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1122,16 +1215,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes":
-                _, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
+                raw_nodes = load_nodes(ucfg)
+                _, node_summaries = collect_hybrid_models(ucfg, timeout=1.5)
                 if not node_summaries:
-                    node_summaries = [n.to_public_dict() for n in load_nodes(state.config)]
+                    node_summaries = [n.to_public_dict() for n in raw_nodes]
                 cur_link = load_node_link(state.config)
                 central_status = probe_central_server(cur_link) if cur_link is not None else None
-                inv_counts = get_data_inventory(state.config).get("counts", {})
+                inv_counts = get_data_inventory(ucfg).get("counts", {})
+                active_u = get_user(state.config, self._active_user_id())
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "nodes": node_summaries,
+                        "node_hierarchy": build_node_hierarchy(raw_nodes),
+                        "node_sharing": (
+                            active_u.node_sharing.to_dict() if active_u is not None else {}
+                        ),
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
                         "central_status": central_status,
                         "local_data_counts": inv_counts,
@@ -1142,7 +1241,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/node-link":
                 cur_link = load_node_link(state.config)
                 central_status = probe_central_server(cur_link) if cur_link is not None else None
-                inv_counts = get_data_inventory(state.config).get("counts", {})
+                inv_counts = get_data_inventory(ucfg).get("counts", {})
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1162,7 +1261,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     lim = 25
                 mcp_roots = [
                     Path(a)
-                    for srv in load_mcp_servers(state.config)
+                    for srv in load_mcp_servers(ucfg)
                     if srv.transport == "stdio"
                     for a in srv.args
                     if a.startswith(("/", "~"))
@@ -1174,18 +1273,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/memory":
-                mem = load_user_memory(state.config)
+                mem = load_user_memory(ucfg)
                 self._send_json(HTTPStatus.OK, mem.to_dict())
                 return
 
             if path == "/api/rag/stats":
                 from llmctl.rag import get_rag_stats
 
-                self._send_json(HTTPStatus.OK, get_rag_stats(state.config))
+                self._send_json(HTTPStatus.OK, get_rag_stats(ucfg))
                 return
 
             if path == "/api/projects":
-                projects = list_projects(state.config)
+                projects = list_projects(ucfg)
                 self._send_json(
                     HTTPStatus.OK,
                     {"projects": [p.to_dict() for p in projects]},
@@ -1194,11 +1293,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_proj = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", path)
             if m_proj:
-                proj = get_project(state.config, m_proj.group(1))
+                proj = get_project(ucfg, m_proj.group(1))
                 if proj is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Project not found"})
                     return
-                convs = list_web_conversations(state.config, limit=100, project_id=proj.id)
+                convs = list_web_conversations(ucfg, limit=100, project_id=proj.id)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1220,7 +1319,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     limit, offset = 30, 0
                 if q_term:
                     items, total = search_web_conversations_rag(
-                        state.config,
+                        ucfg,
                         q_term,
                         limit=limit,
                         offset=offset,
@@ -1238,13 +1337,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 convs = list_web_conversations(
-                    state.config,
+                    ucfg,
                     limit=limit,
                     offset=offset,
                     search=None,
                     project_id=proj_filter,
                 )
-                total = count_web_conversations(state.config, search=None, project_id=proj_filter)
+                total = count_web_conversations(ucfg, search=None, project_id=proj_filter)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1259,7 +1358,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_conv = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
             if m_conv:
-                conv = get_web_conversation(state.config, m_conv.group(1))
+                conv = get_web_conversation(ucfg, m_conv.group(1))
                 if conv is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Conversation not found"})
                     return
@@ -1267,7 +1366,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/privacy/inventory":
-                self._send_json(HTTPStatus.OK, get_data_inventory(state.config))
+                self._send_json(HTTPStatus.OK, get_data_inventory(ucfg))
                 return
 
             if path == "/api/privacy/export":
@@ -1276,7 +1375,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     "true",
                     "yes",
                 }
-                zip_bytes = export_user_data_zip(state.config, include_secrets=inc_sec)
+                zip_bytes = export_user_data_zip(ucfg, include_secrets=inc_sec)
                 self._send_bytes(
                     HTTPStatus.OK,
                     zip_bytes,
@@ -1288,12 +1387,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/notifications/config":
-                ns = load_notification_settings(state.config)
+                ns = load_notification_settings(ucfg)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "notifications": ns.to_public_dict(),
-                        "telegram_status": get_active_telegram_status(state.config),
+                        "telegram_status": get_active_telegram_status(ucfg),
                     },
                 )
                 return
@@ -1495,9 +1594,34 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             if not self._require_auth(parsed.path):
                 return
+            ucfg = self._user_config()
             if parsed.path == "/api/node-link":
                 removed = clear_node_link(state.config)
                 publish_live_event("nodes_updated")
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_space_del = re.match(r"^/api/users/shared-spaces/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_space_del:
+                removed = delete_user_shared_space(
+                    state.config, self._active_user_id(), m_space_del.group(1)
+                )
+                if removed:
+                    publish_live_event("nodes_updated")
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_user_del = re.match(r"^/api/users/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_user_del:
+                qs_del = urllib.parse.parse_qs(parsed.query)
+                purge_flag = (qs_del.get("purge_data", ["0"])[0] or "").lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                try:
+                    removed = delete_user(state.config, m_user_del.group(1), purge_data=purge_flag)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
@@ -1508,7 +1632,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_cmd = re.match(r"^/api/commands/([A-Za-z0-9_-]+)$", parsed.path)
             if m_cmd:
                 name = urllib.parse.unquote(m_cmd.group(1))
-                removed = delete_custom_slash_command(state.config, name)
+                removed = delete_custom_slash_command(ucfg, name)
                 if not removed:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Comando no encontrado"})
                     return
@@ -1517,29 +1641,29 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
             if m_srun_del:
-                removed = delete_scheduled_run(state.config, int(m_srun_del.group(1)))
+                removed = delete_scheduled_run(ucfg, int(m_srun_del.group(1)))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_sruns_clr = re.match(r"^/api/schedules/(\d+)/runs$", parsed.path)
             if m_sruns_clr:
-                cleared = clear_scheduled_runs(state.config, int(m_sruns_clr.group(1)))
+                cleared = clear_scheduled_runs(ucfg, int(m_sruns_clr.group(1)))
                 self._send_json(HTTPStatus.OK, {"deleted_count": cleared})
                 return
             m_sched = re.match(r"^/api/schedules/(\d+)$", parsed.path)
             if m_sched:
-                removed = delete_scheduled_task(state.config, int(m_sched.group(1)))
+                removed = delete_scheduled_task(ucfg, int(m_sched.group(1)))
                 if removed:
                     publish_live_event("schedule_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             if parsed.path == "/api/memory":
-                cleared = clear_user_memory(state.config)
+                cleared = clear_user_memory(ucfg)
                 publish_live_event("memory_updated", added=0)
                 self._send_json(HTTPStatus.OK, {"cleared": cleared})
                 return
             m_mem = re.match(r"^/api/memory/facts/([A-Za-z0-9_-]+)$", parsed.path)
             if m_mem:
-                removed = delete_user_fact(state.config, m_mem.group(1))
+                removed = delete_user_fact(ucfg, m_mem.group(1))
                 if removed:
                     publish_live_event("memory_updated", added=0)
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
@@ -1548,16 +1672,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 r"^/api/projects/([A-Za-z0-9_-]+)/files/([A-Za-z0-9_-]+)$", parsed.path
             )
             if m_pfile_del:
-                removed = delete_project_file(
-                    state.config, m_pfile_del.group(1), m_pfile_del.group(2)
-                )
+                removed = delete_project_file(ucfg, m_pfile_del.group(1), m_pfile_del.group(2))
                 if removed:
                     publish_live_event("projects_updated", project_id=m_pfile_del.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_proj_del = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", parsed.path)
             if m_proj_del:
-                removed = delete_project(state.config, m_proj_del.group(1))
+                removed = delete_project(ucfg, m_proj_del.group(1))
                 if removed:
                     publish_live_event("projects_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
@@ -1575,21 +1697,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", parsed.path)
             if m_mcp:
-                removed = delete_mcp_server(state.config, m_mcp.group(1))
+                removed = delete_mcp_server(ucfg, m_mcp.group(1))
                 if removed:
                     publish_live_event("mcp_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_node = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)$", parsed.path)
             if m_node:
-                removed = delete_node(state.config, m_node.group(1))
+                removed = delete_node(ucfg, m_node.group(1))
                 if removed:
                     publish_live_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_conv = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", parsed.path)
             if m_conv:
-                removed = delete_web_conversation(state.config, m_conv.group(1))
+                removed = delete_web_conversation(ucfg, m_conv.group(1))
                 if removed:
                     publish_live_event("conversations_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
@@ -2010,6 +2132,71 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._handle_research_start(body)
                 return
 
+            ucfg = self._user_config()
+            if path == "/api/users":
+                try:
+                    acc = create_user(
+                        state.config,
+                        username=str(body.get("username") or ""),
+                        display_name=str(body.get("display_name") or ""),
+                        role=str(body.get("role") or "member"),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                self._send_json(HTTPStatus.CREATED, {"user": acc.to_dict()})
+                return
+
+            if path == "/api/users/switch":
+                req_uid = str(body.get("user_id") or body.get("username") or "").strip()
+                target_u = get_user(state.config, req_uid)
+                if target_u is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Usuario no encontrado."})
+                    return
+                cookie_val = (
+                    f"llmctl_user={urllib.parse.quote(target_u.id)}; Path=/; HttpOnly; SameSite=Lax"
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"active_user_id": target_u.id, "active_user": target_u.to_dict()},
+                    extra_headers={"Set-Cookie": cookie_val},
+                )
+                return
+
+            if path == "/api/users/shared-spaces":
+                uid = self._active_user_id()
+                raw_scopes = body.get("scopes")
+                raw_nodes = body.get("node_ids")
+                try:
+                    sp = add_user_shared_space(
+                        state.config,
+                        uid,
+                        name=str(body.get("name") or ""),
+                        location=str(body.get("location") or ""),
+                        scopes=(
+                            [str(s) for s in raw_scopes] if isinstance(raw_scopes, list) else None
+                        ),
+                        node_ids=(
+                            [str(n) for n in raw_nodes] if isinstance(raw_nodes, list) else None
+                        ),
+                        description=str(body.get("description") or ""),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                updated_u = get_user(state.config, uid)
+                publish_live_event("nodes_updated", user_id=uid)
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {
+                        "space": sp.to_dict(),
+                        "node_sharing": (
+                            updated_u.node_sharing.to_dict() if updated_u is not None else {}
+                        ),
+                    },
+                )
+                return
+
             if path == "/api/schedules":
                 self._handle_schedule_create(body)
                 return
@@ -2020,7 +2207,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 target_iso = body.get("target_iso")
                 try:
                     updated_clock = save_clock_settings(
-                        state.config,
+                        ucfg,
                         timezone=str(tz_val) if tz_val is not None else None,
                         offset_minutes=(int(off_val) if off_val is not None else None),
                         target_iso=(str(target_iso) if target_iso is not None else None),
@@ -2035,7 +2222,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_stog = re.match(r"^/api/schedules/(\d+)/toggle$", path)
             if m_stog:
                 updated = toggle_scheduled_task(
-                    state.config, int(m_stog.group(1)), bool(body.get("enabled", True))
+                    ucfg, int(m_stog.group(1)), bool(body.get("enabled", True))
                 )
                 if updated is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Task not found"})
@@ -2047,7 +2234,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_srun = re.match(r"^/api/schedules/(\d+)/run$", path)
             if m_srun:
                 try:
-                    run_res = execute_scheduled_task(state.config, int(m_srun.group(1)))
+                    run_res = execute_scheduled_task(ucfg, int(m_srun.group(1)))
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -2060,7 +2247,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing messages list"})
                     return
                 saved_conv = save_web_conversation(
-                    state.config,
+                    ucfg,
                     conv_id=str(body.get("id") or "").strip() or None,
                     title=str(body.get("title") or "").strip() or "Conversación",
                     model=str(body.get("model") or state.default_model).strip(),
@@ -2075,7 +2262,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/memory/toggle":
-                store = set_user_memory_enabled(state.config, bool(body.get("enabled", True)))
+                store = set_user_memory_enabled(ucfg, bool(body.get("enabled", True)))
                 publish_live_event("memory_updated", added=0)
                 self._send_json(HTTPStatus.OK, store.to_dict())
                 return
@@ -2084,7 +2271,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 from llmctl.rag import reindex_workspace_rag
 
                 stats = reindex_workspace_rag(
-                    state.config, compute_embeddings=bool(body.get("embeddings", False))
+                    ucfg, compute_embeddings=bool(body.get("embeddings", False))
                 )
                 self._send_json(HTTPStatus.OK, {"ok": True, **stats})
                 return
@@ -2092,7 +2279,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/memory/facts":
                 fact_txt = str(body.get("text") or "").strip()
                 fact_cat = str(body.get("category") or "contexto").strip()
-                fact = add_user_fact(state.config, fact_txt, category=fact_cat)
+                fact = add_user_fact(ucfg, fact_txt, category=fact_cat)
                 if fact is None:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
@@ -2106,7 +2293,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/projects":
                 try:
                     proj = create_project(
-                        state.config,
+                        ucfg,
                         name=str(body.get("name") or ""),
                         description=str(body.get("description") or ""),
                         instructions=str(body.get("instructions") or ""),
@@ -2122,7 +2309,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_proj_upd = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", path)
             if m_proj_upd:
                 updated_proj = update_project(
-                    state.config,
+                    ucfg,
                     m_proj_upd.group(1),
                     name=body.get("name") if "name" in body else None,
                     description=body.get("description") if "description" in body else None,
@@ -2145,7 +2332,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     content_b64 = content_b64.split(",", 1)[1]
                 try:
                     raw_zip = base64.b64decode(content_b64, validate=True)
-                    imported = import_user_data_zip(state.config, raw_zip)
+                    imported = import_user_data_zip(ucfg, raw_zip)
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -2160,7 +2347,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 try:
-                    res = purge_user_data(state.config, [str(s) for s in scopes])
+                    res = purge_user_data(ucfg, [str(s) for s in scopes])
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -2169,7 +2356,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/notifications/config":
                 try:
-                    updated_ns = save_notification_settings(state.config, body)
+                    updated_ns = save_notification_settings(ucfg, body)
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -2177,13 +2364,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {
                         "notifications": updated_ns.to_public_dict(),
-                        "telegram_status": get_active_telegram_status(state.config),
+                        "telegram_status": get_active_telegram_status(ucfg),
                     },
                 )
                 return
 
             if path == "/api/notifications/telegram/detect":
-                ns = load_notification_settings(state.config)
+                ns = load_notification_settings(ucfg)
                 tok = str(body.get("telegram_bot_token") or "").strip() or ns.telegram_bot_token
                 clear_wh = bool(body.get("clear_webhook", True))
                 res = inspect_telegram_bot(tok, clear_webhook=clear_wh)
@@ -2195,7 +2382,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/notifications/test":
                 channel = str(body.get("channel") or "").strip().lower()
-                ns = load_notification_settings(state.config)
+                ns = load_notification_settings(ucfg)
                 if channel == "telegram":
                     tok = str(body.get("telegram_bot_token") or "").strip() or ns.telegram_bot_token
                     cid = str(body.get("telegram_chat_id") or "").strip() or ns.telegram_chat_id
@@ -2247,7 +2434,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_mtest = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)/test$", path)
             if m_mtest:
                 try:
-                    srv_res = test_and_discover_mcp(state.config, m_mtest.group(1))
+                    srv_res = test_and_discover_mcp(ucfg, m_mtest.group(1))
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -2257,9 +2444,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_mtog = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)/toggle$", path)
             if m_mtog:
-                srv_t = toggle_mcp_server(
-                    state.config, m_mtog.group(1), bool(body.get("enabled", True))
-                )
+                srv_t = toggle_mcp_server(ucfg, m_mtog.group(1), bool(body.get("enabled", True)))
                 if srv_t is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "MCP server not found"})
                     return
@@ -2271,7 +2456,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_mpaths:
                 raw_paths = body.get("paths") or body.get("path") or ""
                 try:
-                    srv_p = add_mcp_paths(state.config, m_mpaths.group(1), raw_paths)
+                    srv_p = add_mcp_paths(ucfg, m_mpaths.group(1), raw_paths)
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -2279,7 +2464,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "MCP server not found"})
                     return
                 if body.get("auto_connect", True):
-                    srv_p = test_and_discover_mcp(state.config, srv_p.id)
+                    srv_p = test_and_discover_mcp(ucfg, srv_p.id)
                 self._send_json(HTTPStatus.OK, {"server": srv_p.to_public_dict()})
                 return
 
@@ -2336,6 +2521,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes":
+                raw_scopes = body.get("shared_scopes")
                 node_obj = InferenceNode(
                     id=str(body.get("id") or "").strip() or f"node_{uuid.uuid4().hex[:8]}",
                     name=str(body.get("name") or "").strip(),
@@ -2344,11 +2530,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     enabled=bool(body.get("enabled", True)),
                     ssh_target=str(body.get("ssh_target") or "").strip(),
                     ssh_port=int(body.get("ssh_port") or 22),
+                    parent_node_id=str(body.get("parent_node_id") or "").strip(),
+                    owner_user_id=self._active_user_id(),
+                    can_host_subnodes=bool(body.get("can_host_subnodes", True)),
+                    shared_scopes=(
+                        [str(s).strip().lower() for s in raw_scopes if str(s).strip()]
+                        if isinstance(raw_scopes, list)
+                        else []
+                    ),
                 )
                 try:
-                    saved_node = save_node(state.config, node_obj)
+                    saved_node = save_node(ucfg, node_obj)
                     if body.get("auto_test", True):
-                        saved_node = test_and_refresh_node(state.config, saved_node.id)
+                        saved_node = test_and_refresh_node(ucfg, saved_node.id)
                 except NodeDuplicateError as exc:
                     self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                     return
@@ -2362,7 +2556,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_ntest = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)/test$", path)
             if m_ntest:
                 try:
-                    node_res = test_and_refresh_node(state.config, m_ntest.group(1))
+                    node_res = test_and_refresh_node(ucfg, m_ntest.group(1))
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -2372,7 +2566,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_ntog = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)/toggle$", path)
             if m_ntog:
-                node_t = toggle_node(state.config, m_ntog.group(1), bool(body.get("enabled", True)))
+                node_t = toggle_node(ucfg, m_ntog.group(1), bool(body.get("enabled", True)))
                 if node_t is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Node not found"})
                     return
@@ -2410,6 +2604,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             )
 
         def _handle_chat_stream(self, body: dict[str, Any]) -> None:
+            ucfg = self._user_config()
             model = str(body.get("model") or state.default_model).strip()
             raw_messages = body.get("messages")
             att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
@@ -2432,13 +2627,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     break
 
             # Direct `/learn [text]` command to save user context from Web UI chat
-            infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, model)
+            infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, model)
             is_learn, learn_cat, learn_text = parse_learn_command(last_user_plain)
             if is_learn:
                 self._send_sse_headers()
                 if learn_text:
                     saved_fact = add_user_fact(
-                        state.config,
+                        ucfg,
                         learn_text,
                         category=learn_cat,
                         source_conv_id="" if ephemeral else conv_id,
@@ -2524,7 +2719,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     if m.get("alias")
                 ]
                 node_model_refs: list[str] = []
-                for nd in load_nodes(state.config):
+                for nd in load_nodes(ucfg):
                     if not nd.enabled:
                         continue
                     node_model_refs.extend(f"{cm}@{nd.slug}" for cm in nd.cached_models[:6])
@@ -2533,19 +2728,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         active_model=model,
                         local_models=local_aliases,
                         node_models=node_model_refs,
-                        now_label=format_clock_context(state.config),
+                        now_label=format_clock_context(ucfg),
                     )
                 )
             elif (
                 not ephemeral or project_id or custom_sys or should_enable_assistant_tools(messages)
             ):
                 sys_blocks.append(_CHAT_QUALITY_SYSTEM_PROMPT)
-                sys_blocks.append(format_clock_context(state.config))
+                sys_blocks.append(format_clock_context(ucfg))
             if custom_sys:
                 sys_blocks.append(custom_sys[:4000])
             if project_id:
                 proj_ctx = build_project_context_prompt(
-                    state.config,
+                    ucfg,
                     project_id,
                     exclude_conv_id=conv_id,
                     query=last_user_plain,
@@ -2555,7 +2750,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     sys_blocks.append(proj_ctx)
             if not ephemeral:
                 user_ctx = build_user_context_prompt(
-                    state.config,
+                    ucfg,
                     query=last_user_plain,
                     max_tokens=ctx_budget.system_tokens,
                 )
@@ -2605,7 +2800,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             # Expand user-defined custom `/` slash command if matched
             matched_custom_cmd, expanded_custom_prompt = expand_custom_slash_command(
-                state.config, last_user_plain
+                ucfg, last_user_plain
             )
             if matched_custom_cmd is not None:
                 for m in reversed(messages):
@@ -2616,7 +2811,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 last_user_plain = expanded_custom_prompt
 
             use_mcps = bool(body.get("use_mcps", True))
-            mcp_servers = load_mcp_servers(state.config) if use_mcps else []
+            mcp_servers = load_mcp_servers(ucfg) if use_mcps else []
             slash_srv, slash_tool, slash_rest = parse_slash_mcp_command(
                 last_user_plain, mcp_servers
             )
@@ -2722,6 +2917,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 full_reply_parts: list[str] = []
                 saw_thinking = False
                 executed_tools = False
+                created_schedule_via_tool = False
                 max_rounds = 5 if mcp_tools else 1
                 for round_idx in range(max_rounds):
                     if client_disconnected:
@@ -2846,12 +3042,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 and not self._client_is_loopback()
                             )
                             tool_out = execute_builtin_assistant_tool(
-                                state.config,
+                                ucfg,
                                 fn_name,
                                 parsed_args,
                                 default_model=infer_model,
                                 allow_stdio_mcp=allow_stdio,
                             )
+                            if fn_name == CREATE_TASK_FN:
+                                with contextlib.suppress(json.JSONDecodeError, TypeError):
+                                    parsed_out = json.loads(tool_out)
+                                    if isinstance(parsed_out, dict) and parsed_out.get("ok"):
+                                        created_schedule_via_tool = True
                             self._write_sse(
                                 "tool",
                                 {
@@ -2978,6 +3179,46 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 if not self._write_sse("token", {"text": c_tok}):
                                     return
 
+                # Guarantee scheduled task creation in schedule_builder mode even when
+                # smaller local models answer in prose without emitting a tool call.
+                if (
+                    is_schedule_builder
+                    and not created_schedule_via_tool
+                    and not client_disconnected
+                    and last_user_plain.strip()
+                ):
+                    fb_task = fallback_create_scheduled_task_from_text(
+                        ucfg,
+                        last_user_plain,
+                        default_model=model or infer_model,
+                    )
+                    if fb_task is not None:
+                        created_schedule_via_tool = True
+                        executed_tools = True
+                        self._write_sse(
+                            "tool",
+                            {
+                                "server": "llmctl",
+                                "tool": "create_scheduled_task",
+                                "status": "done",
+                                "task_id": fb_task.id,
+                                "preview": f"Tarea #{fb_task.id}: {fb_task.title}",
+                            },
+                        )
+                        prefix = (
+                            "\n\n---\n" if _clean_visible_reply("".join(full_reply_parts)) else ""
+                        )
+                        confirm_md = (
+                            f"{prefix}✅ **Tarea programada creada (#{fb_task.id})**\n"
+                            f"- **Título:** {fb_task.title}\n"
+                            f"- **Horario:** {fb_task.schedule_label} (`{fb_task.schedule_expr}`)\n"
+                            f"- **Modelo:** `{fb_task.model or 'auto'}`\n\n"
+                            "Ya aparece activa en la pestaña **Programado**."
+                        )
+                        full_reply_parts.append(confirm_md)
+                        if not self._write_sse("token", {"text": confirm_md}):
+                            return
+
                 if not client_disconnected and not _clean_visible_reply("".join(full_reply_parts)):
                     if executed_tools:
                         fallback_msg = (
@@ -3004,7 +3245,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     reply_text = _clean_visible_reply("".join(full_reply_parts))
 
                     def _learn_bg() -> None:
-                        if conv_id and get_web_conversation(state.config, conv_id) is None:
+                        if conv_id and get_web_conversation(ucfg, conv_id) is None:
                             return
                         added = learn_from_exchange(
                             infer_cfg,
@@ -3027,6 +3268,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._write_sse("error", {"message": simplify_error_message(str(exc))})
 
         def _handle_schedule_create(self, body: dict[str, Any]) -> None:
+            ucfg = self._user_config()
             preset = str(body.get("preset") or "daily").strip().lower()
             time_hhmm = str(body.get("time") or "09:00").strip()
             weekday = int(body.get("weekday", 1))
@@ -3043,7 +3285,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 raw_model = body.get("model")
                 eff_model = str(raw_model).strip() if raw_model is not None else state.default_model
                 task = create_scheduled_task(
-                    state.config,
+                    ucfg,
                     title=str(body.get("title") or ""),
                     prompt=str(body.get("prompt") or ""),
                     schedule_expr=expr,
@@ -3063,6 +3305,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.CREATED, {"task": task.to_dict()})
 
         def _handle_mcp_save(self, body: dict[str, Any]) -> None:
+            ucfg = self._user_config()
             raw_args = body.get("args")
             if isinstance(raw_args, str):
                 try:
@@ -3117,9 +3360,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
             try:
-                saved = save_mcp_server(state.config, srv)
+                saved = save_mcp_server(ucfg, srv)
                 if body.get("auto_connect", True):
-                    saved = test_and_discover_mcp(state.config, saved.id)
+                    saved = test_and_discover_mcp(ucfg, saved.id)
             except McpDuplicateError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return
@@ -3130,7 +3373,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.CREATED, {"server": saved.to_public_dict()})
 
         def _handle_mcp_update(self, server_id: str, body: dict[str, Any]) -> None:
-            servers = load_mcp_servers(state.config)
+            ucfg = self._user_config()
+            servers = load_mcp_servers(ucfg)
             existing = next((s for s in servers if s.id == server_id), None)
             if existing is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Servidor MCP no encontrado."})
@@ -3211,9 +3455,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 }
             )
             try:
-                saved = save_mcp_server(state.config, updated)
+                saved = save_mcp_server(ucfg, updated)
                 if body.get("auto_connect", True):
-                    saved = test_and_discover_mcp(state.config, saved.id)
+                    saved = test_and_discover_mcp(ucfg, saved.id)
             except McpDuplicateError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return

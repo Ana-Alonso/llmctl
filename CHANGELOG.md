@@ -2,6 +2,22 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.36.0] - 2026-12-07
+
+### Added
+- **Decluttered Sidebar & Unified «Usuario» Hub (`static/index.html`, `static/styles.css`, `static/app.js`)**:
+  - Reduced top sidebar navigation to 4 essential items (*Nueva conversación*, *Programado*, *Conectores MCP*, *Usuario*).
+  - Consolidated *Perfil y usuarios*, *Memoria*, *Modelos*, and *Sistema y red* (*Nodos híbridos*, *Notificaciones*, *Privacidad y datos*, *Diagnóstico y logs*) into a clean sticky top hub (`#userHubBar`) + overview view (`#accountView`).
+- **Scalable Multi-User Isolation & Per-User Node Sharing Policies (`users.py`, `web_ui.py`)**:
+  - Added `users.py` and `/api/users`, `/api/users/switch`, `/api/users/<id>`, `/api/users/sharing`, and `/api/users/shared-spaces` endpoints so multiple users can share a central `llmctl` server with strictly isolated per-user workspaces (`<state_dir>/users/<user_id>/`) and zero data mixing.
+  - Added per-user **Política de información compartida entre nodos** (`none` / `all` / `selected`, shared scopes, storage location, selected node targets, and custom shared spaces assignable to specific nodes).
+- **Hierarchical Scalable Nodes (`nodes.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Extended `InferenceNode` with `parent_node_id`, `owner_user_id`, `can_host_subnodes`, and `shared_scopes`, plus cycle-safe `build_node_hierarchy()` so a central server can host nodes and nodes can host sub-nodes recursively.
+- **Main-Chat Scheduled Task Builder with Guaranteed Creation (`assistant_tools.py`, `web_ui.py`, `static/app.js`)**:
+  - Submitting a prompt from *Crear tarea chateando* now opens a real new conversation in `#chatView` and automatically creates the scheduled task in `Programado` (via `llmctl__create_scheduled_task` or deterministic server-side fallback `fallback_create_scheduled_task_from_text()` when smaller models answer in prose without tool calling).
+- **Guaranteed CLI Chat Feedback (`chat.py`)**:
+  - `llmctl chat` / `llmctl code` now always prints either the model's visible response or an explicit diagnostic explaining why no response was returned (mid-stream cut, timeout/connection error, reasoning-only empty response, empty server response, or user cancellation).
+
 ## [0.35.1] - 2026-12-07
 
 ### Fixed
