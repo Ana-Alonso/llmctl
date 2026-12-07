@@ -820,5 +820,14 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
         'id="centralConnectCard"',
         'id="detectConnectInfoBtn"',
         'id="copyCentralUrlBtn"',
+        'id="topActivityBar"',
+        'id="heroQuickPrompts"',
+        'id="scrollBottomBtn"',
+        "stream-phase-pill",
+        "composerBreathe",
+        "activityGlide",
+        "skeleton-card",
+        ":focus-visible",
+        "prefers-reduced-motion",
     ):
         assert marker in html

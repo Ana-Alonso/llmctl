@@ -36,6 +36,7 @@ const ICONS = {
   refresh: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
   sun: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
   moon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  warn: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
 };
 
 const HERO_PHRASES = [
@@ -91,6 +92,7 @@ const state = {
   openProjectFolders: {},
   projectConvsCache: {},
   homelabRequireLogin: false,
+  busyCount: 0,
   slashItems: [],
   slashIdx: 0,
   slashOpen: false,
@@ -226,17 +228,93 @@ function escHtml(s) {
 function safeUrl(u) { return /^https?:\/\//i.test(u) ? escHtml(u) : '#'; }
 function fmtCtx(n) { if (!n || n <= 0) return ''; return n >= 1024 ? `${Math.round(n / 1024)}k ctx` : `${n} ctx`; }
 
+function setAppBusy(delta) {
+  state.busyCount = Math.max(0, (state.busyCount || 0) + delta);
+  const bar = $('topActivityBar');
+  if (bar) {
+    const active = state.busyCount > 0;
+    bar.classList.toggle('active', active);
+    bar.setAttribute('aria-hidden', active ? 'false' : 'true');
+  }
+}
+
+async function withActivity(promiseOrFn) {
+  setAppBusy(1);
+  try {
+    return typeof promiseOrFn === 'function' ? await promiseOrFn() : await promiseOrFn;
+  } finally {
+    setAppBusy(-1);
+  }
+}
+
+function renderHeroHtml() {
+  return `
+    <div class="hero" id="hero">
+      <div class="hero-badge"><span class="hero-badge-dot"></span><span>IA 100% local · Privada y bajo tu control</span></div>
+      <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
+      <p class="hero-sub">Pregunta lo que necesites, adjunta archivos o lanza una investigación a fondo con tus modelos locales.</p>
+      <div class="hero-starters" id="heroQuickPrompts">
+        <button type="button" class="starter-card" data-starter-prompt="Explícame de forma clara y paso a paso cómo funciona ">
+          <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.7-3.3 5.9L15 17H9l-.7-2.1A7 7 0 0 1 12 2z"/><path d="M9 21h6"/></svg></span>
+          <span class="starter-txt"><div class="starter-title">Explicar paso a paso</div><div class="starter-desc">Desglosa un tema complejo en lenguaje claro</div></span>
+        </button>
+        <button type="button" class="starter-card" data-starter-prompt="Ayúdame a escribir y revisar código limpio para ">
+          <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></span>
+          <span class="starter-txt"><div class="starter-title">Programar o depurar</div><div class="starter-desc">Escribe código, corrige errores o refactoriza</div></span>
+        </button>
+        <button type="button" class="starter-card" data-starter-dr="1" data-starter-prompt="Investiga a fondo y redacta un informe con fuentes sobre ">
+          <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
+          <span class="starter-txt"><div class="starter-title">Deep Research</div><div class="starter-desc">Busca en fuentes reales y genera informe citable</div></span>
+        </button>
+        <button type="button" class="starter-card" data-starter-prompt="Resume los puntos clave, decisiones y próximos pasos de: ">
+          <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
+          <span class="starter-txt"><div class="starter-title">Resumir y estructurar</div><div class="starter-desc">Extrae ideas clave de textos, notas o documentos</div></span>
+        </button>
+      </div>
+    </div>`;
+}
+
+function bindHeroQuickPrompts() {
+  const wrap = $('heroQuickPrompts');
+  if (!wrap) return;
+  for (const btn of wrap.querySelectorAll('.starter-card')) {
+    btn.onclick = () => {
+      const prompt = btn.getAttribute('data-starter-prompt') || '';
+      const wantsDr = btn.getAttribute('data-starter-dr') === '1';
+      if (wantsDr && typeof setDrMode === 'function') setDrMode(true);
+      const inp = $('promptInput');
+      if (inp) {
+        inp.value = prompt;
+        inp.focus();
+        inp.setSelectionRange(prompt.length, prompt.length);
+        inp.dispatchEvent(new Event('input'));
+      }
+    };
+  }
+}
+
+function updateScrollBottomBtn() {
+  const btn = $('scrollBottomBtn');
+  const feed = $('feed');
+  if (!btn || !feed) return;
+  const inEmpty = $('mainEl')?.classList.contains('empty-state');
+  const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+  btn.classList.toggle('show', !inEmpty && dist > 140);
+  btn.classList.toggle('live', Boolean(state.isGenerating));
+}
+
 function showToast(msg, type = 'ok') {
   const clean = type === 'err' ? cleanUiError(msg) : String(msg || '');
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `${type === 'err' ? ICONS.x : ICONS.check}<span>${escHtml(clean)}</span>`;
+  const icon = type === 'err' ? ICONS.x : (type === 'warn' ? ICONS.warn : ICONS.check);
+  el.innerHTML = `${icon}<span>${escHtml(clean)}</span>`;
   $('toastStack').appendChild(el);
   setTimeout(() => {
     el.style.opacity = '0';
-    el.style.transform = 'translateX(14px)';
-    el.style.transition = 'opacity .2s ease, transform .2s ease';
-    setTimeout(() => el.remove(), 220);
+    el.style.transform = 'translateX(14px) scale(0.96)';
+    el.style.transition = 'opacity .22s ease, transform .22s ease';
+    setTimeout(() => el.remove(), 230);
   }, 3000);
 }
 
@@ -256,23 +334,24 @@ function switchView(view) {
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
-  if (view === 'models') loadManagedModels();
-  if (view === 'health') loadSystemHealth();
+  if (view === 'models') withActivity(loadManagedModels);
+  if (view === 'health') withActivity(loadSystemHealth);
   if (view === 'scheduled') {
     $('schedNotifDot')?.classList.remove('show');
-    loadSchedules();
+    withActivity(loadSchedules);
   }
-  if (view === 'notifications') loadNotifications();
-  if (view === 'mcps') loadMcps();
-  if (view === 'nodes') loadNodes();
-  if (view === 'memory') loadMemory();
-  if (view === 'privacy') loadPrivacy();
+  if (view === 'notifications') withActivity(loadNotifications);
+  if (view === 'mcps') withActivity(loadMcps);
+  if (view === 'nodes') withActivity(loadNodes);
+  if (view === 'memory') withActivity(loadMemory);
+  if (view === 'privacy') withActivity(loadPrivacy);
 }
 
 function exitEmptyState() {
   stopHeroTypewriter();
   $('mainEl').classList.remove('empty-state');
   $('hero')?.remove();
+  updateScrollBottomBtn();
 }
 
 function resetToEmptyState(opts = {}) {
@@ -291,12 +370,11 @@ function resetToEmptyState(opts = {}) {
   renderConversationList();
   switchView('chat');
   $('mainEl').classList.add('empty-state');
-  $('feed').innerHTML = `
-    <div class="hero" id="hero">
-      <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
-    </div>`;
+  $('feed').innerHTML = renderHeroHtml();
+  bindHeroQuickPrompts();
   renderModelsUI();
   startHeroTypewriter();
+  updateScrollBottomBtn();
 }
 
 function updateTempChatUI() {
@@ -1300,7 +1378,12 @@ async function startDeepResearchFlow(topic) {
 }
 
 function setGenerating(active) {
-  state.isGenerating = Boolean(active);
+  const next = Boolean(active);
+  if (next !== state.isGenerating) setAppBusy(next ? 1 : -1);
+  state.isGenerating = next;
+  const composer = $('composer');
+  if (composer) composer.classList.toggle('is-busy', state.isGenerating);
+  updateScrollBottomBtn();
   const btn = $('sendBtn');
   if (!btn) return;
   btn.classList.toggle('stop', state.isGenerating);
@@ -1509,12 +1592,11 @@ function renderFeedFromState() {
   feed.innerHTML = '';
   if (!state.messages.length) {
     $('mainEl').classList.add('empty-state');
-    feed.innerHTML = `
-      <div class="hero" id="hero">
-        <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
-      </div>`;
+    feed.innerHTML = renderHeroHtml();
+    bindHeroQuickPrompts();
     startHeroTypewriter();
     updateCtxUsagePill();
+    updateScrollBottomBtn();
     return;
   }
   exitEmptyState();
@@ -1581,13 +1663,37 @@ async function sendChat(text) {
   const aDiv = document.createElement('div');
   aDiv.className = 'msg assistant';
   aDiv.innerHTML = `
-    <div class="msg-role-bar"><span class="status-dot loaded pulse"></span><span>${escHtml(model)}</span></div>
+    <div class="msg-role-bar">
+      <span class="status-dot loaded pulse"></span>
+      <span>${escHtml(model)}</span>
+      <span class="stream-phase-pill" data-phase="connect"><span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="phase-txt">Conectando...</span></span>
+    </div>
     <div class="mcp-activity"></div>
     <details class="thinking" style="display:none"><summary><span class="th-chev">${ICONS.chevRight}</span><span class="th-label">Razonamiento</span></summary><pre class="th-body"></pre></details>
     <div class="typing-dots"><span></span><span></span><span></span></div>
     <div class="md"></div>`;
   $('feed').appendChild(aDiv);
   const roleDot = aDiv.querySelector('.status-dot');
+  const phasePill = aDiv.querySelector('.stream-phase-pill');
+  const setStreamPhase = (label, stateKind = 'live') => {
+    if (!phasePill) return;
+    phasePill.classList.remove('done', 'err');
+    if (stateKind === 'done') {
+      phasePill.classList.add('done');
+      phasePill.innerHTML = `${ICONS.check}<span class="phase-txt">${escHtml(label)}</span>`;
+    } else if (stateKind === 'err') {
+      phasePill.classList.add('err');
+      phasePill.innerHTML = `${ICONS.x}<span class="phase-txt">${escHtml(label)}</span>`;
+    } else {
+      const txtEl = phasePill.querySelector('.phase-txt');
+      if (txtEl && phasePill.querySelector('.eq-bars')) {
+        txtEl.textContent = label;
+      } else {
+        phasePill.innerHTML = `<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="phase-txt">${escHtml(label)}</span>`;
+      }
+    }
+  };
+  const chatStartAt = performance.now();
   const mcpAct = aDiv.querySelector('.mcp-activity');
   const thBox = aDiv.querySelector('.thinking');
   const thLabel = aDiv.querySelector('.th-label');
@@ -1643,6 +1749,7 @@ async function sendChat(text) {
       const memLbl = (state.cfg && state.cfg.hardware && state.cfg.hardware.memory_label) || 'memoria';
       loadPill.innerHTML = `${ICONS.loader}<span>Cargando ${escHtml(model)} en ${escHtml(memLbl)}...</span>`;
       mcpAct.appendChild(loadPill);
+      setStreamPhase(`Cargando en ${memLbl}...`, 'live');
     }
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -1733,6 +1840,7 @@ async function sendChat(text) {
         if (evName === 'tool') {
           const pinned = isFeedNearBottom();
           dots.style.display = 'none';
+          setStreamPhase(data.status === 'done' ? 'Procesando resultado...' : `Usando ${data.tool || 'herramienta'}...`, 'live');
           const pillId = `mcp_${data.server}_${data.tool}`.replace(/[^a-zA-Z0-9_]/g, '_');
           let pill = mcpAct.querySelector(`#${pillId}`);
           if (!pill) { pill = document.createElement('span'); pill.id = pillId; mcpAct.appendChild(pill); }
@@ -1742,11 +1850,13 @@ async function sendChat(text) {
         } else if (evName === 'thinking') {
           dots.style.display = 'none';
           thBox.style.display = 'block';
+          setStreamPhase('Razonando...', 'live');
           thinking += data.text || '';
           scheduleStreamRender();
         } else if (evName === 'token') {
           dots.style.display = 'none';
           mdDiv.classList.add('streaming-md');
+          setStreamPhase('Escribiendo...', 'live');
           full += data.text || '';
           scheduleStreamRender();
         } else if (evName === 'done') {
@@ -1755,6 +1865,7 @@ async function sendChat(text) {
           hadStreamError = true;
           const pinned = isFeedNearBottom();
           dots.style.display = 'none';
+          setStreamPhase('Error', 'err');
           mdDiv.innerHTML = formatErrorBoxHtml(data.message);
           scrollFeedIfPinned(pinned);
         }
@@ -1779,6 +1890,14 @@ async function sendChat(text) {
     dots.style.display = 'none';
     mdDiv.classList.remove('streaming-md');
     roleDot.classList.remove('pulse');
+    const elapsedSec = Math.max(0.1, (performance.now() - chatStartAt) / 1000);
+    if (wasAborted) {
+      setStreamPhase('Detenido', 'err');
+    } else if (hadStreamError) {
+      setStreamPhase('Error', 'err');
+    } else {
+      setStreamPhase(`Listo · ${elapsedSec.toFixed(1)} s`, 'done');
+    }
   }
 
   const finalParsed = splitThinkBlocks(full);
@@ -3729,6 +3848,7 @@ async function init() {
   loadNodes();
   loadMemory();
   connectNotificationStream();
+  bindHeroQuickPrompts();
   startHeroTypewriter();
 }
 
@@ -4531,7 +4651,23 @@ $('closeDrPanelBtn').onclick = () => setDrPanelOpen(false);
 $('fileInput').onchange = (e) => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ''; };
 $('folderInput').onchange = (e) => { if (e.target.files.length) uploadLocalFolder(e.target.files); e.target.value = ''; };
 $('sendBtn').onclick = handleSubmit;
-$('refreshBtn').onclick = () => { init(); showToast('Estado actualizado'); };
+$('feed')?.addEventListener('scroll', updateScrollBottomBtn, { passive: true });
+if ($('scrollBottomBtn')) {
+  $('scrollBottomBtn').onclick = () => {
+    const feed = $('feed');
+    if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+  };
+}
+$('refreshBtn').onclick = async () => {
+  const btn = $('refreshBtn');
+  btn?.classList.add('spinning');
+  try {
+    await withActivity(init);
+    showToast('Estado actualizado');
+  } finally {
+    setTimeout(() => btn?.classList.remove('spinning'), 360);
+  }
+};
 $('historyFilter').oninput = () => {
   clearTimeout(state.reportDebounce);
   state.reportDebounce = setTimeout(() => { state.reportLimit = 15; loadHistory(); }, 220);
@@ -5000,6 +5136,9 @@ $('projRagReindexBtn').onclick = async () => {
 async function loadManagedModels() {
   const box = $('modelsManageList');
   if (!box) return;
+  if (!box.children.length) {
+    box.innerHTML = `<div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-75"></div><div class="skeleton-line w-55"></div></div><div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-75"></div></div>`;
+  }
   try {
     const r = await fetch('/api/models/presets');
     if (!r.ok) return;
@@ -5619,6 +5758,10 @@ $('addManualModelBtn').onclick = async () => {
 };
 
 async function loadSystemHealth() {
+  const chkBoxPre = $('healthChecksList');
+  if (chkBoxPre && !chkBoxPre.children.length) {
+    chkBoxPre.innerHTML = `<div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-75"></div><div class="skeleton-line w-55"></div></div>`;
+  }
   try {
     const r = await fetch('/api/system/health?lines=80');
     if (!r.ok) return;

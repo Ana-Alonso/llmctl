@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.34.0] - 2026-12-07
+
+### Added
+- **User-Friendly UI/UX Redesign & Continuity Motion System (`static/styles.css`, `static/index.html`, `static/app.js`)**:
+  - **Global & per-turn live activity feedback**: added a smooth glowing topbar activity ribbon (`#topActivityBar`) driven by ref-counted async operations (`withActivity`), a gently breathing composer border while generating (`.composer.is-busy`), live streaming phase pills with oscillating equalizer bars (`Conectando...`, `Cargando en memoria...`, `Usando herramienta...`, `Razonando...`, `Escribiendo...`, `Listo · X.X s`), an animated edge shimmer on active thinking cards, spinning refresh icon feedback, and a floating **Ir al final** (`#scrollBottomBtn`) pill when scrolling up during active streams.
+  - **Approachable onboarding & clear navigation**: added a calm local-privacy badge, welcome subtitle, and 4 staggered quick-start prompt cards (`#heroQuickPrompts`) to the empty state; grouped sidebar navigation into workspace vs. *Sistema y red* with an animated active left accent indicator; added skeleton shimmer loaders on Models and Health views and countdown progress bars on toasts (including `warn` toast styling).
+  - **Accessibility & motion tokens**: introduced spring/deceleration easing and duration tokens, subtle breathing ambient background glow, universal `:focus-visible` outlines, and full `prefers-reduced-motion: reduce` support while remaining 100% offline/zero-CDN.
+
 ## [0.33.1] - 2026-12-07
 
 ### Security & Privacy
