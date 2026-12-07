@@ -943,13 +943,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/auth/status":
+                authed = self._is_authenticated()
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "require_login": state.login_required(),
-                        "authenticated": self._is_authenticated(),
+                        "authenticated": authed,
                         "homelab_enabled": state.config.homelab_enabled,
-                        "homelab_address": state.config.homelab_address,
+                        "homelab_address": state.config.homelab_address if authed else "",
                     },
                 )
                 return
@@ -1134,7 +1135,6 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
                         "central_status": central_status,
                         "local_data_counts": inv_counts,
-                        "connect_info": build_central_connect_info(state.config),
                     },
                 )
                 return

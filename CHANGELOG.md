@@ -2,6 +2,15 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.33.1] - 2026-12-07
+
+### Security & Privacy
+- **Generic Placeholders Everywhere (`static/index.html`, `static/app.js`, `cli.py`, `cli_workspace.py`, `config.py`, `mcp_client.py`, `troubleshoot.py`, `push.py`, `nodes.py`, `docs/HOMELAB_AND_MCPS.md`)**:
+  - Replaced all concrete-looking private IP examples and specific machine aliases with generic placeholders (`<ip-servidor>`, `<usuario>@<servidor>`, `<mi-nodo>`).
+- **On-Demand Live Server Address Detection & Auth Redaction (`web_ui.py`, `static/index.html`, `static/app.js`, `nodes.py`)**:
+  - Stopped sending live Tailscale/LAN IPs and OS usernames passively in `GET /api/nodes`; the Web UI now displays generic templates by default and detects the server's real addresses/commands on demand via **Detectar dirección real de este servidor** (`GET /api/nodes/connect-info`) with an **Ocultar dirección detectada** toggle.
+  - Redacted `homelab_address` in unauthenticated `GET /api/auth/status` responses when Homelab login is enabled.
+
 ## [0.33.0] - 2026-12-07
 
 ### Added

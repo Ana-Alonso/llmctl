@@ -1373,7 +1373,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_cfg.add_argument("--disable-homelab", action="store_true", help="Desactivar modo Homelab")
     p_cfg.add_argument("--bind-host", help="IP de escucha del servidor Web UI (ej: 0.0.0.0)")
-    p_cfg.add_argument("--address", help="Dirección/URL del homelab (ej: http://192.168.1.50:8080)")
+    p_cfg.add_argument(
+        "--address", help="Dirección/URL del homelab (ej: http://<ip-servidor>:8080)"
+    )
     login_grp = p_cfg.add_mutually_exclusive_group()
     login_grp.add_argument(
         "--login", dest="hl_login", action="store_true", default=None, help="Exigir login en Web UI"
@@ -1392,7 +1394,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ssh_grp.add_argument(
         "--no-ssh", dest="hl_ssh", action="store_false", help="Desactivar acceso SSH en homelab"
     )
-    p_cfg.add_argument("--ssh-target", help="Destino SSH (ej: usuario@192.168.1.50)")
+    p_cfg.add_argument("--ssh-target", help="Destino SSH (ej: <usuario>@<servidor>)")
     p_cfg.add_argument("--ssh-port", type=int, help="Puerto SSH (default: 22)")
     p_cfg.add_argument(
         "--allow-remote-stdio",
@@ -1806,7 +1808,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_node_add = node_sub.add_parser(
         "add", parents=[shared], help="Registrar un nodo de inferencia (ej: portátil con GPU)"
     )
-    p_node_add.add_argument("name", help="Nombre corto del nodo (ej: portatil, gpu-casa)")
+    p_node_add.add_argument("name", help="Nombre corto del nodo (ej: mi-nodo, equipo-gpu)")
     p_node_add.add_argument("url", help="URL API del nodo (ej: http://127.0.0.1:18081)")
     p_node_add.add_argument(
         "--key", dest="node_api_key", default="", help="API key Bearer opcional del nodo"
@@ -1815,7 +1817,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ssh",
         dest="node_ssh_target",
         default="",
-        help="Destino SSH opcional para rutas mixtas @nodo:/ruta (ej: usuario@portatil)",
+        help="Destino SSH opcional para rutas mixtas @nodo:/ruta (ej: <usuario>@<nodo>)",
     )
     p_node_add.add_argument(
         "--ssh-port",
@@ -1901,7 +1903,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "node_name",
         nargs="?",
         default="",
-        help="Alias sugerido para el nodo que vas a conectar (ej: portatil)",
+        help="Alias sugerido para el nodo que vas a conectar (ej: mi-nodo)",
     )
     p_node_inv.add_argument(
         "--remote-port",
@@ -1915,7 +1917,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Vincular este equipo como nodo híbrido de un servidor central",
     )
     p_node_lnk.add_argument(
-        "central_url", help="URL del servidor central (ej: http://192.168.1.50:8080)"
+        "central_url", help="URL del servidor central (ej: http://<ip-servidor>:8080)"
     )
     p_node_lnk.add_argument("--name", default="", help="Nombre/alias de este nodo")
     p_node_lnk.add_argument(
@@ -3001,8 +3003,8 @@ def _cmd_set_homelab(
         else (
             console.prompt(
                 tr(
-                    "Dirección/URL del servidor (ej: http://192.168.1.50:8080 o Tailscale)",
-                    "Server address/URL (e.g. http://192.168.1.50:8080 or Tailscale)",
+                    "Dirección/URL del servidor (ej: http://<ip-servidor>:8080 o Tailscale)",
+                    "Server address/URL (e.g. http://<server-ip>:8080 or Tailscale)",
                 ),
                 default=config.homelab_address or f"http://localhost:{config.port}",
             )
@@ -3090,7 +3092,10 @@ def _cmd_set_homelab(
         if ssh_target is not None
         else (
             console.prompt(
-                tr("Destino SSH (ej: usuario@192.168.1.50)", "SSH target (e.g. user@192.168.1.50)"),
+                tr(
+                    "Destino SSH (ej: <usuario>@<servidor>)",
+                    "SSH target (e.g. <user>@<server>)",
+                ),
                 default=config.homelab_ssh_target,
             )
             if (interactive_flow and eff_ssh)

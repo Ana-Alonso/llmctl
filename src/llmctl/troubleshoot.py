@@ -196,12 +196,12 @@ def diagnose_error(message: str, *, context: str = "") -> str:
             "  • Para Nextcloud: usa la tarjeta «Nextcloud» del catálogo (conecta directo vía "
             "'uvx nextcloud-mcp-server' con tu URL, usuario y App Password).\n"
             "  • Para otros servicios HTTP: introduce la ruta exacta del servidor MCP "
-            "(ej: http://192.168.1.50:8000/mcp) y añade el Bearer Token si lo requiere.",
+            "(ej: http://<ip-servidor>:8000/mcp) y añade el Bearer Token si lo requiere.",
             "How to fix: that URL serves a regular HTML web app, not a JSON-RPC MCP endpoint.\n"
             "  • For Nextcloud: use the 'Nextcloud' catalog card (connects directly via "
             "'uvx nextcloud-mcp-server' with your URL, username, and App Password).\n"
             "  • For other HTTP services: enter the dedicated MCP endpoint URL "
-            "(e.g. http://192.168.1.50:8000/mcp) and add a Bearer token if required.",
+            "(e.g. http://<server-ip>:8000/mcp) and add a Bearer token if required.",
         )
 
     # Auth errors (401 / 403)
@@ -268,9 +268,9 @@ def diagnose_error(message: str, *, context: str = "") -> str:
     if "name or service not known" in low or "getaddrinfo failed" in low or "nodename" in low:
         return tr(
             "Cómo solucionarlo: no se pudo resolver el nombre del servidor. Prueba usando su IP "
-            "local o de Tailscale (ej: http://192.168.1.20:8000/mcp).",
+            "local o de Tailscale (ej: http://<ip-servidor>:8000/mcp).",
             "How to fix: hostname could not be resolved. Try using its local LAN or Tailscale IP "
-            "(e.g. http://192.168.1.20:8000/mcp).",
+            "(e.g. http://<server-ip>:8000/mcp).",
         )
 
     return ""

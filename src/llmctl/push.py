@@ -613,7 +613,7 @@ def run_push_model(
     )
 
     hybrid_bridge_cmd = f"llmctl node bridge {eff_ssh}"
-    hybrid_add_cmd = f"llmctl node add portatil http://127.0.0.1:{DEFAULT_BRIDGE_REMOTE_PORT}"
+    hybrid_add_cmd = f"llmctl node add mi-nodo http://127.0.0.1:{DEFAULT_BRIDGE_REMOTE_PORT}"
 
     if not console.json_mode:
         console.header(

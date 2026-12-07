@@ -3741,7 +3741,6 @@ async function loadNodes() {
     state.nodeLink = d.node_link || null;
     state.centralStatus = d.central_status || null;
     state.localDataCounts = d.local_data_counts || null;
-    if (d.connect_info) state.connectInfo = d.connect_info;
     const online = state.nodes.filter(n => n.enabled && n.last_status === 'online').length;
     if ($('nodesCount')) $('nodesCount').textContent = String(online || state.nodes.length);
     renderNodeLinkStatus();
@@ -3857,12 +3856,32 @@ function copyText(text, okMsg) {
 
 function renderCentralConnectInfo() {
   const info = state.connectInfo;
-  if (!info) return;
+  const detectBtn = $('detectConnectInfoBtn');
   const copyUrlBtn = $('copyCentralUrlBtn');
   const warnEl = $('centralLoopbackWarn');
   const urlsEl = $('centralDetectedUrls');
   const bridgeEl = $('centralBridgeCmdText');
   const regEl = $('centralRegisterCmdText');
+  const defaultBridge = 'llmctl node bridge <usuario>@<servidor>';
+  const defaultReg = 'llmctl node add <mi-nodo> http://127.0.0.1:18081';
+
+  if (!info) {
+    if (detectBtn) detectBtn.textContent = 'Detectar dirección real de este servidor';
+    if (copyUrlBtn) copyUrlBtn.style.display = 'none';
+    if (warnEl) { warnEl.style.display = 'none'; warnEl.innerHTML = ''; }
+    if (urlsEl) { urlsEl.style.display = 'none'; urlsEl.innerHTML = ''; }
+    if (bridgeEl) bridgeEl.textContent = defaultBridge;
+    if (regEl) regEl.textContent = defaultReg;
+    if ($('copyBridgeCmdBtn')) {
+      $('copyBridgeCmdBtn').onclick = () => copyText(defaultBridge, 'Plantilla copiada');
+    }
+    if ($('copyRegisterCmdBtn')) {
+      $('copyRegisterCmdBtn').onclick = () => copyText(defaultReg, 'Plantilla copiada');
+    }
+    return;
+  }
+
+  if (detectBtn) detectBtn.textContent = 'Ocultar dirección detectada';
   if (copyUrlBtn && info.recommended_url) {
     copyUrlBtn.style.display = 'inline-flex';
     copyUrlBtn.onclick = () => copyText(info.recommended_url, 'URL del servidor central copiada');
@@ -3880,11 +3899,11 @@ function renderCentralConnectInfo() {
     const items = Array.isArray(info.urls) ? info.urls : [];
     if (items.length > 0) {
       urlsEl.style.display = 'block';
-      urlsEl.innerHTML = '<strong>URLs detectadas de este servidor central:</strong> '
+      urlsEl.innerHTML = '<strong>Detectado en tiempo real en este servidor (solo local):</strong> '
         + items.map(u => `<span class="tag-soft" style="margin:2px 4px 2px 0;">${escHtml(u.label)}: <code>${escHtml(u.url)}</code></span>`).join(' ');
     } else {
-      urlsEl.style.display = 'none';
-      urlsEl.innerHTML = '';
+      urlsEl.style.display = 'block';
+      urlsEl.innerHTML = '<span style="color:var(--muted);">No se detectó ninguna IP de red local ni de Tailscale en este equipo.</span>';
     }
   }
   if (bridgeEl && info.bridge_command) bridgeEl.textContent = info.bridge_command;
@@ -3895,6 +3914,33 @@ function renderCentralConnectInfo() {
   if ($('copyRegisterCmdBtn') && info.register_command) {
     $('copyRegisterCmdBtn').onclick = () => copyText(info.register_command, 'Comando de registro copiado');
   }
+}
+
+if ($('detectConnectInfoBtn')) {
+  $('detectConnectInfoBtn').onclick = async () => {
+    if (state.connectInfo) {
+      state.connectInfo = null;
+      renderCentralConnectInfo();
+      return;
+    }
+    const btn = $('detectConnectInfoBtn');
+    btn.disabled = true;
+    btn.textContent = 'Detectando...';
+    try {
+      const r = await fetch('/api/nodes/connect-info');
+      if (!r.ok) {
+        showToast('No se pudo detectar la dirección de este servidor', 'err');
+        return;
+      }
+      state.connectInfo = await r.json();
+      renderCentralConnectInfo();
+    } catch (_) {
+      showToast('Error al detectar la dirección de este servidor', 'err');
+    } finally {
+      btn.disabled = false;
+      if (!state.connectInfo) btn.textContent = 'Detectar dirección real de este servidor';
+    }
+  };
 }
 
 async function saveNodeLinkFields(node_name, central_url, central_ssh, btnEl) {
@@ -4076,7 +4122,7 @@ function renderNodes() {
           <div class="field"><label>Alias / nombre del nodo</label><input class="clean-input node-ed-name" value="${escHtml(n.name)}" /></div>
           <div class="field"><label>URL de su API (llama-server)</label><input class="clean-input node-ed-url" value="${escHtml(n.api_url)}" /></div>
           <div class="field"><label>API Key (opcional · vacío conserva actual)</label><input class="clean-input node-ed-key" type="password" placeholder="${n.has_api_key ? 'Clave guardada (vacío conserva)' : 'Sin clave (opcional)'}" /></div>
-          <div class="field"><label>SSH (opcional)</label><input class="clean-input node-ed-ssh" value="${escHtml(n.ssh_target || '')}" placeholder="ej: usuario@portatil" /></div>
+          <div class="field"><label>SSH (opcional)</label><input class="clean-input node-ed-ssh" value="${escHtml(n.ssh_target || '')}" placeholder="ej: <usuario>@<nodo>" /></div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
           <button type="button" class="btn btn-sm node-ed-cancel">Cancelar</button>

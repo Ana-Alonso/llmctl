@@ -232,13 +232,13 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "requires_input": True,
         "input_kind": "url",
         "input_label": "URL MCP de Home Assistant",
-        "input_placeholder": "http://192.168.1.50:8123/mcp_server/sse",
+        "input_placeholder": "http://<ip-servidor>:8123/mcp_server/sse",
         "env_key": "",
         "fields": [
             {
                 "key": "url",
                 "label": "URL MCP de Home Assistant",
-                "placeholder": "http://192.168.1.50:8123/mcp_server/sse",
+                "placeholder": "http://<ip-servidor>:8123/mcp_server/sse",
                 "kind": "url",
                 "required": True,
                 "secret": False,
@@ -267,13 +267,13 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "requires_input": True,
         "input_kind": "url",
         "input_label": "URL MCP de Paperless-ngx",
-        "input_placeholder": "http://192.168.1.50:8010/mcp",
+        "input_placeholder": "http://<ip-servidor>:8010/mcp",
         "env_key": "",
         "fields": [
             {
                 "key": "url",
                 "label": "URL MCP de Paperless-ngx",
-                "placeholder": "http://192.168.1.50:8010/mcp",
+                "placeholder": "http://<ip-servidor>:8010/mcp",
                 "kind": "url",
                 "required": True,
                 "secret": False,
@@ -318,13 +318,13 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "requires_input": True,
         "input_kind": "url",
         "input_label": "URL MCP de n8n",
-        "input_placeholder": "http://192.168.1.50:5678/mcp",
+        "input_placeholder": "http://<ip-servidor>:5678/mcp",
         "env_key": "",
         "fields": [
             {
                 "key": "url",
                 "label": "URL MCP de n8n",
-                "placeholder": "http://192.168.1.50:5678/mcp",
+                "placeholder": "http://<ip-servidor>:5678/mcp",
                 "kind": "url",
                 "required": True,
                 "secret": False,
@@ -353,13 +353,13 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         "requires_input": True,
         "input_kind": "url",
         "input_label": "URL MCP de Grafana",
-        "input_placeholder": "http://192.168.1.50:3000/mcp",
+        "input_placeholder": "http://<ip-servidor>:3000/mcp",
         "env_key": "",
         "fields": [
             {
                 "key": "url",
                 "label": "URL MCP de Grafana",
-                "placeholder": "http://192.168.1.50:3000/mcp",
+                "placeholder": "http://<ip-servidor>:3000/mcp",
                 "kind": "url",
                 "required": True,
                 "secret": False,
