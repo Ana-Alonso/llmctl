@@ -77,6 +77,7 @@ const state = {
   schedFilter: 'all',
   notifCfg: null,
   notifEs: null,
+  inAppNotifs: [],
   mcpServers: [],
   mcpCatalog: [],
   customCommands: [],
@@ -2371,16 +2372,87 @@ function updateSchedPresetFields() {
   $('schedCronField').style.display = (p === 'custom') ? 'flex' : 'none';
 }
 
-/* Notifications (Browser Push, Telegram Bot, Discord Webhook) */
+/* Notifications (Own In-App Center, Telegram Bot, Discord Webhook — zero browser OS popups) */
+function renderInAppNotifInbox() {
+  const list = $('notifInboxList');
+  const badge = $('notifUnreadBadge');
+  const items = state.inAppNotifs || [];
+  const unread = items.filter(i => !i.read).length;
+  if (badge) {
+    badge.textContent = unread > 9 ? '9+' : String(unread);
+    badge.classList.toggle('show', unread > 0);
+  }
+  if (!list) return;
+  if (!items.length) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:14px 8px;text-align:center;">Sin avisos recientes. Aquí aparecerán los resultados de tus tareas programadas y eventos importantes.</div>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `notif-inbox-item${item.read ? '' : ' unread'}`;
+    const agoSec = Math.max(0, Math.round((Date.now() - item.ts) / 1000));
+    const agoTxt = agoSec < 60 ? 'Ahora' : (agoSec < 3600 ? `Hace ${Math.floor(agoSec / 60)} min` : `Hace ${Math.floor(agoSec / 3600)} h`);
+    btn.innerHTML = `
+      <div class="notif-inbox-top">
+        <span>${escHtml(item.title)}</span>
+        <span class="notif-inbox-time">${escHtml(agoTxt)}</span>
+      </div>
+      ${item.body ? `<div class="notif-inbox-desc">${escHtml(item.body)}</div>` : ''}`;
+    btn.onclick = () => {
+      item.read = true;
+      renderInAppNotifInbox();
+      $('notifInboxPop')?.classList.remove('open');
+      if (item.view) switchView(item.view);
+    };
+    list.appendChild(btn);
+  }
+}
+
+function pushAppNotification({ title, body = '', level = 'ok', view = '' }) {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) return;
+  const cleanBody = String(body || '').trim();
+  const entry = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: cleanTitle,
+    body: cleanBody,
+    level,
+    view,
+    ts: Date.now(),
+    read: false,
+  };
+  state.inAppNotifs = [entry, ...(state.inAppNotifs || [])].slice(0, 30);
+  renderInAppNotifInbox();
+
+  if (state.notifCfg && state.notifCfg.browser_push_enabled === false) return;
+  const el = document.createElement('div');
+  el.className = `toast toast-rich ${level}`;
+  const icon = level === 'err' ? ICONS.x : (level === 'warn' ? ICONS.warn : ICONS.check);
+  el.innerHTML = `${icon}<div class="toast-rich-body"><div class="toast-rich-title">${escHtml(cleanTitle)}</div>${cleanBody ? `<div class="toast-rich-sub">${escHtml(cleanBody)}</div>` : ''}</div>`;
+  el.onclick = () => {
+    entry.read = true;
+    renderInAppNotifInbox();
+    if (view) switchView(view);
+    el.remove();
+  };
+  $('toastStack')?.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(14px) scale(0.96)';
+    el.style.transition = 'opacity .22s ease, transform .22s ease';
+    setTimeout(() => el.remove(), 230);
+  }, 4200);
+}
+
 function renderNotificationBadges() {
   const n = state.notifCfg || {};
-  const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
-  const pushOk = Boolean(n.browser_push_enabled) && perm === 'granted';
+  const inAppOk = n.browser_push_enabled !== false;
   const pushB = $('notifPushBadge');
   if (pushB) {
-    pushB.className = `tag-soft ${pushOk ? 'ok' : ''}`;
-    pushB.textContent = perm === 'unsupported' ? 'Navegador: no soportado'
-      : (pushOk ? 'Navegador: activo' : (perm === 'denied' ? 'Navegador: bloqueado' : 'Navegador: sin permiso'));
+    pushB.className = `tag-soft ${inAppOk ? 'ok' : ''}`;
+    pushB.textContent = inAppOk ? 'Avisos en la app: activos' : 'Avisos en la app: pausados';
   }
   const tgOk = Boolean(n.telegram_enabled && n.telegram_has_token && n.telegram_chat_id);
   const tgSt = state.telegramStatus || {};
@@ -2428,7 +2500,7 @@ function renderNotificationBadges() {
   }
   const notifNav = $('notifNavStatus');
   if (notifNav) {
-    const anyActive = Boolean(tgOk || dcOk || pushOk);
+    const anyActive = Boolean(tgOk || dcOk || inAppOk);
     notifNav.textContent = (tgOk && tgSt.running && tgSt.last_poll_ok) ? 'ON' : (anyActive ? 'OK' : 'OFF');
     notifNav.classList.toggle('ok', Boolean(anyActive && !tgSt.last_error));
   }
@@ -2551,18 +2623,16 @@ function connectNotificationStream() {
     es.addEventListener('scheduled_done', (ev) => {
       const d = JSON.parse(ev.data || '{}');
       const ok = d.status === 'ok';
-      showToast(`Programado: ${d.title || 'Tarea'} (${ok ? 'OK' : 'Error'})`, ok ? 'ok' : 'err');
+      const taskName = d.title || 'Tarea programada';
+      const preview = String(d.preview || '').trim().slice(0, 140);
+      pushAppNotification({
+        title: ok ? `Tarea completada: ${taskName}` : `Error en tarea: ${taskName}`,
+        body: preview || (ok ? 'Pulsa para ver el resultado completo en Programado.' : 'Revisa el detalle del error en Programado.'),
+        level: ok ? 'ok' : 'err',
+        view: 'scheduled',
+      });
       if (state.activeView !== 'scheduled') $('schedNotifDot')?.classList.add('show');
       else scheduleLiveRefresh('scheduled', () => loadSchedules(), 120);
-      if (('Notification' in window) && Notification.permission === 'granted' && (!state.notifCfg || state.notifCfg.browser_push_enabled !== false)) {
-        try {
-          const n = new Notification(`llmctl · ${d.title || 'Tarea ejecutada'}`, {
-            body: d.preview || 'La tarea programada ha finalizado.',
-            icon: '/favicon.svg',
-          });
-          n.onclick = () => { window.focus(); switchView('scheduled'); };
-        } catch (_) {}
-      }
     });
     es.addEventListener('models_updated', (ev) => {
       let evData = {};
@@ -2586,7 +2656,12 @@ function connectNotificationStream() {
       const d = JSON.parse(ev.data || '{}');
       scheduleLiveRefresh('memory', () => loadMemory(), 120);
       if (d.added > 0) {
-        showToast(`Memoria actualizada (+${d.added})`);
+        pushAppNotification({
+          title: 'Memoria personal actualizada',
+          body: `Se han guardado ${d.added} recuerdo(s) nuevo(s) de tu conversación.`,
+          level: 'ok',
+          view: 'memory',
+        });
       }
     });
     es.addEventListener('schedule_updated', () => {
@@ -4689,12 +4764,36 @@ if ($('toggleNotifFormBtn')) {
     $('toggleNotifFormBtn').textContent = open ? 'Ocultar' : 'Configurar';
   };
 }
-$('reqPushPermBtn').onclick = async () => {
-  if (!('Notification' in window)) return showToast('Tu navegador no soporta Notification API', 'err');
-  const perm = await Notification.requestPermission();
-  renderNotificationBadges();
-  showToast(perm === 'granted' ? 'Notificaciones del navegador activadas' : `Permiso: ${perm}`, perm === 'granted' ? 'ok' : 'err');
-};
+if ($('notifBellBtn')) {
+  $('notifBellBtn').onclick = (e) => {
+    e.stopPropagation();
+    const pop = $('notifInboxPop');
+    if (!pop) return;
+    const willOpen = !pop.classList.contains('open');
+    pop.classList.toggle('open', willOpen);
+    if (willOpen) renderInAppNotifInbox();
+  };
+}
+if ($('notifMarkReadBtn')) {
+  $('notifMarkReadBtn').onclick = () => {
+    for (const item of (state.inAppNotifs || [])) item.read = true;
+    renderInAppNotifInbox();
+  };
+}
+if ($('notifClearBtn')) {
+  $('notifClearBtn').onclick = () => {
+    state.inAppNotifs = [];
+    renderInAppNotifInbox();
+  };
+}
+document.addEventListener('click', (e) => {
+  const pop = $('notifInboxPop');
+  const bell = $('notifBellBtn');
+  if (pop && pop.classList.contains('open') && !pop.contains(e.target) && !bell?.contains(e.target)) {
+    pop.classList.remove('open');
+  }
+});
+renderInAppNotifInbox();
 $('saveNotifBtn').onclick = async () => {
   const payload = {
     browser_push_enabled: $('notifPushChk').checked,
@@ -4770,7 +4869,14 @@ async function testNotifChannel(channel) {
   const d = await r.json();
   showToast(d.detail || (d.ok ? `Prueba de ${channel} enviada` : (d.error || 'Error enviando prueba')), d.ok ? 'ok' : 'err');
 }
-$('testPushBtn').onclick = () => testNotifChannel('browser');
+$('testPushBtn').onclick = () => {
+  pushAppNotification({
+    title: 'Aviso propio de llmctl activo',
+    body: 'Las notificaciones en vivo funcionan dentro de la aplicación sin depender del navegador.',
+    level: 'ok',
+    view: 'notifications',
+  });
+};
 $('testTgBtn').onclick = () => testNotifChannel('telegram');
 $('testDcBtn').onclick = () => testNotifChannel('discord');
 

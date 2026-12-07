@@ -154,6 +154,108 @@ ALL_KNOWN_COMMANDS = [
 ]
 
 
+def _core_help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
+    """Compact daily-use command list shown by default in `llmctl --help`."""
+    return [
+        (
+            tr("Uso diario", "Daily workflow"),
+            [
+                (
+                    "chat [alias] [prompt]",
+                    tr(
+                        "Chatear en terminal (razonamiento oculto, formato adaptado y @archivos)",
+                        "Terminal chat (clean output, thinking spinner, @files & workspace tools)",
+                    ),
+                ),
+                (
+                    "code [alias] [prompt]",
+                    tr(
+                        "Asistente de código en el directorio actual (lee/edita con aprobación)",
+                        "Coding agent in the current directory (read/edit with approval)",
+                    ),
+                ),
+                (
+                    "web",
+                    tr("Abrir la interfaz web local en :8080", "Open the local Web UI on :8080"),
+                ),
+                (
+                    "get [repo/archivo]",
+                    tr(
+                        "Buscar, ajustar al hardware, descargar y añadir un modelo GGUF",
+                        "Search, auto-tune for hardware, download and add a GGUF model",
+                    ),
+                ),
+                (
+                    "ls / ps",
+                    tr(
+                        "Listar modelos locales (ls) o modelos cargados en memoria (ps)",
+                        "List local presets (ls) or models loaded in memory (ps)",
+                    ),
+                ),
+            ],
+        ),
+        (
+            tr("Servidor y configuración", "Server & setup"),
+            [
+                (
+                    "on / off / restart",
+                    tr(
+                        "Encender, apagar o reiniciar el servicio en segundo plano",
+                        "Start, stop, or restart the background service",
+                    ),
+                ),
+                (
+                    "status / doctor",
+                    tr(
+                        "Ver estado del servidor o diagnosticar entorno y hardware",
+                        "Check server status or diagnose environment & hardware",
+                    ),
+                ),
+                (
+                    "config [--port/--host]",
+                    tr(
+                        "Cambiar puerto/IP, --models-max, --set-homelab o ver config",
+                        "Change port/host, --models-max, --set-homelab, or inspect config",
+                    ),
+                ),
+                (
+                    "update",
+                    tr(
+                        "Actualizar llmctl a la última versión (y propagar por SSH)",
+                        "Update llmctl to the latest release (and propagate over SSH)",
+                    ),
+                ),
+            ],
+        ),
+        (
+            tr("Red, SSH y nodos", "Network, SSH & nodes"),
+            [
+                (
+                    "node [acción]",
+                    tr(
+                        "Nodos híbridos: ls, add, edit, bridge, invite, link, transfer-data, rm",
+                        "Hybrid nodes: ls, add, edit, bridge, invite, link, transfer-data, rm",
+                    ),
+                ),
+                (
+                    "ssh [ls|close]",
+                    tr(
+                        "Ver conexiones/túneles SSH abiertos y cerrarlos de forma segura",
+                        "Inspect open SSH connections/tunnels and close them safely",
+                    ),
+                ),
+                (
+                    "tunnel [target]",
+                    tr(
+                        "Abrir túnel SSH seguro hacia tu servidor homelab",
+                        "Open a secure SSH tunnel to your homelab server",
+                    ),
+                ),
+            ],
+        ),
+    ]
+
+
 def _help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
     return [
         (
@@ -603,8 +705,8 @@ class FriendlyArgumentParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
-def render_grouped_help(console: Console) -> None:
-    """Print stylized banner, categorized help, global flags, and examples."""
+def render_grouped_help(console: Console, *, extended: bool = False) -> None:
+    """Print stylized banner, essential (or full `--extension`) help, flags, and examples."""
     subtitle = tr(
         "Local AI Control Plane · Zero Telemetry",
         "Local AI Control Plane · Zero Telemetry",
@@ -620,12 +722,41 @@ def render_grouped_help(console: Console) -> None:
     console.line("  llmctl -i | --interactive")
     console.line("")
 
-    for group_title, items in _help_groups():
+    groups = _help_groups() if extended else _core_help_groups()
+    for group_title, items in groups:
         bullet = "▸ " if console.unicode else "> "
         console.line(console.bold(console.cyan(f"{bullet}{group_title}")))
         for cmd_col, desc in items:
             console.line(f"  {console.bold(f'{cmd_col:<22}')}  {desc}")
         console.line("")
+
+    if not extended:
+        console.line(console.bold(console.cyan(tr("Opciones principales", "Key global options"))))
+        short_opts = [
+            ("-i, --interactive", tr("Abrir menú interactivo", "Open interactive menu")),
+            (
+                "--json / -y / -q",
+                tr("Salida JSON, auto-confirmar o silencioso", "JSON / yes / quiet"),
+            ),
+            ("-V, --version", tr("Mostrar versión instalada", "Show installed version")),
+            (
+                "--help --extension",
+                tr(
+                    "Mostrar TODOS los comandos avanzados (research, mcp, schedule, push, data...)",
+                    "Show ALL advanced commands (research, mcp, schedule, push, data...)",
+                ),
+            ),
+        ]
+        for opt_col, desc in short_opts:
+            console.line(f"  {opt_col:<22}  {console.dim(desc)}")
+        console.line("")
+        console.hint(
+            tr(
+                "Ayuda completa: llmctl --help --extension  |  Por comando: llmctl <cmd> --help",
+                "Full command list: llmctl --help --extension  |  Per command: llmctl <cmd> --help",
+            )
+        )
+        return
 
     console.line(console.bold(console.cyan(tr("Opciones globales", "Global options"))))
     global_opts = [
@@ -806,6 +937,13 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("-h", "--help", dest="show_help", action="store_true", help="Mostrar ayuda")
+    parser.add_argument(
+        "--extension",
+        "--extended",
+        dest="help_extension",
+        action="store_true",
+        help="Con --help, mostrar todos los comandos avanzados",
+    )
     parser.add_argument("-V", "--version", action="version", version=f"llmctl {__version__}")
     parser.add_argument(
         "-i", "--interactive", action="store_true", help="Abrir el menú interactivo principal"
@@ -1045,7 +1183,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--max-tokens", type=int, help="Límite máximo de tokens generados")
     p_chat.add_argument("--no-stream", action="store_true", help="Desactivar streaming SSE")
     p_chat.add_argument(
-        "--no-think", action="store_true", help="Ocultar bloques de razonamiento [Thinking]"
+        "--show-thinking",
+        "--show-think",
+        dest="show_think",
+        action="store_true",
+        help="Mostrar bloques de razonamiento [Thinking] (ocultos por defecto)",
+    )
+    p_chat.add_argument(
+        "--no-think",
+        action="store_true",
+        help="Ocultar bloques de razonamiento [Thinking] (comportamiento por defecto)",
     )
     p_chat.add_argument(
         "--no-log", action="store_true", help="No guardar este turno en el historial SQLite"
@@ -2219,7 +2366,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_int.add_argument("--write", help="Guardar la configuración directamente en esta ruta")
 
     # help
-    sub.add_parser("help", parents=[shared], help="Mostrar ayuda agrupada de comandos")
+    p_help = sub.add_parser("help", parents=[shared], help="Mostrar ayuda agrupada de comandos")
+    p_help.add_argument(
+        "--extension",
+        "--extended",
+        "--all",
+        dest="help_extension",
+        action="store_true",
+        help="Mostrar todos los comandos y opciones avanzadas",
+    )
 
     # completion
     p_comp = sub.add_parser(
@@ -2739,6 +2894,14 @@ def _cmd_ps(config: AppConfig, console: Console) -> int:
             console.emit_json({"reachable": False, "api_root": config.api_root, "models": []})
         else:
             console.error(f"No se pudo conectar con {config.api_root}.")
+            console.hint(
+                tr(
+                    "Si el servidor está detenido, arráncalo con 'llmctl on' "
+                    "(o revisa 'llmctl status' / 'llmctl doctor').",
+                    "If the server is stopped, start it with 'llmctl on' "
+                    "(or inspect 'llmctl status' / 'llmctl doctor').",
+                )
+            )
         return 1
 
     if console.json_mode:
@@ -4095,7 +4258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.show_help or args.command == "help":
-            render_grouped_help(console)
+            render_grouped_help(console, extended=bool(getattr(args, "help_extension", False)))
             return 0
 
         if getattr(args, "root_set_homelab", False):
@@ -4245,7 +4408,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 temperature=args.temp,
                 max_tokens=args.max_tokens,
                 stream=not args.no_stream,
-                show_thinking=not args.no_think,
+                show_thinking=bool(getattr(args, "show_think", False))
+                and not bool(getattr(args, "no_think", False)),
                 log_history=not args.no_log,
                 ephemeral=bool(args.ephemeral),
                 project_ref=str(args.chat_project or ""),
