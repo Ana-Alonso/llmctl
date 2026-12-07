@@ -347,9 +347,9 @@ def test_cli_load_and_unload_commands(
     assert cli.main(["unload", "--ini", str(ini)]) == 0
     assert len(freed) == 3
 
-    # 7. Completions & grouped help include load & unload
+    # 7. Completions & extended grouped help include load & unload
     capsys.readouterr()
-    assert cli.main(["help"]) == 0
+    assert cli.main(["help", "--extension"]) == 0
     help_txt = capsys.readouterr().out
     assert "load [alias]" in help_txt
     assert "unload [alias]" in help_txt

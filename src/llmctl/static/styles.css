@@ -1061,6 +1061,46 @@
   .toast.warn::after { background: var(--warn); }
   .toast.err { border-color: rgba(248,113,113,0.48); color: var(--err-text); }
   .toast.err::after { background: var(--err); }
+  .toast-rich {
+    flex-direction: row; align-items: flex-start; cursor: pointer;
+    padding: 12px 15px 13px; max-width: 440px;
+  }
+  .toast-rich:hover { border-color: var(--accent-border-strong); }
+  .toast-rich-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .toast-rich-title { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.3; }
+  .toast-rich-sub { font-size: 12px; color: var(--text-soft); line-height: 1.4; }
+  .notif-bell-wrap { position: relative; display: inline-flex; }
+  .notif-unread-badge {
+    position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 99px; background: var(--accent-solid); color: var(--cta-fg);
+    font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+    display: none; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px var(--accent-glow);
+  }
+  .notif-unread-badge.show { display: inline-flex; animation: springPop .22s var(--ease-spring); }
+  .notif-inbox-pop {
+    position: absolute; top: calc(100% + 8px); right: 0; width: 350px; max-width: calc(100vw - 24px);
+    max-height: 420px; overflow-y: auto; z-index: 60;
+    background: var(--bg-pop); border: 1px solid var(--border-strong); border-radius: 15px;
+    box-shadow: var(--shadow-pop); padding: 10px; display: none; flex-direction: column; gap: 8px;
+    transform-origin: top right; animation: springPop .2s var(--ease);
+  }
+  .notif-inbox-pop.open { display: flex; }
+  .notif-inbox-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 2px 4px 8px; border-bottom: 1px solid var(--border);
+  }
+  .notif-inbox-item {
+    width: 100%; text-align: left; background: var(--bg-surface); border: 1px solid var(--border);
+    border-radius: 11px; padding: 9px 11px; cursor: pointer; color: var(--text);
+    display: flex; flex-direction: column; gap: 3px;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .notif-inbox-item:hover { border-color: var(--accent-border); background: var(--bg-hover); }
+  .notif-inbox-item.unread { border-left: 3px solid var(--accent); }
+  .notif-inbox-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; }
+  .notif-inbox-time { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); font-weight: 400; }
+  .notif-inbox-desc { font-size: 12px; color: var(--text-soft); line-height: 1.4; }
 
   /* Projects, Memory, MCP Catalog & Collapsible Run Accordions */
   .proj-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }

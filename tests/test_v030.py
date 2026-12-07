@@ -189,8 +189,18 @@ def test_sse_streaming_chat_and_pipes(
     rc = chat.run_chat("qwen", tmp_config, con, prompt="Saluda", stdin_text="diff --git a/x b/x")
     assert rc == 0
     text = out.getvalue()
-    assert "[Thinking]" in text
+    assert "[Thinking]" not in text
     assert "Hola mundo" in text
+
+    # Opt-in show_thinking=True prints [Thinking]
+    out_th = io.StringIO()
+    con_th = Console(color_mode="never", stdout=out_th, stderr=io.StringIO())
+    rc_th = chat.run_chat(
+        "qwen", tmp_config, con_th, prompt="Saluda", stdin_text="", show_thinking=True
+    )
+    assert rc_th == 0
+    assert "[Thinking]" in out_th.getvalue()
+    assert "Hola mundo" in out_th.getvalue()
 
     # Non-streaming JSON mode
     monkeypatch.setattr(

@@ -294,10 +294,10 @@ def test_cli_banner_updated_help_and_single_llama_server_installer() -> None:
     from llmctl.cli import render_grouped_help
     from llmctl.ui import Console
 
-    # 1. Banner + complete grouped help
+    # 1. Banner + extended grouped help
     buf = io.StringIO()
     con = Console(color_mode="never", stdout=buf, stderr=io.StringIO())
-    render_grouped_help(con)
+    render_grouped_help(con, extended=True)
     help_out = buf.getvalue()
     for token in ("llmctl", "chat | code", "slash", "transfer-data", "update", "uninstall"):
         assert token in help_out
@@ -829,5 +829,106 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
         "skeleton-card",
         ":focus-visible",
         "prefers-reduced-motion",
+        'id="notifBellBtn"',
+        'id="notifInboxPop"',
+        "pushAppNotification",
     ):
         assert marker in html
+    assert "Notification.requestPermission" not in html
+    assert "new Notification(" not in html
+
+
+def test_v035_wildcard_api_root_compact_help_and_cli_chat_formatting(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    import time
+
+    from llmctl.chat import (
+        _ThinkingStreamFilter,
+        render_terminal_markdown,
+        strip_inline_think_blocks,
+    )
+    from llmctl.config import load_config, normalize_api_root
+    from llmctl.ui import Console
+
+    # 1. Wildcard bind hosts (0.0.0.0 / ::) normalize to 127.0.0.1 for client requests
+    assert normalize_api_root("http://0.0.0.0:8080") == "http://127.0.0.1:8080"
+    assert normalize_api_root("http://[::]:8090/v1/models") == "http://127.0.0.1:8090"
+
+    cfg_file = tmp_path / "cfg_bind" / "config.toml"
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    cfg_file.write_text('[server]\nhost = "0.0.0.0"\nport = 8080\n', encoding="utf-8")
+    loaded = load_config(config_path=cfg_file)
+    assert loaded.host == "0.0.0.0"  # noqa: S104
+    assert loaded.api_root == "http://127.0.0.1:8080"
+
+    # 2. Compact `--help` vs full `--help --extension`
+    rc_compact = cli_main(["--help"])
+    assert rc_compact == 0
+    out_compact = capsys.readouterr().out
+    assert "--help --extension" in out_compact
+    assert "chat [alias]" in out_compact
+    assert "integrate <tool>" not in out_compact
+
+    rc_ext = cli_main(["--help", "--extension"])
+    assert rc_ext == 0
+    out_ext = capsys.readouterr().out
+    assert "integrate <tool>" in out_ext
+    assert "schedule [acción]" in out_ext or "schedule [action]" in out_ext
+
+    # 3. Inline `<think>...</think>` stripping across split SSE chunks + terminal Markdown
+    vis, th = strip_inline_think_blocks("<think>razonamiento interno</think>\nRespuesta final")
+    assert vis == "Respuesta final"
+    assert th == "razonamiento interno"
+
+    filt = _ThinkingStreamFilter()
+    vis_acc, th_acc = [], []
+    for piece in ("<thi", "nk>paso 1", " paso 2</th", "ink>\n\n**Hola** ", "`mundo`"):
+        v, t = filt.feed(piece)
+        vis_acc.append(v)
+        th_acc.append(t)
+    fv, ft = filt.flush()
+    vis_acc.append(fv)
+    th_acc.append(ft)
+    assert "".join(th_acc) == "paso 1 paso 2"
+    assert "".join(vis_acc) == "**Hola** `mundo`"
+
+    con = Console(color_mode="never", stdout=io.StringIO(), stderr=io.StringIO())
+    md_out = render_terminal_markdown(
+        "## Título\n\n- Elemento **importante** con `codigo`\n\n```python\nprint(1)\n```\n---",
+        con,
+        width=80,
+    )
+    assert "Título" in md_out
+    assert "## " not in md_out
+    assert "```" not in md_out
+    assert "print(1)" in md_out
+    assert "codigo" in md_out
+
+    # 4. TTY _TerminalMarkdownStreamer & _ThinkingSpinner lifecycle
+    from llmctl.chat import _TerminalMarkdownStreamer, _ThinkingSpinner
+
+    class _FakeTty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    tty_buf = _FakeTty()
+    tty_con = Console(color_mode="never", stdout=tty_buf, stderr=io.StringIO())
+    sp = _ThinkingSpinner(tty_con, enabled=True)
+    sp.start("Conectando...")
+    sp.set_label("Pensando...")
+    time.sleep(0.12)
+    sp.stop()
+    assert "Pensando..." in tty_buf.getvalue()
+
+    md_buf = _FakeTty()
+    md_con = Console(color_mode="never", stdout=md_buf, stderr=io.StringIO())
+    streamer = _TerminalMarkdownStreamer(md_con)
+    streamer.feed("### Hola\n```py\nx = 1\n```\nFinal")
+    streamer.flush()
+    streamed_txt = md_buf.getvalue()
+    assert "Hola" in streamed_txt
+    assert "x = 1" in streamed_txt
+    assert "Final" in streamed_txt
+    assert "```" not in streamed_txt

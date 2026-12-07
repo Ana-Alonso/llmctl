@@ -107,8 +107,13 @@ def test_i18n_resolution_and_english_cli(
     cfg = load_config(config_path=cfg_file, env={}, home=tmp_path)
     assert cfg.lang == "en"
 
-    # --lang en renders English grouped help and English Did-you-mean error
+    # --lang en renders English compact & extended grouped help and English Did-you-mean error
     assert cli.main(["--lang", "en", "--help"]) == 0
+    out_compact = capsys.readouterr().out
+    assert "Daily workflow" in out_compact
+    assert "--help --extension" in out_compact
+
+    assert cli.main(["--lang", "en", "--help", "--extension"]) == 0
     out = capsys.readouterr().out
     assert "Models & presets" in out
     assert "Global options" in out

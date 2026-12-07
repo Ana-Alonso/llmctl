@@ -2,6 +2,24 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.35.0] - 2026-12-07
+
+### Added
+- **CLI Chat: Hidden Reasoning by Default, Thinking Spinner & Terminal Markdown (`chat.py`, `cli.py`)**:
+  - Reasoning (`reasoning_content` and inline `<think>...</think>` blocks, even split across SSE chunks) is now hidden by default in `llmctl chat` / `llmctl code` (opt-in with `--show-thinking`).
+  - Added a live animated spinner (`⠋ Pensando... (1.8 s)`) while waiting or reasoning on TTY terminals, clearing cleanly the moment visible output begins.
+  - Added zero-dependency terminal Markdown rendering (`render_terminal_markdown` + line-buffered TTY streaming) with styled headings, bold/italic, inline code, wrapped bullets, and framed code blocks (keeping piped output plain and script-safe).
+- **Own In-App Notification Center — Zero Browser OS Popups (`static/index.html`, `static/styles.css`, `static/app.js`)**:
+  - Removed all `window.Notification` / `Notification.requestPermission()` browser popups completely.
+  - Added a topbar notification bell (`#notifBellBtn`), unread badge, spring inbox popover (`#notifInboxPop`), and clickable rich in-app toast cards (`pushAppNotification`) for scheduled tasks, memory updates, and live events alongside Telegram and Discord channels.
+- **Compact `--help` & Full `--help --extension` (`cli.py`)**:
+  - `llmctl --help` and `llmctl help` now display a concise set of essential daily commands with a pointer to `llmctl --help --extension` (or `llmctl help --extension` / `--all`) for the complete advanced command catalog.
+
+### Fixed
+- **Wildcard `0.0.0.0` Client URL Bug (`config.py`, `cli.py`)**:
+  - `normalize_api_root()` and `load_config()` now automatically rewrite listen-only wildcard hosts (`0.0.0.0`, `::`, `*`) to `127.0.0.1` for outbound client commands (`llmctl ps`, `llmctl chat`, etc.), and `set_config_server_endpoint()` persists `api_url` consistently.
+  - Added a clear `llmctl on` / `llmctl status` hint when `llmctl ps` cannot reach a stopped local server.
+
 ## [0.34.0] - 2026-12-07
 
 ### Added

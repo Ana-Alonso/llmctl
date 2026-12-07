@@ -232,13 +232,22 @@ def default_skills_dir(
 
 
 def normalize_api_root(raw_url: str) -> str:
-    """Normalize an API URL (accepting full endpoint URLs like .../v1/chat/completions)."""
+    """Normalize an API URL (accepting full endpoint URLs like .../v1/chat/completions).
+
+    Rewrites server wildcard bind hosts (`0.0.0.0`, `::`, `*`) to `127.0.0.1` so outbound
+    CLI/HTTP clients never attempt to connect to a listen-only wildcard address.
+    """
     cleaned = raw_url.strip().rstrip("/")
     if not cleaned:
         return f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
     if "://" not in cleaned:
         cleaned = f"http://{cleaned}"
     parsed = urlparse(cleaned)
+    hostname = (parsed.hostname or "").strip()
+    netloc = parsed.netloc
+    if hostname in {"0.0.0.0", "::", "*"}:  # noqa: S104
+        port_part = f":{parsed.port}" if parsed.port else ""
+        netloc = f"127.0.0.1{port_part}"
     path = parsed.path
     if "/v1/" in path:
         path = path.split("/v1/", 1)[0]
@@ -247,7 +256,7 @@ def normalize_api_root(raw_url: str) -> str:
     elif path in {"/infill", "/health", "/models"}:
         path = ""
     path = path.rstrip("/")
-    return f"{parsed.scheme}://{parsed.netloc}{path}"
+    return f"{parsed.scheme}://{netloc}{path}"
 
 
 def is_remote_api_url(api_root: str) -> bool:
@@ -772,7 +781,8 @@ def set_config_server_endpoint(
     server_sec["host"] = eff_host
     server_sec["port"] = eff_port
     server_sec["web_upstream_port"] = eff_up
-    server_sec["api_root"] = api_root
+    server_sec["api_url"] = api_root
+    server_sec.pop("api_root", None)
     raw["server"] = server_sec
     _save_toml_file(config_file, raw)
     return {
@@ -1005,12 +1015,13 @@ def load_config(
         or environ.get("LLMCTL_API_URL")
         or environ.get("LLM_API_URL")
         or str(profile_sec.get("api_url") or "")
-        or str(server_sec.get("api_url") or "")
+        or str(server_sec.get("api_url") or server_sec.get("api_root") or "")
     ).strip()
+    client_host = "127.0.0.1" if host in _WILDCARD_BIND_HOSTS else host
     api_root = (
         normalize_api_root(raw_api_url)
         if raw_api_url
-        else normalize_api_root(f"http://{host}:{port}")
+        else normalize_api_root(f"http://{client_host}:{port}")
     )
 
     raw_api_key = (

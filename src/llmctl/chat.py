@@ -5,8 +5,12 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
+import re
 import shlex
+import shutil
 import sys
+import textwrap
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -63,6 +67,345 @@ _IMAGE_MIME_FALLBACKS = {
     ".webp": "image/webp",
     ".gif": "image/gif",
 }
+
+_THINK_OPEN_TAGS = ("<think>", "<thinking>")
+_THINK_CLOSE_TAGS = ("</think>", "</thinking>")
+_THINK_BLOCK_RE = re.compile(r"<(think|thinking)\b[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+_ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+_HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+
+
+def strip_inline_think_blocks(text: str) -> tuple[str, str]:
+    """Extract inline `<think>...</think>` blocks, returning `(visible, extracted_thinking)`."""
+    if not text:
+        return "", ""
+    extracted: list[str] = []
+
+    def _collect(match: re.Match[str]) -> str:
+        body = match.group(2).strip()
+        if body:
+            extracted.append(body)
+        return ""
+
+    cleaned = _THINK_BLOCK_RE.sub(_collect, text)
+    # Also strip any unclosed trailing `<think>...` block cleanly
+    lower = cleaned.lower()
+    for tag in _THINK_OPEN_TAGS:
+        pos = lower.find(tag)
+        if pos != -1:
+            tail = cleaned[pos + len(tag) :].strip()
+            if tail:
+                extracted.append(tail)
+            cleaned = cleaned[:pos]
+            break
+    return cleaned.strip(), "\n\n".join(extracted)
+
+
+class _ThinkingStreamFilter:
+    """Incrementally separate inline `<think>...</think>` tags from streamed answer text."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self.in_think = False
+        self._close_tag = "</think>"
+
+    def feed(self, chunk: str) -> tuple[str, str]:
+        if not chunk:
+            return "", ""
+        self._buf += chunk
+        vis_out: list[str] = []
+        th_out: list[str] = []
+
+        while self._buf:
+            low = self._buf.lower()
+            if self.in_think:
+                idx = low.find(self._close_tag)
+                if idx != -1:
+                    th_out.append(self._buf[:idx])
+                    self._buf = self._buf[idx + len(self._close_tag) :]
+                    self.in_think = False
+                    # Swallow immediate leading newlines right after </think>
+                    self._buf = self._buf.lstrip("\r\n")
+                    continue
+                keep = len(self._close_tag) - 1
+                if len(self._buf) > keep:
+                    th_out.append(self._buf[:-keep])
+                    self._buf = self._buf[-keep:]
+                break
+
+            # Not inside <think>: search for earliest open tag
+            found_pos = -1
+            found_tag = ""
+            for tag in _THINK_OPEN_TAGS:
+                p = low.find(tag)
+                if p != -1 and (found_pos == -1 or p < found_pos):
+                    found_pos = p
+                    found_tag = tag
+            if found_pos != -1:
+                if found_pos > 0:
+                    vis_out.append(self._buf[:found_pos])
+                self._buf = self._buf[found_pos + len(found_tag) :]
+                self.in_think = True
+                self._close_tag = "</thinking>" if found_tag == "<thinking>" else "</think>"
+                continue
+
+            # Keep potential partial prefix of `<think>` / `<thinking>` at buffer end
+            max_keep = max(len(t) for t in _THINK_OPEN_TAGS) - 1
+            lt = self._buf.rfind("<")
+            if lt != -1 and len(self._buf) - lt <= max_keep:
+                tail_low = low[lt:]
+                if any(t.startswith(tail_low) for t in _THINK_OPEN_TAGS):
+                    if lt > 0:
+                        vis_out.append(self._buf[:lt])
+                        self._buf = self._buf[lt:]
+                    break
+            vis_out.append(self._buf)
+            self._buf = ""
+
+        return "".join(vis_out), "".join(th_out)
+
+    def flush(self) -> tuple[str, str]:
+        if not self._buf:
+            return "", ""
+        rem = self._buf
+        self._buf = ""
+        if self.in_think:
+            return "", rem
+        return rem, ""
+
+
+class _ThinkingSpinner:
+    """Animated single-line terminal spinner shown while waiting or reasoning."""
+
+    def __init__(self, console: Console, *, enabled: bool = True) -> None:
+        self._console = console
+        self._enabled = (
+            enabled
+            and not console.json_mode
+            and not console.quiet
+            and bool(getattr(console.stdout, "isatty", lambda: False)())
+        )
+        self._label = tr("Generando...", "Generating...")
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._started_at = 0.0
+        self._active = False
+
+    def start(self, label: str | None = None) -> None:
+        if not self._enabled:
+            return
+        with self._lock:
+            if label:
+                self._label = label
+            if self._active:
+                return
+            self._active = True
+            self._started_at = time.monotonic()
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def set_label(self, label: str) -> None:
+        with self._lock:
+            self._label = label
+
+    def _run(self) -> None:
+        frames = (
+            ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+            if self._console.unicode
+            else ("|", "/", "-", "\\")
+        )
+        idx = 0
+        while not self._stop.is_set():
+            with self._lock:
+                lbl = self._label
+                elapsed = max(0.0, time.monotonic() - self._started_at)
+            frame = frames[idx % len(frames)]
+            idx += 1
+            msg = f"  {self._console.cyan(frame)} {self._console.dim(f'{lbl} ({elapsed:.1f} s)')}"
+            try:
+                self._console.stdout.write(f"\r\x1b[2K{msg}")
+                self._console.stdout.flush()
+            except OSError:
+                break
+            self._stop.wait(0.1)
+
+    def stop(self) -> None:
+        with self._lock:
+            if not self._active:
+                return
+            self._active = False
+            self._stop.set()
+            thr = self._thread
+            self._thread = None
+        if thr is not None:
+            thr.join(timeout=0.3)
+        try:
+            self._console.stdout.write("\r\x1b[2K")
+            self._console.stdout.flush()
+        except OSError:
+            pass
+
+
+def _format_inline_md(text: str, console: Console) -> str:
+    """Format inline Markdown (`code`, **bold**, *italic*, [label](url)) for terminal output."""
+    text = _LINK_RE.sub(lambda m: f"{console.bold(m.group(1))} ({console.dim(m.group(2))})", text)
+    text = _INLINE_CODE_RE.sub(lambda m: console.cyan(m.group(1)), text)
+    text = _BOLD_RE.sub(lambda m: console.bold(m.group(1)), text)
+    text = _ITALIC_RE.sub(lambda m: console.dim(m.group(1)), text)
+    return text
+
+
+def render_terminal_markdown(
+    text: str,
+    console: Console,
+    *,
+    width: int | None = None,
+) -> str:
+    """Render Markdown cleanly for terminal display (zero external dependencies)."""
+    term_w = width or min(100, max(56, shutil.get_terminal_size((96, 24)).columns - 2))
+    out_lines: list[str] = []
+    in_code = False
+    vbar = "│" if console.unicode else "|"
+    tl = "┌─" if console.unicode else "+-"
+    bl = "└" if console.unicode else "+"
+    hbar = "─" if console.unicode else "-"
+    bullet_ch = "•" if console.unicode else "-"
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            if not in_code:
+                lang = stripped[3:].strip() or "code"
+                out_lines.append(console.dim(f"  {tl} {lang}"))
+                in_code = True
+            else:
+                out_lines.append(console.dim(f"  {bl}{hbar * min(36, max(12, term_w - 6))}"))
+                in_code = False
+            continue
+
+        if in_code:
+            out_lines.append(f"  {console.dim(vbar)} {console.cyan(raw_line)}")
+            continue
+
+        if not stripped:
+            out_lines.append("")
+            continue
+
+        if _HR_RE.match(raw_line):
+            out_lines.append(console.dim(hbar * min(48, term_w)))
+            continue
+
+        hm = _HEADING_RE.match(raw_line)
+        if hm:
+            lvl = len(hm.group(1))
+            title = _format_inline_md(hm.group(2).strip(), console)
+            if lvl <= 2:
+                out_lines.append(console.bold(console.cyan(title)))
+            else:
+                out_lines.append(console.bold(title))
+            continue
+
+        bm = _BULLET_RE.match(raw_line)
+        if bm:
+            indent = " " * len(bm.group(1))
+            body = _format_inline_md(bm.group(2).strip(), console)
+            wrapped = textwrap.wrap(
+                body,
+                width=max(30, term_w - len(indent) - 4),
+                break_long_words=False,
+                break_on_hyphens=False,
+            ) or [""]
+            out_lines.append(f"{indent}  {console.cyan(bullet_ch)} {wrapped[0]}")
+            out_lines.extend(f"{indent}    {cont}" for cont in wrapped[1:])
+            continue
+
+        formatted = _format_inline_md(raw_line, console)
+        if len(raw_line) > term_w and not raw_line.startswith((" ", "\t", "|")):
+            wrapped = textwrap.wrap(
+                formatted,
+                width=term_w,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+            out_lines.extend(wrapped or [formatted])
+        else:
+            out_lines.append(formatted)
+
+    if in_code:
+        out_lines.append(console.dim(f"  {bl}{hbar * min(36, max(12, term_w - 6))}"))
+    return "\n".join(out_lines)
+
+
+class _TerminalMarkdownStreamer:
+    """Stream tokens to terminal with line-buffered Markdown formatting on TTY, raw on pipes."""
+
+    def __init__(self, console: Console) -> None:
+        self._console = console
+        self._pretty = bool(getattr(console.stdout, "isatty", lambda: False)())
+        self._line_buf = ""
+        self._in_code = False
+        self._width = min(100, max(56, shutil.get_terminal_size((96, 24)).columns - 2))
+        self.wrote_any = False
+
+    def _emit_line(self, line: str, *, trailing_nl: bool = True) -> None:
+        if not self._pretty:
+            self._console.stdout.write(line + ("\n" if trailing_nl else ""))
+            self._console.stdout.flush()
+            self.wrote_any = True
+            return
+        stripped = line.strip()
+        vbar = "│" if self._console.unicode else "|"
+        tl = "┌─" if self._console.unicode else "+-"
+        bl = "└" if self._console.unicode else "+"
+        hbar = "─" if self._console.unicode else "-"
+        if stripped.startswith("```"):
+            if not self._in_code:
+                lang = stripped[3:].strip() or "code"
+                rendered = self._console.dim(f"  {tl} {lang}")
+                self._in_code = True
+            else:
+                rendered = self._console.dim(f"  {bl}{hbar * min(36, max(12, self._width - 6))}")
+                self._in_code = False
+        elif self._in_code:
+            rendered = f"  {self._console.dim(vbar)} {self._console.cyan(line)}"
+        else:
+            rendered = render_terminal_markdown(line, self._console, width=self._width)
+        self._console.stdout.write(rendered + ("\n" if trailing_nl else ""))
+        self._console.stdout.flush()
+        self.wrote_any = True
+
+    def feed(self, text: str) -> None:
+        if not text:
+            return
+        if not self._pretty:
+            self._console.stdout.write(text)
+            self._console.stdout.flush()
+            self.wrote_any = True
+            return
+        self._line_buf += text
+        while "\n" in self._line_buf:
+            line, self._line_buf = self._line_buf.split("\n", 1)
+            self._emit_line(line, trailing_nl=True)
+
+    def flush(self) -> None:
+        if self._line_buf:
+            self._emit_line(self._line_buf, trailing_nl=False)
+            self._line_buf = ""
+        if self._pretty and self._in_code:
+            bl = "└" if self._console.unicode else "+"
+            hbar = "─" if self._console.unicode else "-"
+            self._console.stdout.write(
+                "\n" + self._console.dim(f"  {bl}{hbar * min(36, max(12, self._width - 6))}")
+            )
+            self._console.stdout.flush()
+            self._in_code = False
 
 
 @dataclass
@@ -331,7 +674,7 @@ def _send_turn(
     temperature: float = 0.7,
     max_tokens: int | None = None,
     stream: bool = True,
-    show_thinking: bool = True,
+    show_thinking: bool = False,
     workspace_agent: WorkspaceAgentSession | None = None,
     workspace_ctx: HostNodeContext | None = None,
 ) -> tuple[str, str, TurnStats] | None:
@@ -455,8 +798,11 @@ def _send_turn(
                 _dispatch_tool_calls(tcalls)
                 continue
             elapsed = max(0.001, time.monotonic() - t0)
-            content = str(msg.get("content") or "")
-            reasoning = str(msg.get("reasoning_content") or "")
+            raw_content = str(msg.get("content") or "")
+            raw_reasoning = str(msg.get("reasoning_content") or "")
+            vis_content, inline_think = strip_inline_think_blocks(raw_content)
+            reasoning = "\n\n".join(p for p in (raw_reasoning.strip(), inline_think) if p)
+            content = vis_content
             if not content.strip() and reasoning.strip():
                 content = (
                     "⚠️ El modelo completó el razonamiento sin emitir respuesta visible. "
@@ -482,7 +828,8 @@ def _send_turn(
             else:
                 if show_thinking and reasoning.strip():
                     console.line(console.dim(f"[Thinking]\n{reasoning.strip()}\n"))
-                console.line(content)
+                is_tty = bool(getattr(console.stdout, "isatty", lambda: False)())
+                console.line(render_terminal_markdown(content, console) if is_tty else content)
             stats = TurnStats(
                 tokens=pred_n or max(1, len(content.split())),
                 elapsed_s=elapsed,
@@ -512,6 +859,10 @@ def _send_turn(
         round_content: list[str] = []
         tc_acc: dict[int, dict[str, Any]] = {}
         in_thinking = False
+        think_filter = _ThinkingStreamFilter()
+        md_streamer = _TerminalMarkdownStreamer(console)
+        spinner = _ThinkingSpinner(console, enabled=not show_thinking)
+        spinner.start(tr("Conectando...", "Connecting..."))
         try:
             for chunk in stream_sse_json(
                 infer_cfg.chat_completions_url,
@@ -541,17 +892,32 @@ def _send_turn(
                             in_thinking = True
                         console.stdout.write(console.dim(r_tok))
                         console.stdout.flush()
+                    else:
+                        spinner.set_label(tr("Pensando...", "Thinking..."))
 
                 c_tok = delta.get("content")
                 if isinstance(c_tok, str) and c_tok:
-                    if in_thinking:
-                        console.stdout.write("\n\n")
-                        in_thinking = False
-                    round_content.append(c_tok)
-                    content_parts.append(c_tok)
-                    chunk_tokens += 1
-                    console.stdout.write(c_tok)
-                    console.stdout.flush()
+                    vis_part, inline_th = think_filter.feed(c_tok)
+                    if inline_th:
+                        reasoning_parts.append(inline_th)
+                        chunk_tokens += 1
+                        if show_thinking:
+                            if not in_thinking:
+                                console.stdout.write(console.dim("[Thinking] "))
+                                in_thinking = True
+                            console.stdout.write(console.dim(inline_th))
+                            console.stdout.flush()
+                        else:
+                            spinner.set_label(tr("Pensando...", "Thinking..."))
+                    if vis_part:
+                        spinner.stop()
+                        if in_thinking:
+                            console.stdout.write("\n\n")
+                            in_thinking = False
+                        round_content.append(vis_part)
+                        content_parts.append(vis_part)
+                        chunk_tokens += 1
+                        md_streamer.feed(vis_part)
 
                 tc_deltas = delta.get("tool_calls")
                 if isinstance(tc_deltas, list):
@@ -575,13 +941,31 @@ def _send_turn(
                                 entry["function"]["name"] += str(fn_d["name"])
                             if fn_d.get("arguments"):
                                 entry["function"]["arguments"] += str(fn_d["arguments"])
+            rem_vis, rem_th = think_filter.flush()
+            if rem_th:
+                reasoning_parts.append(rem_th)
+                if show_thinking:
+                    console.stdout.write(console.dim(rem_th))
+                    console.stdout.flush()
+            if rem_vis:
+                spinner.stop()
+                if in_thinking:
+                    console.stdout.write("\n\n")
+                    in_thinking = False
+                round_content.append(rem_vis)
+                content_parts.append(rem_vis)
+                md_streamer.feed(rem_vis)
+            md_streamer.flush()
         except HttpError as exc:
+            spinner.stop()
             console.error(str(exc))
             hint = diagnose_error(str(exc))
             if hint:
                 console.hint(hint)
             return None
         except KeyboardInterrupt:
+            spinner.stop()
+            md_streamer.flush()
             console.stdout.write("\n")
             console.stdout.flush()
             elapsed = max(0.001, time.monotonic() - t0)
@@ -591,6 +975,8 @@ def _send_turn(
                 "".join(reasoning_parts),
                 TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed)),
             )
+        finally:
+            spinner.stop()
 
         tcalls = [
             tc_acc[i]
@@ -630,7 +1016,7 @@ def run_chat(
     temperature: float = 0.7,
     max_tokens: int | None = None,
     stream: bool = True,
-    show_thinking: bool = True,
+    show_thinking: bool = False,
     log_history: bool = True,
     ephemeral: bool = False,
     project_ref: str = "",

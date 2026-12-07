@@ -171,8 +171,14 @@ def test_grouped_help_and_did_you_mean_errors(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # Empty invocation, --help, and `help` all render grouped categories
+    # Empty invocation, --help, and `help` render compact grouped help; --extension renders full
     for argv in ([], ["--help"], ["help"]):
+        assert cli.main(argv) == 0
+        out = capsys.readouterr().out
+        assert "Uso diario" in out
+        assert "--help --extension" in out
+
+    for argv in (["--help", "--extension"], ["help", "--extension"]):
         assert cli.main(argv) == 0
         out = capsys.readouterr().out
         assert "Modelos y presets" in out
