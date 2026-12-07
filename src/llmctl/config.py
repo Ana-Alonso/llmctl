@@ -698,35 +698,94 @@ def set_config_server_binary(config_file: Path, binary_path: Path) -> None:
 _WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})  # noqa: S104
 
 
+def _linux_proc_port_in_use(port: int) -> bool:
+    """Check Linux `/proc/net/tcp{,6}` for any listening socket on *port* across all interfaces."""
+    hex_port = f"{int(port):04X}"
+    for proc_file in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
+        if not proc_file.is_file():
+            continue
+        try:
+            lines = proc_file.read_text(encoding="ascii", errors="ignore").splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            local_addr = parts[1]
+            state = parts[3]
+            if state == "0A" and local_addr.endswith(f":{hex_port}"):
+                return True
+    return False
+
+
 def is_port_free(host: str, port: int) -> bool:
     """Return True when TCP *port* can be bound cleanly on *host* (no listener active)."""
-    bind_host = "127.0.0.1" if host.strip() in _WILDCARD_BIND_HOSTS else host.strip()
+    clean_host = host.strip()
+    port_num = int(port)
+    is_wildcard = clean_host in _WILDCARD_BIND_HOSTS
+    if is_wildcard and _linux_proc_port_in_use(port_num):
+        return False
+
+    bind_host = "127.0.0.1" if is_wildcard else clean_host
+    excl_opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind((bind_host, int(port)))
-            return True
+            if excl_opt is not None:
+                sock.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
+            sock.bind((bind_host, port_num))
     except OSError:
         return False
 
+    if is_wildcard and socket.has_ipv6:
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock6:
+                if excl_opt is not None:
+                    sock6.setsockopt(socket.SOL_SOCKET, excl_opt, 1)
+                sock6.bind(("::1", port_num))
+        except OSError:
+            return False
+    return True
+
 
 def is_llmctl_listening_on(port: int, *, timeout: float = 0.6) -> bool:
-    """Return True if an existing llmctl or llama-server instance answers JSON on *port*."""
+    """Return True if an existing llmctl Web UI or llama-server instance answers on *port*."""
     import contextlib
     import json
     import urllib.request
 
-    for ep in ("/api/auth/status", "/health"):
+    def _get_json(path: str) -> dict[str, Any] | None:
         with (
             contextlib.suppress(Exception),
-            urllib.request.urlopen(f"http://127.0.0.1:{int(port)}{ep}", timeout=timeout) as r,
+            urllib.request.urlopen(f"http://127.0.0.1:{int(port)}{path}", timeout=timeout) as r,
         ):
             raw = r.read().decode("utf-8", errors="replace").strip()
             if raw.startswith("{"):
-                data = json.loads(raw)
-                if isinstance(data, dict) and (
-                    "auth_required" in data or "status" in data or "ok" in data
-                ):
-                    return True
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+        return None
+
+    # 1. llmctl Web UI signature
+    auth_st = _get_json("/api/auth/status")
+    if auth_st is not None and "homelab_enabled" in auth_st:
+        return True
+
+    # 2. llama-server unique /props signature
+    props = _get_json("/props")
+    if props is not None and (
+        "default_generation_settings" in props or "build_info" in props or "total_slots" in props
+    ):
+        return True
+
+    # 3. Fallback: llama-server /health + /models router/OpenAI list
+    health = _get_json("/health")
+    if health is not None and "status" in health:
+        models = _get_json("/models")
+        if models is not None and (
+            isinstance(models.get("data"), list) or isinstance(models.get("models"), list)
+        ):
+            return True
     return False
 
 
