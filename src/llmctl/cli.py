@@ -2051,8 +2051,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_node_br.add_argument(
         "--remote-port",
         type=int,
-        default=18081,
-        help="Puerto loopback a abrir en el servidor remoto (default: 18081)",
+        default=None,
+        help=(
+            "Puerto loopback a abrir en el servidor remoto "
+            "(default: 18081 con fallback automático si está ocupado)"
+        ),
     )
     p_node_br.add_argument("--ssh-port", type=int, help="Puerto SSH del servidor (default: 22)")
     p_node_br.add_argument(
@@ -2079,6 +2082,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ejecutar el puente SSH en segundo plano (comportamiento por defecto)",
     )
+    p_node_br.add_argument(
+        "--replace",
+        dest="replace_bridge",
+        action="store_true",
+        help="Cerrar un puente SSH local previo hacia el mismo destino/puerto antes de abrir otro",
+    )
     p_node_inv = node_sub.add_parser(
         "invite",
         aliases=["connect-info", "pair"],
@@ -2094,8 +2103,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_node_inv.add_argument(
         "--remote-port",
         type=int,
-        default=18081,
-        help="Puerto loopback del puente SSH en este servidor (default: 18081)",
+        default=None,
+        help=(
+            "Puerto loopback del puente SSH en este servidor "
+            "(default: siguiente puerto libre desde 18081)"
+        ),
     )
     node_sub.add_parser(
         "status",

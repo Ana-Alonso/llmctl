@@ -46,7 +46,10 @@ from llmctl.nodes import (
     clear_node_link,
     collect_hybrid_models,
     delete_node,
+    diagnose_remote_forward_failure,
+    find_active_local_bridge,
     find_node,
+    is_remote_forward_failure,
     load_node_link,
     load_nodes,
     probe_central_server,
@@ -81,6 +84,7 @@ from llmctl.slash_commands import (
     load_custom_slash_commands,
     save_custom_slash_command,
 )
+from llmctl.ssh_sessions import close_ssh_connection
 from llmctl.ui import Console
 from llmctl.updater import (
     check_latest_release,
@@ -1276,10 +1280,11 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         return 0
 
     if action in {"invite", "connect-info", "pair"}:
+        raw_inv_rport = getattr(args, "remote_port", None)
         info = build_central_connect_info(
             config,
             node_name=str(getattr(args, "node_name", "") or "").strip(),
-            remote_port=int(getattr(args, "remote_port", DEFAULT_BRIDGE_REMOTE_PORT) or 18081),
+            remote_port=int(raw_inv_rport) if raw_inv_rport is not None else None,
         )
         if console.json_mode:
             console.emit_json(info)
@@ -1352,9 +1357,12 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
             )
             return 1
         lport = int(args.local_port or DEFAULT_BRIDGE_LOCAL_PORT)
-        rport = int(args.remote_port or DEFAULT_BRIDGE_REMOTE_PORT)
+        raw_rport = getattr(args, "remote_port", None)
+        explicit_rport = raw_rport is not None
+        rport = int(raw_rport) if explicit_rport else DEFAULT_BRIDGE_REMOTE_PORT
         sport = int(args.ssh_port or config.homelab_ssh_port or 22)
         bg_mode = not bool(getattr(args, "foreground", False))
+        replace_bridge = bool(getattr(args, "replace_bridge", False))
         # Auto-persist local node_link.json so Web UI & CLI know this device is a linked node
         import socket
 
@@ -1371,29 +1379,37 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
             or (existing_link.central_url if existing_link is not None else "")
             or f"http://{ssh_host}:8080"
         )
-        with contextlib.suppress(ValueError, OSError):
-            save_node_link(
-                config,
-                NodeLinkConfig(
-                    node_name=bridge_name,
-                    central_url=bridge_central,
-                    enabled=True,
-                    central_ssh=eff_target,
-                    ssh_port=sport,
-                    local_port=lport,
-                    remote_port=rport,
-                ),
-            )
+
+        def _persist_bridge_link(final_rport: int) -> None:
+            with contextlib.suppress(ValueError, OSError):
+                save_node_link(
+                    config,
+                    NodeLinkConfig(
+                        node_name=bridge_name,
+                        central_url=bridge_central,
+                        enabled=True,
+                        central_ssh=eff_target,
+                        ssh_port=sport,
+                        local_port=lport,
+                        remote_port=final_rport,
+                    ),
+                )
+
         posix_bg = bg_mode and sys.platform != "win32"
-        argv = build_node_bridge_command(
-            eff_target,
-            local_port=lport,
-            remote_port=rport,
-            ssh_port=sport,
-            ssh_bin=ssh_bin,
-            background=posix_bg,
-        )
+
+        def _make_argv(target_rport: int) -> list[str]:
+            return build_node_bridge_command(
+                eff_target,
+                local_port=lport,
+                remote_port=target_rport,
+                ssh_port=sport,
+                ssh_bin=ssh_bin,
+                background=posix_bg,
+            )
+
+        argv = _make_argv(rport)
         if console.json_mode:
+            _persist_bridge_link(rport)
             console.emit_json(
                 {
                     "ok": True,
@@ -1408,6 +1424,111 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                 }
             )
             return 0
+
+        existing_bridge = find_active_local_bridge(eff_target, remote_port=rport)
+        if existing_bridge is not None:
+            if replace_bridge:
+                closed = close_ssh_connection(existing_bridge.pid)
+                if closed.get("ok"):
+                    console.info(
+                        tr(
+                            "Puente SSH previo cerrado (PID {pid}). Abriendo uno nuevo...",
+                            "Closed previous SSH bridge (PID {pid}). Opening a new one...",
+                            pid=existing_bridge.pid,
+                        )
+                    )
+                else:
+                    console.warn(
+                        str(closed.get("error") or "")
+                        or tr(
+                            "No se pudo cerrar el puente SSH previo (PID {pid}).",
+                            "Could not close previous SSH bridge (PID {pid}).",
+                            pid=existing_bridge.pid,
+                        )
+                    )
+            else:
+                _persist_bridge_link(rport)
+                console.ok(
+                    tr(
+                        "Ya hay un puente SSH activo desde este equipo hacia {t} "
+                        "(PID {pid}, puerto remoto :{rp}).",
+                        "An SSH bridge from this device to {t} is already active "
+                        "(PID {pid}, remote port :{rp}).",
+                        t=eff_target,
+                        pid=existing_bridge.pid,
+                        rp=rport,
+                    )
+                )
+                console.info(
+                    tr(
+                        "Ver conexiones: llmctl ssh  ·  Reemplazar: repite el comando con "
+                        "--replace\n"
+                        "En el servidor registra este equipo (una sola vez) con:\n"
+                        "  llmctl node add {name} http://127.0.0.1:{rp}",
+                        "Inspect connections: llmctl ssh  ·  Replace: re-run with --replace\n"
+                        "Register this device once on the server with:\n"
+                        "  llmctl node add {name} http://127.0.0.1:{rp}",
+                        name=bridge_name,
+                        rp=rport,
+                    )
+                )
+                return 0
+
+        def _report_remote_forward_failure(
+            failed_rport: int, err_text: str, diag: dict[str, Any]
+        ) -> None:
+            if err_text:
+                console.warn(err_text)
+            reason = str(diag.get("reason") or "unknown")
+            if reason == "forwarding_disabled":
+                console.error(
+                    tr(
+                        "El servidor SSH remoto rechaza el reenvío inverso (-R) porque "
+                        "AllowTcpForwarding está desactivado en /etc/ssh/sshd_config.\n"
+                        "Actívalo en el servidor central con:\n"
+                        "  AllowTcpForwarding yes\n"
+                        "y recarga sshd (ej: sudo systemctl reload sshd).",
+                        "The remote SSH server rejected reverse forwarding (-R) because "
+                        "AllowTcpForwarding is disabled in /etc/ssh/sshd_config.\n"
+                        "Enable it on the central server with:\n"
+                        "  AllowTcpForwarding yes\n"
+                        "and reload sshd (e.g. sudo systemctl reload sshd).",
+                    )
+                )
+                return
+            next_rp = int(diag.get("suggested_port") or (failed_rport + 1))
+            if next_rp > 65535:
+                next_rp = DEFAULT_BRIDGE_REMOTE_PORT + 1
+            console.error(
+                tr(
+                    "El servidor remoto rechazó abrir el puerto de escucha 127.0.0.1:{rp}.\n"
+                    "Causas habituales y solución rápida:\n"
+                    "  1) Puerto {rp} ya ocupado en el servidor (túnel SSH huérfano u otro nodo):\n"
+                    "     En el servidor revisa 'ss -tlnp | grep :{rp}' o 'llmctl ssh' "
+                    "y cierra túneles viejos.\n"
+                    "  2) O usa otro puerto remoto libre directamente:\n"
+                    "     llmctl node bridge {t} --remote-port {nrp} --name {name}\n"
+                    "     (y en el servidor: llmctl node add {name} http://127.0.0.1:{nrp})\n"
+                    "  3) Si el puerto está libre, comprueba 'AllowTcpForwarding yes' en "
+                    "/etc/ssh/sshd_config del servidor.",
+                    "The remote server refused to bind listen port 127.0.0.1:{rp}.\n"
+                    "Common causes and quick fixes:\n"
+                    "  1) Port {rp} is already bound on the server "
+                    "(stale SSH tunnel or another node):\n"
+                    "     On the server check 'ss -tlnp | grep :{rp}' or 'llmctl ssh' "
+                    "and close stale tunnels.\n"
+                    "  2) Or pick another free remote port directly:\n"
+                    "     llmctl node bridge {t} --remote-port {nrp} --name {name}\n"
+                    "     (and on the server: llmctl node add {name} http://127.0.0.1:{nrp})\n"
+                    "  3) If the port is free, verify 'AllowTcpForwarding yes' in the "
+                    "server's /etc/ssh/sshd_config.",
+                    rp=failed_rport,
+                    nrp=next_rp,
+                    t=eff_target,
+                    name=bridge_name,
+                )
+            )
+
         if bg_mode:
             console.info(
                 tr(
@@ -1421,6 +1542,7 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                 )
             )
             if sys.platform == "win32":
+                _persist_bridge_link(rport)
                 flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
                     subprocess, "CREATE_NEW_PROCESS_GROUP", 0
                 )
@@ -1442,9 +1564,40 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                 )
                 rc_br = 0
             else:
-                proc = subprocess.run(argv, check=False)
+                proc = subprocess.run(argv, check=False, stderr=subprocess.PIPE, text=True)
                 rc_br = int(proc.returncode)
+                err_text = str(getattr(proc, "stderr", "") or "").strip()
+                if rc_br != 0 and is_remote_forward_failure(err_text):
+                    diag = diagnose_remote_forward_failure(
+                        eff_target, remote_port=rport, ssh_port=sport, ssh_bin=ssh_bin
+                    )
+                    suggested_port = diag.get("suggested_port")
+                    if (
+                        diag.get("reason") == "port_in_use"
+                        and not explicit_rport
+                        and isinstance(suggested_port, int)
+                        and suggested_port != rport
+                    ):
+                        console.warn(
+                            tr(
+                                "El puerto remoto :{old} ya está ocupado en el servidor; "
+                                "reintentando automáticamente en :{new}...",
+                                "Remote port :{old} is already in use on the server; "
+                                "retrying automatically on :{new}...",
+                                old=rport,
+                                new=suggested_port,
+                            )
+                        )
+                        rport = suggested_port
+                        argv = _make_argv(rport)
+                        proc2 = subprocess.run(argv, check=False, stderr=subprocess.PIPE, text=True)
+                        rc_br = int(proc2.returncode)
+                        err_text = str(getattr(proc2, "stderr", "") or "").strip()
+                    if rc_br != 0:
+                        _report_remote_forward_failure(rport, err_text, diag)
+                        return rc_br
                 if rc_br == 0:
+                    _persist_bridge_link(rport)
                     console.ok(
                         tr(
                             "Puente SSH activo en segundo plano (local 127.0.0.1:{lp} -> "
@@ -1456,6 +1609,8 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                         )
                     )
                 else:
+                    if err_text:
+                        console.warn(err_text)
                     console.error(
                         tr(
                             "No se pudo abrir el puente SSH (código {c}). Prueba con "
@@ -1480,6 +1635,7 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
             )
             return rc_br
 
+        _persist_bridge_link(rport)
         console.info(
             tr(
                 "Abriendo puente híbrido SSH en primer plano hacia {t} "
@@ -1498,8 +1654,54 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                 name=bridge_name,
             )
         )
-        proc = subprocess.run(argv, check=False)
-        return int(proc.returncode)
+        try:
+            proc = subprocess.run(argv, check=False, stderr=subprocess.PIPE, text=True)
+        except KeyboardInterrupt:
+            return 0
+        rc_br = int(proc.returncode)
+        err_text = str(getattr(proc, "stderr", "") or "").strip()
+        if rc_br != 0 and is_remote_forward_failure(err_text):
+            diag = diagnose_remote_forward_failure(
+                eff_target, remote_port=rport, ssh_port=sport, ssh_bin=ssh_bin
+            )
+            suggested_port = diag.get("suggested_port")
+            if (
+                diag.get("reason") == "port_in_use"
+                and not explicit_rport
+                and isinstance(suggested_port, int)
+                and suggested_port != rport
+            ):
+                console.warn(
+                    tr(
+                        "El puerto remoto :{old} ya está ocupado en el servidor; "
+                        "reintentando automáticamente en :{new}...\n"
+                        "En el servidor registra este equipo con:\n"
+                        "  llmctl node add {name} http://127.0.0.1:{new}",
+                        "Remote port :{old} is already in use on the server; "
+                        "retrying automatically on :{new}...\n"
+                        "Register this machine on the server with:\n"
+                        "  llmctl node add {name} http://127.0.0.1:{new}",
+                        old=rport,
+                        new=suggested_port,
+                        name=bridge_name,
+                    )
+                )
+                rport = suggested_port
+                _persist_bridge_link(rport)
+                argv = _make_argv(rport)
+                try:
+                    proc2 = subprocess.run(argv, check=False, stderr=subprocess.PIPE, text=True)
+                except KeyboardInterrupt:
+                    return 0
+                rc_br = int(proc2.returncode)
+                err_text = str(getattr(proc2, "stderr", "") or "").strip()
+            if rc_br != 0:
+                _report_remote_forward_failure(rport, err_text, diag)
+                return rc_br
+            return 0
+        if rc_br != 0 and err_text:
+            console.warn(err_text)
+        return rc_br
 
     return 1
 

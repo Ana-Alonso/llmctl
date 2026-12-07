@@ -340,8 +340,9 @@ def list_ssh_connections(
         return []
     if res.returncode != 0:
         return []
+    stdout_txt = getattr(res, "stdout", "") or ""
     return parse_ps_ssh_lines(
-        res.stdout.splitlines(),
+        stdout_txt.splitlines(),
         include_incoming=include_incoming,
         tunnels_only=tunnels_only,
     )
