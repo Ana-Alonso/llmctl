@@ -700,33 +700,67 @@ _WILDCARD_BIND_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})  # noqa: S104
 
 def is_port_free(host: str, port: int) -> bool:
     """Return True when TCP *port* can be bound cleanly on *host* (no listener active)."""
-    bind_host = "127.0.0.1" if host.strip() in _WILDCARD_BIND_HOSTS else host.strip()
+    clean_host = host.strip()
+    port_num = int(port)
+    if clean_host in _WILDCARD_BIND_HOSTS:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("0.0.0.0", port_num))  # noqa: S104
+        except OSError:
+            return False
+        if clean_host == "::" and socket.has_ipv6:
+            try:
+                with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock6:
+                    sock6.bind(("::", port_num))
+            except OSError:
+                return False
+        return True
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind((bind_host, int(port)))
+            sock.bind((clean_host, port_num))
             return True
     except OSError:
         return False
 
 
 def is_llmctl_listening_on(port: int, *, timeout: float = 0.6) -> bool:
-    """Return True if an existing llmctl or llama-server instance answers JSON on *port*."""
+    """Return True if an existing llmctl Web UI or llama-server instance answers on *port*."""
     import contextlib
     import json
     import urllib.request
 
-    for ep in ("/api/auth/status", "/health"):
+    def _get_json(path: str) -> dict[str, Any] | None:
         with (
             contextlib.suppress(Exception),
-            urllib.request.urlopen(f"http://127.0.0.1:{int(port)}{ep}", timeout=timeout) as r,
+            urllib.request.urlopen(f"http://127.0.0.1:{int(port)}{path}", timeout=timeout) as r,
         ):
             raw = r.read().decode("utf-8", errors="replace").strip()
             if raw.startswith("{"):
-                data = json.loads(raw)
-                if isinstance(data, dict) and (
-                    "auth_required" in data or "status" in data or "ok" in data
-                ):
-                    return True
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+        return None
+
+    # 1. llmctl Web UI signature
+    auth_st = _get_json("/api/auth/status")
+    if auth_st is not None and "homelab_enabled" in auth_st:
+        return True
+
+    # 2. llama-server unique /props signature
+    props = _get_json("/props")
+    if props is not None and (
+        "default_generation_settings" in props or "build_info" in props or "total_slots" in props
+    ):
+        return True
+
+    # 3. Fallback: llama-server /health + /models router/OpenAI list
+    health = _get_json("/health")
+    if health is not None and "status" in health:
+        models = _get_json("/models")
+        if models is not None and (
+            isinstance(models.get("data"), list) or isinstance(models.get("models"), list)
+        ):
+            return True
     return False
 
 

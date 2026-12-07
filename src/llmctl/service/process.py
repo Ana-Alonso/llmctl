@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import TextIO
 
-from llmctl.config import AppConfig
+from llmctl.config import AppConfig, ensure_available_server_ports
 from llmctl.presets import ensure_ini
 from llmctl.service.base import (
     ServiceActionResult,
@@ -212,6 +212,14 @@ class ProcessBackend(ServiceBackend):
             )
 
         ensure_ini(self.config.models_ini)
+        old_port = self.config.port
+        reassigned_from: int | None = None
+        try:
+            changed_ports, _np, _nu = ensure_available_server_ports(self.config)
+            if changed_ports:
+                reassigned_from = old_port
+        except OSError:
+            pass
         try:
             argv = (
                 build_server_argv(self.config, port_override=self.config.web_upstream_port)
@@ -237,20 +245,26 @@ class ProcessBackend(ServiceBackend):
             )
 
         self._write_pid_state(proc.pid, argv, web_pid=web_pid)
+        port_note = (
+            f" [puerto {reassigned_from} ocupado; reasignado a :{self.config.port}]"
+            if reassigned_from is not None
+            else ""
+        )
         if web_pid is not None:
             return ServiceActionResult(
                 ok=True,
                 message=(
                     f"Web UI + proxy iniciado en {self.config.api_root} "
                     f"(web PID {web_pid}, llama-server PID {proc.pid} en "
-                    f":{self.config.web_upstream_port})."
+                    f":{self.config.web_upstream_port}).{port_note}"
                 ),
                 backend=self.name,
             )
         return ServiceActionResult(
             ok=True,
             message=(
-                f"llama-server iniciado en segundo plano (PID {proc.pid}, {self.config.api_root})."
+                f"llama-server iniciado en segundo plano "
+                f"(PID {proc.pid}, {self.config.api_root}).{port_note}"
             ),
             backend=self.name,
         )

@@ -370,7 +370,8 @@ def test_systemd_restart_auto_installs_missing_unit_and_html_error_diagnosis(
     ):
         fail_res = backend.start()
     assert fail_res.ok is False
-    assert "llmctl config --port 8090" in fail_res.message
+    assert "llmctl config --port " in fail_res.message
+    assert "ocupado" in fail_res.message.lower()
 
     from llmctl.service.systemd import _diagnose_systemd_failure
 

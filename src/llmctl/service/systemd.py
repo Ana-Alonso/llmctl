@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import shlex
 import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from llmctl.config import AppConfig
+from llmctl.config import AppConfig, ensure_available_server_ports, find_free_port
 from llmctl.presets import ensure_ini
 from llmctl.service.base import (
     ServiceActionResult,
@@ -55,10 +56,22 @@ def _diagnose_systemd_failure(unit: str, log_tail: str, port: int, api_root: str
     """Turn raw systemd/journalctl output into an actionable Spanish diagnosis."""
     low = log_tail.lower()
     hint = ""
-    if "address already in use" in low or "failed to bind" in low:
+    if any(
+        tok in low
+        for tok in (
+            "address already in use",
+            "failed to bind",
+            "couldn't bind",
+            "could not bind",
+            "bind http server socket",
+        )
+    ):
+        suggested_port = 8090
+        with contextlib.suppress(OSError):
+            suggested_port = find_free_port("0.0.0.0", port + 1)  # noqa: S104
         hint = (
             f"El puerto {port} ya está ocupado por otro servicio. "
-            "Cámbialo en un comando con: llmctl config --port 8090"
+            f"Cámbialo en un comando con: llmctl config --port {suggested_port} && llmctl restart"
         )
     elif "cannot open shared object file" in low or "libllama" in low or "libggml" in low:
         hint = (
@@ -84,8 +97,26 @@ def _diagnose_systemd_failure(unit: str, log_tail: str, port: int, api_root: str
 
     excerpt = ""
     if log_tail.strip():
-        lines = [ln.strip() for ln in log_tail.strip().splitlines() if ln.strip()][-4:]
-        excerpt = "\n  Log: " + " | ".join(lines)
+        raw_lines = [ln.strip() for ln in log_tail.strip().splitlines() if ln.strip()]
+        err_lines = [
+            ln
+            for ln in raw_lines
+            if any(
+                k in ln.lower()
+                for k in (
+                    "couldn't bind",
+                    "could not bind",
+                    "address already in use",
+                    "failed to bind",
+                    "cannot open shared object",
+                    "illegal instruction",
+                    "exiting due to",
+                    " e srv ",
+                )
+            )
+        ]
+        chosen = err_lines[-3:] if err_lines else raw_lines[-4:]
+        excerpt = "\n  Log: " + " | ".join(chosen)
     return f"{unit} no respondió en {api_root}.{excerpt}\n  Sugerencia: {hint}"
 
 
@@ -310,29 +341,47 @@ class SystemdBackend(ServiceBackend):
                 return res
         return None
 
-    def _read_journal_tail(self, unit: str, *, lines: int = 12) -> str:
+    def _read_journal_tail(self, unit: str, *, lines: int = 20) -> str:
         if not shutil.which("journalctl"):
             return ""
+        base_cmd = [
+            "journalctl",
+            "--user",
+            "-u",
+            unit,
+            "-n",
+            str(lines),
+            "--no-pager",
+            "--output=cat",
+        ]
+        # Bound scan to the last 5 minutes first so low-power CPUs don't time out on huge journals
+        for extra in (["--since", "5 minutes ago"], []):
+            try:
+                proc = subprocess.run(
+                    [*base_cmd, *extra],
+                    capture_output=True,
+                    text=True,
+                    timeout=6.0,
+                    check=False,
+                )
+                out = (proc.stdout or "").strip()
+                if out:
+                    return out
+            except (OSError, subprocess.SubprocessError):
+                continue
+        return ""
+
+    def _ensure_ports_available(self) -> int | None:
+        """Auto-reassign occupied non-llmctl ports before starting or restarting systemd units."""
+        api_ok, _ = probe_api_status(self.config)
+        if api_ok and self._run_systemctl("is-active", "llama-server").returncode == 0:
+            return None
+        old_port = self.config.port
         try:
-            proc = subprocess.run(
-                [
-                    "journalctl",
-                    "--user",
-                    "-u",
-                    unit,
-                    "-n",
-                    str(lines),
-                    "--no-pager",
-                    "--output=cat",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=3.0,
-                check=False,
-            )
-            return (proc.stdout or "").strip()
-        except (OSError, subprocess.SubprocessError):
-            return ""
+            changed, _new_port, _new_up = ensure_available_server_ports(self.config)
+        except OSError:
+            return None
+        return old_port if changed else None
 
     def _unit_crashed(self, unit: str) -> bool:
         proc = self._run_systemctl("show", "-p", "ActiveState,SubState", "--value", unit)
@@ -378,6 +427,7 @@ class SystemdBackend(ServiceBackend):
         )
 
     def start(self) -> ServiceActionResult:
+        reassigned_from = self._ensure_ports_available()
         sync_err = self._ensure_units_synced()
         if sync_err is not None:
             return sync_err
@@ -399,18 +449,24 @@ class SystemdBackend(ServiceBackend):
         ready, err_msg = self._wait_until_ready()
         if not ready:
             return ServiceActionResult(ok=False, message=err_msg, backend=self.name)
+        port_note = (
+            f" [puerto {reassigned_from} ocupado; reasignado a :{self.config.port}]"
+            if reassigned_from is not None
+            else ""
+        )
         if self.config.web_proxy:
             return ServiceActionResult(
                 ok=True,
                 message=(
                     f"Web UI + proxy activo en {self.config.api_root} "
-                    f"(llama-server interno en :{self.config.web_upstream_port}, systemd --user)."
+                    f"(llama-server interno en :{self.config.web_upstream_port}, "
+                    f"systemd --user).{port_note}"
                 ),
                 backend=self.name,
             )
         return ServiceActionResult(
             ok=True,
-            message=f"llama-server activo en {self.config.api_root} (systemd --user).",
+            message=f"llama-server activo en {self.config.api_root} (systemd --user).{port_note}",
             backend=self.name,
         )
 
@@ -435,6 +491,7 @@ class SystemdBackend(ServiceBackend):
             self.config.web_proxy and not self.web_unit_path.exists()
         ):
             return self.start()
+        reassigned_from = self._ensure_ports_available()
         sync_err = self._ensure_units_synced()
         if sync_err is not None:
             return sync_err
@@ -456,18 +513,26 @@ class SystemdBackend(ServiceBackend):
         ready, err_msg = self._wait_until_ready()
         if not ready:
             return ServiceActionResult(ok=False, message=err_msg, backend=self.name)
+        port_note = (
+            f" [puerto {reassigned_from} ocupado; reasignado a :{self.config.port}]"
+            if reassigned_from is not None
+            else ""
+        )
         if self.config.web_proxy:
             return ServiceActionResult(
                 ok=True,
                 message=(
                     f"Web UI + proxy reiniciado en {self.config.api_root} "
-                    f"(llama-server interno en :{self.config.web_upstream_port}, systemd --user)."
+                    f"(llama-server interno en :{self.config.web_upstream_port}, "
+                    f"systemd --user).{port_note}"
                 ),
                 backend=self.name,
             )
         return ServiceActionResult(
             ok=True,
-            message=f"llama-server reiniciado en {self.config.api_root} (systemd --user).",
+            message=(
+                f"llama-server reiniciado en {self.config.api_root} (systemd --user).{port_note}"
+            ),
             backend=self.name,
         )
 

@@ -2,6 +2,15 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.36.1] - 2026-12-07
+
+### Fixed
+- **Automatic Port Conflict Resolution on `llmctl on` / `llmctl restart` (`config.py`, `service/systemd.py`, `service/process.py`)**:
+  - Fixed `is_port_free()` to actually test wildcard `0.0.0.0` binding when `host` is a wildcard (`0.0.0.0` / `::` / `*`), catching listeners on any network interface instead of only `127.0.0.1`.
+  - Tightened `is_llmctl_listening_on()` to require `llmctl` (`/api/auth/status` with `homelab_enabled`) or `llama-server` (`/props` or `/health` + `/models`) signatures so foreign services exposing `/health -> {"status": "ok"}` are no longer mistaken for `llmctl`.
+  - Wired `ensure_available_server_ports()` into `SystemdBackend.start()`/`restart()` and `ProcessBackend.start()` so occupied ports are automatically reassigned to the next free port, systemd units are resynced, and the user is notified of the active URL.
+  - Updated `_diagnose_systemd_failure()` to recognize llama-server's `couldn't bind HTTP server socket` error line, prioritize error lines in the excerpt, and bound `journalctl` reads with `--since "5 minutes ago"` and a 6s timeout so slow CPUs never time out when diagnosing crash loops.
+
 ## [0.36.0] - 2026-12-07
 
 ### Added
