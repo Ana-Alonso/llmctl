@@ -803,6 +803,7 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
         patch("llmctl.cli.load_config", return_value=cfg),
         patch("llmctl.cli_workspace.shutil.which", return_value="/usr/bin/ssh"),
         patch("llmctl.cli_workspace.sys.platform", "linux"),
+        patch("llmctl.cli_workspace.find_active_local_bridge", return_value=None),
         patch("llmctl.cli_workspace.subprocess.run", side_effect=_fake_bridge_run),
     ):
         rc_bg = cli_main(["node", "bridge", "demo@100.64.0.10", "--name", "laptop"])
