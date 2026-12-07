@@ -704,6 +704,73 @@ def toggle_scheduled_task(config: AppConfig, task_id: int, enabled: bool) -> Sch
     return _row_to_task(row) if row else None
 
 
+def update_scheduled_task(
+    config: AppConfig,
+    task_id: int,
+    *,
+    title: str | None = None,
+    prompt: str | None = None,
+    schedule_expr: str | None = None,
+    schedule_label: str | None = None,
+    model: str | None = None,
+    max_runs: int | None = None,
+    offline_policy: str | None = None,
+    fallback_model: str | None = None,
+    enabled: bool | None = None,
+) -> ScheduledTask | None:
+    """Update an existing scheduled task atomically in SQLite."""
+    existing = get_scheduled_task(config, task_id)
+    if existing is None:
+        return None
+
+    next_prompt = prompt.strip() if prompt is not None else existing.prompt
+    if not next_prompt:
+        raise ValueError(tr("Describe la tarea a programar.", "Task description is required."))
+    next_title = (title.strip() or next_prompt[:64]) if title is not None else existing.title
+    next_expr = (
+        validate_cron_expression(schedule_expr)
+        if schedule_expr is not None
+        else existing.schedule_expr
+    )
+    next_label = (
+        (schedule_label.strip() or next_expr)
+        if schedule_label is not None
+        else existing.schedule_label
+    )
+    next_model = model.strip() if model is not None else existing.model
+    next_max_runs = max(1, min(500, int(max_runs))) if max_runs is not None else existing.max_runs
+    next_pol = existing.offline_policy
+    if offline_policy is not None:
+        cand_pol = offline_policy.strip().lower()
+        next_pol = cand_pol if cand_pol in VALID_OFFLINE_POLICIES else "fallback"
+    next_fb = fallback_model.strip() if fallback_model is not None else existing.fallback_model
+    next_enabled = bool(enabled) if enabled is not None else existing.enabled
+
+    with _connect(_ensure_schedules_db(config)) as conn:
+        conn.execute(
+            "UPDATE scheduled_tasks SET title = ?, prompt = ?, schedule_expr = ?, "
+            "schedule_label = ?, model = ?, max_runs = ?, offline_policy = ?, "
+            "fallback_model = ?, enabled = ? WHERE id = ?",
+            (
+                next_title,
+                next_prompt,
+                next_expr,
+                next_label,
+                next_model,
+                next_max_runs,
+                next_pol,
+                next_fb,
+                1 if next_enabled else 0,
+                int(task_id),
+            ),
+        )
+        row = conn.execute(
+            f"SELECT {_TASK_SELECT_COLS} FROM scheduled_tasks WHERE id = ?",  # noqa: S608
+            (int(task_id),),
+        ).fetchone()
+    return _row_to_task(row) if row else None
+
+
 def delete_scheduled_task(config: AppConfig, task_id: int) -> bool:
     with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))

@@ -133,6 +133,7 @@ ALL_KNOWN_COMMANDS = [
     "project",
     "mcp",
     "schedule",
+    "user",
     "notify",
     "rag",
     "node",
@@ -235,6 +236,13 @@ def _core_help_groups() -> list[tuple[str, list[tuple[str, str]]]]:
                     tr(
                         "Nodos híbridos: ls, add, edit, bridge, invite, link, transfer-data, rm",
                         "Hybrid nodes: ls, add, edit, bridge, invite, link, transfer-data, rm",
+                    ),
+                ),
+                (
+                    "user [acción]",
+                    tr(
+                        "Usuarios aislados y compartición: ls, add, use, rm, sharing, space",
+                        "Isolated users & node sharing: ls, add, use, rm, sharing, space",
                     ),
                 ),
                 (
@@ -1195,6 +1203,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Ocultar bloques de razonamiento [Thinking] (comportamiento por defecto)",
     )
     p_chat.add_argument(
+        "--reasoning-effort",
+        "--reasoning",
+        dest="reasoning_effort",
+        choices=["auto", "low", "medium", "high", "bajo", "medio", "alto"],
+        default="auto",
+        help="Nivel de razonamiento del modelo (auto, low, medium, high)",
+    )
+    p_chat.add_argument(
         "--no-log", action="store_true", help="No guardar este turno en el historial SQLite"
     )
     p_chat.add_argument(
@@ -1845,7 +1861,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sch = sub.add_parser(
         "schedule",
         parents=[shared],
-        help="Gestionar tareas programadas (ls, add, run, runs, clear-runs, on, off, rm)",
+        help="Gestionar tareas programadas (ls, add, edit, run, runs, clear-runs, on, off, rm)",
     )
     sch_sub = p_sch.add_subparsers(dest="schedule_cmd", metavar="<acción>")
     sch_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar tareas programadas")
@@ -1878,6 +1894,29 @@ def _build_parser() -> argparse.ArgumentParser:
         default=50,
         help="Retención: últimas N ejecuciones a conservar por tarea (default: 50)",
     )
+    p_sch_ed = sch_sub.add_parser("edit", parents=[shared], help="Editar una tarea programada")
+    p_sch_ed.add_argument("task_id", type=int, help="ID numérico de la tarea a editar")
+    p_sch_ed.add_argument("--title", default=None, help="Nuevo título corto")
+    p_sch_ed.add_argument("--prompt", default=None, help="Nueva instrucción a ejecutar")
+    p_sch_ed.add_argument(
+        "--preset",
+        choices=["daily", "once", "hourly", "weekly", "custom"],
+        default=None,
+        help="Nueva frecuencia",
+    )
+    p_sch_ed.add_argument("--time", default=None, help="Nueva hora HH:MM")
+    p_sch_ed.add_argument("--weekday", type=int, default=None, help="Nuevo día 0=Dom..6=Sáb")
+    p_sch_ed.add_argument("--date", dest="run_date", default=None, help="Fecha YYYY-MM-DD (once)")
+    p_sch_ed.add_argument("--cron", default=None, help="Expresión cron de 5 campos")
+    p_sch_ed.add_argument("-m", "--model", default=None, help="Nuevo alias de modelo (o 'auto')")
+    p_sch_ed.add_argument(
+        "--offline-policy",
+        choices=["fallback", "defer", "skip"],
+        default=None,
+        help="Política si el nodo está apagado",
+    )
+    p_sch_ed.add_argument("--fallback-model", default=None, help="Nuevo modelo de respaldo")
+    p_sch_ed.add_argument("--max-runs", type=int, default=None, help="Nuevo límite de historial")
     p_sch_run = sch_sub.add_parser("run", parents=[shared], help="Ejecutar tarea ahora")
     p_sch_run.add_argument("task_id", type=int, help="ID numérico de la tarea")
     p_sch_run.add_argument("--no-notify", action="store_true", help="No enviar avisos externos")
@@ -2058,6 +2097,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=18081,
         help="Puerto loopback del puente SSH en este servidor (default: 18081)",
     )
+    node_sub.add_parser(
+        "status",
+        aliases=["central", "info"],
+        parents=[shared],
+        help="Ver a qué servidor central está conectado este nodo y comprobar su conexión",
+    )
     p_node_lnk = node_sub.add_parser(
         "link",
         parents=[shared],
@@ -2071,6 +2116,75 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ssh", dest="central_ssh", default="", help="SSH del servidor central"
     )
     p_node_lnk.add_argument("--ssh-port", type=int, default=22, help="Puerto SSH (default: 22)")
+    p_node_lnk.add_argument(
+        "--central-user",
+        dest="central_user",
+        default="default",
+        help="Usuario del servidor central al que pertenece este nodo secundario",
+    )
+
+    # user (CLI multi-user & node sharing management for headless servers)
+    p_user = sub.add_parser(
+        "user",
+        aliases=["users"],
+        parents=[shared],
+        help="Gestionar usuarios aislados y compartición de nodos desde CLI",
+    )
+    user_sub = p_user.add_subparsers(dest="user_cmd", metavar="<acción>")
+    user_sub.add_parser(
+        "ls", aliases=["list", "whoami"], parents=[shared], help="Listar usuarios y rol del equipo"
+    )
+    p_u_add = user_sub.add_parser(
+        "add", parents=[shared], help="Crear un nuevo usuario con espacio aislado"
+    )
+    p_u_add.add_argument("username", help="Identificador/usuario (ej: usuario2)")
+    p_u_add.add_argument("--name", dest="display_name", default="", help="Nombre visible")
+    p_u_add.add_argument(
+        "--role",
+        choices=["member", "admin"],
+        default="member",
+        help="Rol del usuario (default: member)",
+    )
+    p_u_use = user_sub.add_parser(
+        "use", aliases=["switch"], parents=[shared], help="Cambiar el usuario activo por defecto"
+    )
+    p_u_use.add_argument("user_ref", help="ID o username del usuario")
+    p_u_rm = user_sub.add_parser(
+        "rm", aliases=["delete"], parents=[shared], help="Eliminar un usuario no principal"
+    )
+    p_u_rm.add_argument("user_ref", help="ID o username del usuario")
+    p_u_rm.add_argument(
+        "--purge", action="store_true", help="Borrar también su directorio de datos aislados"
+    )
+    p_u_sh = user_sub.add_parser(
+        "sharing",
+        parents=[shared],
+        help="Ver o configurar la política de compartición entre nodos de un usuario",
+    )
+    p_u_sh.add_argument("user_ref", nargs="?", default="", help="Usuario (default: activo)")
+    p_u_sh.add_argument("--mode", choices=["none", "all", "selected"], default=None)
+    p_u_sh.add_argument(
+        "--scopes", default=None, help="Lista separada por comas (memory,projects,skills,rag)"
+    )
+    p_u_sh.add_argument("--root", dest="shared_root", default=None, help="Ruta compartida")
+    p_u_sh.add_argument(
+        "--nodes", dest="target_nodes", default=None, help="IDs de nodos separados por comas"
+    )
+    p_u_sp = user_sub.add_parser(
+        "space", parents=[shared], help="Gestionar espacios compartidos personalizados"
+    )
+    sp_sub = p_u_sp.add_subparsers(dest="space_cmd", metavar="<acción>")
+    p_sp_ls = sp_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar espacios")
+    p_sp_ls.add_argument("--user", dest="user_ref", default="", help="Usuario (default: activo)")
+    p_sp_add = sp_sub.add_parser("add", parents=[shared], help="Crear espacio compartido")
+    p_sp_add.add_argument("space_name", help="Nombre del espacio compartido")
+    p_sp_add.add_argument("--location", dest="space_location", default="", help="Ruta o carpeta")
+    p_sp_add.add_argument("--nodes", dest="space_nodes", default="", help="IDs de nodos (comas)")
+    p_sp_add.add_argument("--desc", dest="space_desc", default="", help="Descripción opcional")
+    p_sp_add.add_argument("--user", dest="user_ref", default="", help="Usuario (default: activo)")
+    p_sp_rm = sp_sub.add_parser("rm", aliases=["delete"], parents=[shared], help="Eliminar espacio")
+    p_sp_rm.add_argument("space_id", help="ID del espacio compartido")
+    p_sp_rm.add_argument("--user", dest="user_ref", default="", help="Usuario (default: activo)")
     node_sub.add_parser(
         "unlink",
         parents=[shared],
@@ -3065,6 +3179,14 @@ def _cmd_service_action(config: AppConfig, console: Console, action: str) -> int
             console.line(f"PID:      {st.pid}")
         if st.loaded_models:
             console.line(f"Modelos:  {', '.join(st.loaded_models)}")
+        from llmctl.nodes import load_node_link
+
+        cur_link = load_node_link(config)
+        if cur_link is not None and cur_link.enabled:
+            console.line(
+                f"Central:  {cur_link.central_url} "
+                f"(nodo secundario @{cur_link.slug}, usuario: {cur_link.central_user})"
+            )
         return 0 if (st.running or st.api_reachable) else 1
 
     if action == "info":
@@ -4410,6 +4532,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stream=not args.no_stream,
                 show_thinking=bool(getattr(args, "show_think", False))
                 and not bool(getattr(args, "no_think", False)),
+                reasoning_effort=str(getattr(args, "reasoning_effort", "auto") or "auto"),
                 log_history=not args.no_log,
                 ephemeral=bool(args.ephemeral),
                 project_ref=str(args.chat_project or ""),
@@ -4768,6 +4891,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             from llmctl.cli_workspace import run_schedule_cmd
 
             return run_schedule_cmd(config, console, args)
+
+        if cmd in {"user", "users"}:
+            from llmctl.cli_workspace import run_user_cmd
+
+            return run_user_cmd(config, console, args)
 
         if cmd == "notify":
             from llmctl.cli_workspace import run_notify_cmd

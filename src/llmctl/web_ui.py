@@ -42,6 +42,7 @@ from llmctl.attachments import (
     AttachmentError,
     extract_attachments_from_bytes,
 )
+from llmctl.chat import VALID_REASONING_EFFORTS, normalize_reasoning_effort
 from llmctl.config import (
     LOOPBACK_HOSTS,
     AppConfig,
@@ -174,6 +175,7 @@ from llmctl.scheduler import (
     save_clock_settings,
     schedules_db_path,
     toggle_scheduled_task,
+    update_scheduled_task,
 )
 from llmctl.service.base import (
     build_server_argv,
@@ -825,6 +827,51 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
+            m_sched_put = re.match(r"^/api/schedules/(\d+)$", path)
+            if m_sched_put:
+                task_id = int(m_sched_put.group(1))
+                try:
+                    sched_expr: str | None = None
+                    sched_label: str | None = None
+                    if any(
+                        k in body for k in ("preset", "time", "weekday", "custom_cron", "run_date")
+                    ):
+                        sched_expr, sched_label = build_schedule_expr(
+                            str(body.get("preset") or "daily").strip().lower(),
+                            time_hhmm=str(body.get("time") or "09:00").strip(),
+                            weekday=int(body.get("weekday", 1)),
+                            custom_cron=str(body.get("custom_cron") or "").strip(),
+                            run_date=str(body.get("run_date") or "").strip(),
+                        )
+                    elif "schedule_expr" in body:
+                        sched_expr = str(body.get("schedule_expr") or "").strip()
+                        sched_label = str(body.get("schedule_label") or sched_expr).strip()
+                    updated_task = update_scheduled_task(
+                        ucfg,
+                        task_id,
+                        title=str(body["title"]) if "title" in body else None,
+                        prompt=str(body["prompt"]) if "prompt" in body else None,
+                        schedule_expr=sched_expr,
+                        schedule_label=sched_label,
+                        model=str(body["model"]) if "model" in body else None,
+                        max_runs=int(body["max_runs"]) if body.get("max_runs") else None,
+                        offline_policy=(
+                            str(body["offline_policy"]) if "offline_policy" in body else None
+                        ),
+                        fallback_model=(
+                            str(body["fallback_model"]) if "fallback_model" in body else None
+                        ),
+                        enabled=bool(body["enabled"]) if "enabled" in body else None,
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                if updated_task is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Tarea no encontrada."})
+                    return
+                publish_live_event("schedule_updated", task_id=updated_task.id)
+                self._send_json(HTTPStatus.OK, {"task": updated_task.to_dict()})
+                return
             m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
             if m_conv_put:
                 new_title = str(body.get("title") or "").strip()
@@ -1153,6 +1200,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 active_uid = self._active_user_id()
                 users_list = list_users(state.config)
                 active_u = get_user(state.config, active_uid) or users_list[0]
+                cur_link = load_node_link(state.config)
+                is_node_dev = cur_link is not None and cur_link.enabled
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1160,6 +1209,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "active_user": active_u.to_dict(),
                         "users": [u.to_dict() for u in users_list],
                         "valid_scopes": list(VALID_SHARED_SCOPES),
+                        "device_role": "node" if is_node_dev else "central",
+                        "node_link": cur_link.to_dict() if cur_link is not None else None,
                     },
                 )
                 return
@@ -2705,6 +2756,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if raw_temp is not None and str(raw_temp).strip() != "":
                 with contextlib.suppress(TypeError, ValueError):
                     custom_temp = max(0.0, min(2.0, float(raw_temp)))
+            reasoning_effort = ""
+            raw_effort = body.get("reasoning_effort")
+            if raw_effort is not None and str(raw_effort).strip():
+                with contextlib.suppress(ValueError):
+                    reasoning_effort = normalize_reasoning_effort(str(raw_effort))
 
             assistant_mode = str(body.get("assistant_mode") or "").strip().lower()
             is_schedule_builder = assistant_mode == "schedule_builder"
@@ -2929,6 +2985,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     }
                     if custom_temp is not None:
                         req_payload["temperature"] = custom_temp
+                    if reasoning_effort in VALID_REASONING_EFFORTS:
+                        req_payload["reasoning_effort"] = reasoning_effort
                     # On the last round after tool loops, omit tools to force final answer
                     if mcp_tools and round_idx < max_rounds - 1:
                         req_payload["tools"] = mcp_tools
@@ -3158,6 +3216,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     }
                     if custom_temp is not None:
                         rec_payload["temperature"] = custom_temp
+                    if reasoning_effort in VALID_REASONING_EFFORTS:
+                        rec_payload["reasoning_effort"] = reasoning_effort
                     with contextlib.suppress(HttpError, OSError, ValueError):
                         for chunk in stream_sse_json(
                             infer_cfg.chat_completions_url,

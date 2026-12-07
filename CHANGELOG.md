@@ -2,6 +2,19 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.37.0] - 2026-12-07
+
+### Added
+- **Reasoning Effort Levels (`low`, `medium`, `high`, `auto`) in CLI & Web UI (`chat.py`, `cli.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Added `--reasoning-effort` / `--reasoning` (`auto|low|medium|high`) to `llmctl chat` / `llmctl code` and interactive `/reasoning [auto|low|medium|high]` inside the chat REPL.
+  - Added a quick reasoning pill (`#reasoningQuickBtn`) in the Web UI composer and a 4-way selector (`#reasoningEffortSeg`) in chat session options, forwarding `reasoning_effort` to `/v1/chat/completions`.
+- **Edit Scheduled Tasks in Web UI, API & CLI (`scheduler.py`, `web_ui.py`, `cli.py`, `cli_workspace.py`, `static/app.js`)**:
+  - Added `update_scheduled_task()`, `PUT /api/schedules/<id>`, inline editing panel on every task card in `#scheduledView`, and `llmctl schedule edit <id>` CLI command.
+- **Full CLI User Management & Secondary Node Role (`cli.py`, `cli_workspace.py`, `users.py`, `nodes.py`, `web_ui.py`)**:
+  - Added `llmctl user [ls|add|use|rm|sharing|space]` for headless / CLI-only central servers (create/switch/remove isolated users, configure node sharing policies, and manage custom shared spaces).
+  - Fixed hybrid node identity: devices linked as a hybrid node (`node_link.json` active) now identify with `role="node"` (*Nodo secundario (@slug)*, linked to a central user via `--central-user`) instead of appearing as a standalone primary admin user.
+  - Added `llmctl node status` (aliases `central`, `info`), central-server summary lines in `llmctl status` / `llmctl node ls`, and the central server address inside the Web UI sidebar node badge so you can always see which central server a node is connected to.
+
 ## [0.36.1] - 2026-12-07
 
 ### Fixed
