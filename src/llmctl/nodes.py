@@ -399,23 +399,50 @@ def test_and_refresh_node(
     raise KeyError(tr("Nodo '{ref}' no encontrado.", "Node '{ref}' not found.", ref=node_ref))
 
 
+def central_virtual_node(
+    config: AppConfig,
+    *,
+    existing_nodes: Sequence[InferenceNode] | None = None,
+) -> InferenceNode | None:
+    """Return a virtual `central` InferenceNode when this device is linked to a central server."""
+    link = load_node_link(config)
+    if link is None or not link.enabled or not link.central_url.strip():
+        return None
+    clean_url = link.central_url.strip().rstrip("/")
+    nodes = list(existing_nodes) if existing_nodes is not None else load_nodes(config)
+    for node in nodes:
+        if node.slug == "central" or node.api_url.rstrip("/").lower() == clean_url.lower():
+            return None
+    return InferenceNode(
+        id="central",
+        name="central",
+        api_url=clean_url,
+        enabled=True,
+        ssh_target=link.central_ssh,
+        ssh_port=link.ssh_port,
+    )
+
+
 def collect_hybrid_models(
     config: AppConfig,
     *,
     timeout: float = 1.5,
+    include_central: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """Probe enabled hybrid nodes in parallel and return (model_entries, node_summaries)."""
+    """Probe enabled hybrid nodes (and linked central server) in parallel."""
     nodes = load_nodes(config)
-    if not nodes:
+    central_node = central_virtual_node(config, existing_nodes=nodes) if include_central else None
+    if not nodes and central_node is None:
         return [], []
 
     enabled_nodes = [n for n in nodes if n.enabled]
+    probe_targets = [*enabled_nodes, *([central_node] if central_node is not None else [])]
     probe_results: dict[str, tuple[bool, list[str], str]] = {}
 
-    if enabled_nodes:
-        max_workers = min(4, len(enabled_nodes))
+    if probe_targets:
+        max_workers = min(4, len(probe_targets))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futs = {pool.submit(probe_node_models, n, timeout=timeout): n.id for n in enabled_nodes}
+            futs = {pool.submit(probe_node_models, n, timeout=timeout): n.id for n in probe_targets}
             for fut, nid in futs.items():
                 try:
                     probe_results[nid] = fut.result()
@@ -452,8 +479,34 @@ def collect_hybrid_models(
                         "router_status": "loaded",
                     }
                     for mid in live_models
+                    if "@" not in mid
                 )
         node_summaries.append(pub)
+
+    if central_node is not None and central_node.id in probe_results:
+        ok_c, central_models, _err_c = probe_results[central_node.id]
+        if ok_c:
+            model_entries.extend(
+                {
+                    "alias": f"{mid}@central",
+                    "display_name": f"{mid} @ central",
+                    "remote_model": mid,
+                    "node_id": central_node.id,
+                    "node_name": "central",
+                    "node_slug": "central",
+                    "is_hybrid_node": True,
+                    "is_central_server": True,
+                    "ready": True,
+                    "source": "central",
+                    "quant": "central",
+                    "size_gb": None,
+                    "ctx_size": None,
+                    "capabilities": ["text"],
+                    "router_status": "loaded",
+                }
+                for mid in central_models
+                if "@" not in mid
+            )
 
     return model_entries, node_summaries
 
@@ -491,6 +544,10 @@ def resolve_inference_target(
     """
     nodes = load_nodes(base_config)
     node, real_alias = parse_model_node_ref(model_ref, nodes, only_enabled=True)
+    if node is None:
+        central_node = central_virtual_node(base_config, existing_nodes=nodes)
+        if central_node is not None:
+            node, real_alias = parse_model_node_ref(model_ref, [central_node], only_enabled=True)
     if node is None:
         return base_config, model_ref.strip(), None
     return config_for_node(base_config, node), real_alias, node
@@ -963,6 +1020,8 @@ def build_central_connect_info(
     loopback_only = (
         config.host.strip() in {"127.0.0.1", "localhost", "::1"} and not ts["https_serve_url"]
     )
+    web_proxy_enabled = bool(config.web_proxy)
+    expose_host = "0.0.0.0" if loopback_only else config.host.strip()  # noqa: S104
 
     return {
         "ok": True,
@@ -971,6 +1030,7 @@ def build_central_connect_info(
         "ssh_user": user,
         "ssh_port": ssh_port,
         "loopback_only": loopback_only,
+        "web_proxy_enabled": web_proxy_enabled,
         "tailscale": ts,
         "lan_ip": lan_ip,
         "urls": urls,
@@ -982,6 +1042,7 @@ def build_central_connect_info(
         "link_command": " ".join(link_parts),
         "register_command": f"llmctl node add {eff_name} http://127.0.0.1:{rport}",
         "expose_command": f"llmctl config --host 0.0.0.0 --port {port}",
+        "web_proxy_command": f"llmctl config --host {expose_host} --port {port} --web-proxy",
     }
 
 
@@ -1112,6 +1173,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
         last_err = str(exc)
 
     suggested_url = ""
+    raw_llama_server = False
     if not online:
         low_err = last_err.lower()
         parsed_u = urllib.parse.urlparse(base)
@@ -1134,6 +1196,35 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
                 "arrancado y escuchando en red (ejecuta 'llmctl config --host 0.0.0.0' "
                 "o 'llmctl node invite' en el servidor central)."
             )
+        elif "404" in low_err or "json" in low_err or "expecting value" in low_err:
+            # Check if raw llama-server ('llama chat') is answering instead of llmctl Web UI proxy
+            for probe_path in ("/props", "/health"):
+                try:
+                    req_p = urllib.request.Request(
+                        f"{base}{probe_path}", headers=default_headers(), method="GET"
+                    )
+                    with urllib.request.urlopen(req_p, timeout=min(timeout, 1.5)) as resp_p:
+                        if 200 <= resp_p.status < 300:
+                            raw_body = resp_p.read().decode("utf-8", errors="replace").strip()
+                            if raw_body.startswith("{"):
+                                pdata = json.loads(raw_body)
+                                if isinstance(pdata, dict) and (
+                                    "default_generation_settings" in pdata
+                                    or "build_info" in pdata
+                                    or "total_slots" in pdata
+                                    or "status" in pdata
+                                ):
+                                    raw_llama_server = True
+                                    break
+                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+                    continue
+            if raw_llama_server:
+                eff_p = parsed_u.port or (443 if parsed_u.scheme == "https" else 8080)
+                last_err = (
+                    f"En {base} está respondiendo llama-server directo ('llama chat') "
+                    "y no la Web UI de llmctl. En el servidor central activa el proxy Web UI "
+                    f"con: llmctl config --host 0.0.0.0 --port {eff_p} --web-proxy"
+                )
 
     # 2. If reachable & no auth wall, check /api/nodes to see if our slug is registered there
     if online and not auth_required:
@@ -1177,6 +1268,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
         "registered_on_central": registered_on_central,
         "central_version": central_version,
         "suggested_url": suggested_url,
+        "raw_llama_server": raw_llama_server,
         "error": "" if online else (last_err or "Servidor central inalcanzable."),
     }
 

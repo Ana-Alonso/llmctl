@@ -1582,6 +1582,20 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         help="Puerto interno de llama-server detrás del proxy Web UI (default: puerto+1)",
     )
+    cfg_wp_grp = p_cfg.add_mutually_exclusive_group()
+    cfg_wp_grp.add_argument(
+        "--web-proxy",
+        dest="cfg_web_proxy",
+        action="store_true",
+        default=None,
+        help="Activar Web UI de llmctl + proxy transparente en el puerto configurado",
+    )
+    cfg_wp_grp.add_argument(
+        "--no-web-proxy",
+        dest="cfg_web_proxy",
+        action="store_false",
+        help="Desactivar Web UI proxy (exponer llama-server directamente)",
+    )
     p_cfg.add_argument(
         "--models-max",
         dest="models_max",
@@ -2512,23 +2526,35 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) -> int:
+    from llmctl.nodes import collect_hybrid_models, load_node_link, load_nodes
+
     presets = list_presets(config.models_ini)
+    has_remote_sources = bool(load_nodes(config) or load_node_link(config))
+    hybrid_models: list[dict[str, object]] = []
+    if has_remote_sources:
+        hybrid_models, _ = collect_hybrid_models(config, timeout=1.2)
+
     if names_only:
         for p in presets:
             console.raw_line(p.name)
+        for hm in hybrid_models:
+            alias = str(hm.get("alias") or "").strip()
+            if alias:
+                console.raw_line(alias)
         return 0
 
     cache_bytes = dir_size_bytes(config.hf_cache)
     if console.json_mode:
-        console.emit_json(
-            {
-                "models_ini": str(config.models_ini),
-                "presets": [p.to_dict() for p in presets],
-                "cache_dir": str(config.hf_cache),
-                "cache_bytes": cache_bytes,
-                "cache_human": format_bytes(cache_bytes),
-            }
-        )
+        payload: dict[str, object] = {
+            "models_ini": str(config.models_ini),
+            "presets": [p.to_dict() for p in presets],
+            "cache_dir": str(config.hf_cache),
+            "cache_bytes": cache_bytes,
+            "cache_human": format_bytes(cache_bytes),
+        }
+        if hybrid_models:
+            payload["hybrid_models"] = hybrid_models
+        console.emit_json(payload)
         return 0
 
     console.header(f"Presets en {config.models_ini}")
@@ -2546,6 +2572,29 @@ def _cmd_ls(config: AppConfig, console: Console, *, names_only: bool = False) ->
         ]
         console.print_table(["ALIAS", "ORIGEN (HF / LOCAL)", "ARCHIVO", "MMPROJ"], rows)
 
+    if hybrid_models:
+        console.line("")
+        console.header(
+            tr(
+                "Modelos remotos (servidor central / nodos)",
+                "Remote models (central server / nodes)",
+            )
+        )
+        hrows = [
+            [
+                str(hm.get("alias") or "-"),
+                tr("Servidor central", "Central server")
+                if hm.get("is_central_server")
+                else str(hm.get("node_name") or hm.get("node_slug") or "nodo"),
+                str(hm.get("remote_model") or "-"),
+            ]
+            for hm in hybrid_models
+        ]
+        console.print_table(
+            [tr("ALIAS", "ALIAS"), tr("DESTINO", "TARGET"), tr("MODELO REMOTO", "REMOTE MODEL")],
+            hrows,
+        )
+
     console.line("")
     console.header(f"Espacio en caché ({config.hf_cache})")
     console.line(f"  {format_bytes(cache_bytes)}")
@@ -2562,8 +2611,13 @@ def _pick_alias_if_missing(
     """Return alias if given, otherwise open an interactive preset selector."""
     if alias:
         return alias
+    from llmctl.nodes import collect_hybrid_models, load_node_link, load_nodes
+
     presets = list_presets(config.models_ini)
-    if not presets:
+    hybrid_models: list[dict[str, object]] = []
+    if load_nodes(config) or load_node_link(config):
+        hybrid_models, _ = collect_hybrid_models(config, timeout=1.2)
+    if not presets and not hybrid_models:
         console.error(f"No hay presets configurados en {config.models_ini}.")
         console.hint("Añade uno con 'llmctl add -i' o ejecuta 'llmctl init'.")
         return None
@@ -2579,6 +2633,21 @@ def _pick_alias_if_missing(
         )
         for p in presets
     ]
+    for hm in hybrid_models:
+        h_alias = str(hm.get("alias") or "").strip()
+        if not h_alias:
+            continue
+        is_central = bool(hm.get("is_central_server"))
+        options.append(
+            SelectOption(
+                value=h_alias,
+                label=h_alias,
+                description=tr("Servidor central", "Central server")
+                if is_central
+                else f"Nodo {hm.get('node_name') or hm.get('node_slug')}",
+                badge=console.badge("central" if is_central else "híbrido", "cyan"),
+            )
+        )
     picked = console.select(title, options, default_index=0)
     if picked is None:
         console.line("Cancelado.")
@@ -4783,6 +4852,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 getattr(args, "cfg_port", None) is not None
                 or getattr(args, "cfg_host", None) is not None
                 or getattr(args, "cfg_upstream_port", None) is not None
+                or getattr(args, "cfg_web_proxy", None) is not None
             ):
                 from llmctl.config import set_config_server_endpoint
 
@@ -4792,6 +4862,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         host=getattr(args, "cfg_host", None),
                         port=getattr(args, "cfg_port", None),
                         upstream_port=getattr(args, "cfg_upstream_port", None),
+                        web_proxy=getattr(args, "cfg_web_proxy", None),
                     )
                 except ValueError as exc:
                     console.error(str(exc))
@@ -4799,27 +4870,40 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config.host = str(ep["host"])
                 config.port = int(ep["port"])
                 config.web_upstream_port = int(ep["web_upstream_port"])
+                config.web_proxy = bool(ep["web_proxy"])
                 config.api_root = str(ep["api_root"])
                 restarted = False
+                restart_err = ""
                 if not getattr(args, "no_restart", False):
                     backend = select_backend(config)
                     if hasattr(backend, "install"):
                         backend.install()
-                    restarted = backend.restart().ok
+                    rst_res = backend.restart()
+                    restarted = rst_res.ok
+                    if not rst_res.ok:
+                        restart_err = rst_res.message
                 if console.json_mode:
                     console.emit_json({"ok": True, **ep, "restarted": restarted})
                 else:
+                    proxy_lbl = (
+                        tr("Web UI + proxy ON", "Web UI + proxy ON")
+                        if config.web_proxy
+                        else tr("llama-server directo", "raw llama-server")
+                    )
                     console.ok(
                         tr(
                             "Dirección del servidor guardada: {url} "
-                            "(host {h}, interno :{up}{rst}).",
-                            "Server address saved: {url} (host {h}, internal :{up}{rst}).",
+                            "(host {h}, {mode}, interno :{up}{rst}).",
+                            "Server address saved: {url} (host {h}, {mode}, internal :{up}{rst}).",
                             url=ep["api_root"],
                             h=ep["host"],
+                            mode=proxy_lbl,
                             up=ep["web_upstream_port"],
                             rst=" · servicio reiniciado" if restarted else "",
                         )
                     )
+                    if restart_err:
+                        console.warn(restart_err)
                 return 0
             if getattr(args, "models_max", None) is not None:
                 from llmctl.web_models import recommend_parallel_models, update_models_max_from_web

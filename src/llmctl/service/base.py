@@ -60,7 +60,12 @@ def is_in_container() -> bool:
     return False
 
 
-def build_server_argv(config: AppConfig, *, port_override: int | None = None) -> list[str]:
+def build_server_argv(
+    config: AppConfig,
+    *,
+    port_override: int | None = None,
+    host_override: str | None = None,
+) -> list[str]:
     """Construct the argv list to launch llama-server in router mode."""
     if not config.server_binary:
         raise FileNotFoundError(
@@ -68,6 +73,7 @@ def build_server_argv(config: AppConfig, *, port_override: int | None = None) ->
             "descargarlo automáticamente, o configúralo en PATH, LLMCTL_SERVER_BIN o "
             "[server].binary en config.toml."
         )
+    target_host = (host_override or "").strip() or config.host
     target_port = port_override if port_override is not None else config.port
     argv = [
         str(config.server_binary),
@@ -76,7 +82,7 @@ def build_server_argv(config: AppConfig, *, port_override: int | None = None) ->
         "--models-max",
         str(config.models_max),
         "--host",
-        config.host,
+        target_host,
         "--port",
         str(target_port),
     ]
@@ -89,8 +95,7 @@ def build_server_argv(config: AppConfig, *, port_override: int | None = None) ->
 def build_web_proxy_argv(config: AppConfig) -> list[str]:
     """Construct the argv list to run `llmctl web --proxy` in front of llama-server."""
     bind_host = config.homelab_bind_host if config.homelab_enabled else config.host
-    upstream_host = "127.0.0.1" if bind_host in {"0.0.0.0", "::", ""} else bind_host  # noqa: S104
-    upstream = f"http://{upstream_host}:{config.web_upstream_port}"
+    upstream = f"http://127.0.0.1:{config.web_upstream_port}"
     return [
         sys.executable,
         "-m",
