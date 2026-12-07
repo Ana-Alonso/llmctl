@@ -591,13 +591,13 @@ def build_central_connect_info(
     if lan_ip and lan_ip != ts["ip"]:
         _add_url("Red local (LAN)", f"http://{lan_ip}:{port}", "lan")
 
-    recommended_url = urls[0]["url"] if urls else f"http://127.0.0.1:{port}"
+    recommended_url = urls[0]["url"] if urls else f"http://<ip-servidor>:{port}"
     ssh_host = ts["ip"] or lan_ip or configured_addr or "<ip-servidor>"
     if ssh_host.startswith(("http://", "https://")):
         ssh_host = urllib.parse.urlparse(ssh_host).hostname or "<ip-servidor>"
     recommended_ssh = str(config.homelab_ssh_target or "").strip() or f"{user}@{ssh_host}"
 
-    eff_name = slugify_node_name(node_name) if node_name.strip() else "portatil"
+    eff_name = slugify_node_name(node_name) if node_name.strip() else "mi-nodo"
     rport = max(1, min(65535, int(remote_port)))
 
     bridge_parts = [

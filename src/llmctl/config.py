@@ -448,7 +448,7 @@ models_max = 1
 extra_args = []
 # Service backend: auto | systemd | launchd | process | remote
 backend = "auto"
-# Optional API URL override (e.g. "http://192.168.1.50:8080" for remote servers)
+# Optional API URL override (e.g. "http://<server-ip>:8080" for remote servers)
 api_url = ""
 # Optional bearer token if llama-server runs with --api-key
 api_key = ""

@@ -14,7 +14,7 @@ llmctl --set-homelab
 
 El asistente te preguntará paso a paso:
 1. **IP de escucha** (`0.0.0.0` para tu LAN o la IP de tu interfaz Tailscale).
-2. **Dirección del servidor** (ej. `http://192.168.1.50:8080` o tu host de Tailscale).
+2. **Dirección del servidor** (ej. `http://<ip-servidor>:8080` o tu host de Tailscale).
 3. **¿Activar inicio de sesión con contraseña?**
    - **Sí**: crea un hash seguro `PBKDF2-HMAC-SHA256` en `config.toml` (`0600`), bloquea `/api/*` salvo sesión autenticada (`HttpOnly; SameSite=Strict`) y muestra una pantalla de login en la Web UI.
    - **No**: acceso directo sin contraseña (cómodo si solo lo expones dentro de una red privada como Tailscale o WireGuard).
@@ -26,9 +26,9 @@ El asistente te preguntará paso a paso:
 ```bash
 llmctl --set-homelab \
   --bind-host 0.0.0.0 \
-  --address http://192.168.1.50:8080 \
+  --address http://<ip-servidor>:8080 \
   --login --password "tu-clave-segura" \
-  --ssh --ssh-target usuario@192.168.1.50
+  --ssh --ssh-target <usuario>@<servidor>
 
 # Para volver a modo 100% local (solo 127.0.0.1):
 llmctl --set-homelab --disable-homelab
@@ -41,7 +41,7 @@ llmctl --set-homelab --disable-homelab
 Si no quieres abrir puertos en el servidor, abre un túnel cifrado desde tu portátil:
 
 ```bash
-llmctl tunnel usuario@192.168.1.50
+llmctl tunnel <usuario>@<servidor>
 # Abre http://127.0.0.1:8080 en tu navegador local
 ```
 
@@ -143,6 +143,6 @@ llmctl push --check-only ./ruta/modelo.gguf usuario@servidor
 2. **En tu servidor (una sola vez, por CLI o desde la vista _Nodos híbridos_ de la Web UI)**:
    ```bash
    llmctl node add portatil http://127.0.0.1:18081
-   # (O directamente con la IP de Tailscale de tu portátil: http://192.168.1.50:8081)
+   # (O directamente con la IP de red local/Tailscale de tu nodo: http://<ip-nodo>:8081)
    ```
 3. **Listo**: cuando el portátil esté encendido y enlazado, sus modelos aparecerán automáticamente en el selector de la Web UI y del CLI como `alias@portatil`. La inferencia ocurre en la GPU de tu portátil, mientras todo el historial, memoria, proyectos y MCPs permanecen en tu servidor. Si apagas el portátil, el servidor sigue funcionando con normalidad con sus propios modelos.

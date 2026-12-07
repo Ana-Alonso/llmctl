@@ -778,12 +778,18 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
     assert st_ssl["suggested_url"] == "http://central.example.ts.net:8080"
     assert "TLS/HTTPS" in st_ssl["error"]
 
-    # 5. Live HTTP endpoint GET /api/nodes/connect-info + UI edit controls present
+    # 5. Live HTTP endpoint GET /api/nodes/connect-info + on-demand privacy + UI edit controls
     srv = create_web_server(cfg, host="127.0.0.1", port=0, default_model="demo-model")
     t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
     t_srv.start()
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
+        # Passive GET /api/nodes must NOT expose live OS username/IPs in connect_info
+        st_n, body_n = _http_json(f"{url}/api/nodes")
+        assert st_n == 200
+        assert "connect_info" not in body_n
+
+        # Explicit on-demand GET /api/nodes/connect-info detects real network IP dynamically
         with (
             patch("llmctl.nodes.shutil.which", return_value=None),
             patch("llmctl.nodes._detect_lan_ip", return_value="192.0.2.10"),
@@ -792,6 +798,16 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
         assert st_c == 200
         assert body_c["ok"] is True
         assert body_c["recommended_url"] == "http://192.0.2.10:8090"
+
+        # When no network IP is found, fallback is generic placeholder (never 127.0.0.1)
+        with (
+            patch("llmctl.nodes.shutil.which", return_value=None),
+            patch("llmctl.nodes._detect_lan_ip", return_value=""),
+        ):
+            st_fb, body_fb = _http_json(f"{url}/api/nodes/connect-info")
+        assert st_fb == 200
+        assert body_fb["recommended_url"] == "http://<ip-servidor>:8090"
+        assert body_fb["node_name"] == "mi-nodo"
     finally:
         srv.shutdown()
         srv.server_close()
@@ -802,6 +818,7 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
         'id="nodeEditLinkPanel"',
         'id="nodeLinkErrorBox"',
         'id="centralConnectCard"',
+        'id="detectConnectInfoBtn"',
         'id="copyCentralUrlBtn"',
     ):
         assert marker in html

@@ -885,7 +885,7 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
             console.info(
                 tr(
                     "No hay nodos híbridos registrados. Añade uno con:\n"
-                    "  llmctl node add portatil http://127.0.0.1:18081",
+                    "  llmctl node add mi-nodo http://127.0.0.1:18081",
                     "No hybrid inference nodes registered. Add one with:\n"
                     "  llmctl node add laptop http://127.0.0.1:18081",
                 )

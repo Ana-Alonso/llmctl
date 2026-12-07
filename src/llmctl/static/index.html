@@ -438,7 +438,7 @@
           </p>
           <div id="schedChatLog" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
           <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
-            <textarea class="clean-textarea" id="schedChatInput" rows="2" style="flex:1;min-width:220px;" placeholder="ej: Cada lunes a las 8:30 resume mis eventos de la semana con Nextcloud usando el modelo del nodo portatil (y si está apagado usa el servidor)"></textarea>
+            <textarea class="clean-textarea" id="schedChatInput" rows="2" style="flex:1;min-width:220px;" placeholder="ej: Cada lunes a las 8:30 resume mis eventos de la semana con Nextcloud usando el modelo del nodo secundario (y si está apagado usa el servidor)"></textarea>
             <div style="display:flex;gap:6px;">
               <button type="button" class="btn btn-sm" id="schedChatResetBtn" title="Reiniciar conversación del asistente">Limpiar</button>
               <button type="button" class="btn btn-primary" id="schedChatSendBtn">Enviar</button>
@@ -886,15 +886,15 @@
               <div class="form-grid" style="margin-top:0;">
                 <div class="field">
                   <label>Alias de este nodo</label>
-                  <input class="clean-input" id="nodeEditNameInput" placeholder="ej: portatil" />
+                  <input class="clean-input" id="nodeEditNameInput" placeholder="ej: mi-nodo" />
                 </div>
                 <div class="field">
-                  <label>URL del servidor central (Web UI — http://IP:puerto o Tailscale HTTPS sin :8080)</label>
-                  <input class="clean-input" id="nodeEditCentralUrlInput" placeholder="ej: http://100.x.y.z:8080" />
+                  <label>URL del servidor central (Web UI — http://&lt;ip-servidor&gt;:puerto o HTTPS sin :8080)</label>
+                  <input class="clean-input" id="nodeEditCentralUrlInput" placeholder="ej: http://<ip-servidor>:8080" />
                 </div>
                 <div class="field">
                   <label>SSH del servidor central (opcional)</label>
-                  <input class="clean-input" id="nodeEditCentralSshInput" placeholder="ej: usuario@servidor" />
+                  <input class="clean-input" id="nodeEditCentralSshInput" placeholder="ej: <usuario>@<servidor>" />
                 </div>
               </div>
               <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;">
@@ -932,15 +932,15 @@
             <div class="form-grid" style="margin-top:0;">
               <div class="field">
                 <label>Alias de este nodo</label>
-                <input class="clean-input" id="nodeLinkNameInput" placeholder="ej: portatil" />
+                <input class="clean-input" id="nodeLinkNameInput" placeholder="ej: mi-nodo" />
               </div>
               <div class="field">
                 <label>URL del servidor central (Web UI — IP de red local o Tailscale, no 127.0.0.1)</label>
-                <input class="clean-input" id="nodeLinkCentralUrlInput" placeholder="ej: http://192.168.1.50:8080 o http://100.x.y.z:8080" />
+                <input class="clean-input" id="nodeLinkCentralUrlInput" placeholder="ej: http://<ip-servidor>:8080" />
               </div>
               <div class="field">
                 <label>SSH del servidor central (opcional)</label>
-                <input class="clean-input" id="nodeLinkCentralSshInput" placeholder="ej: usuario@servidor" />
+                <input class="clean-input" id="nodeLinkCentralSshInput" placeholder="ej: <usuario>@<servidor>" />
               </div>
             </div>
             <div style="margin-top:12px;display:flex;justify-content:flex-end;">
@@ -952,27 +952,30 @@
         <div class="card" id="centralConnectCard">
           <div class="card-title">
             <span>Cómo conectar tu equipo local (Modo Híbrido)</span>
-            <button type="button" class="btn btn-sm" id="copyCentralUrlBtn" style="display:none;">Copiar URL del servidor</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-primary" id="detectConnectInfoBtn">Detectar dirección real de este servidor</button>
+              <button type="button" class="btn btn-sm" id="copyCentralUrlBtn" style="display:none;">Copiar URL detectada</button>
+            </div>
           </div>
           <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
-            Arranca <code>llmctl on</code> en tu equipo secundario y enlázalo con el puente SSH automático en segundo plano (puedes cerrar la terminal después y gestionarlo con <code>llmctl ssh</code>):
+            Arranca <code>llmctl on</code> en tu equipo secundario y enlázalo con el puente SSH en segundo plano (puedes cerrar la terminal después y gestionarlo con <code>llmctl ssh</code>). Por privacidad, las IPs y usuario SSH reales solo se detectan al pulsar el botón o al ejecutar <code>llmctl node invite</code> en el servidor:
           </p>
           <div id="centralLoopbackWarn" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
           <div id="centralDetectedUrls" style="display:none;margin-bottom:10px;font-size:12px;line-height:1.6;"></div>
           <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
-            <div># 1. En tu equipo local (portátil/PC — se queda en segundo plano):</div>
+            <div># 1. En tu equipo secundario (se queda en segundo plano):</div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <code id="centralBridgeCmdText">llmctl node bridge usuario@servidor</code>
+              <code id="centralBridgeCmdText">llmctl node bridge &lt;usuario&gt;@&lt;servidor&gt;</code>
               <button type="button" class="btn btn-sm" id="copyBridgeCmdBtn">Copiar</button>
             </div>
             <div style="margin-top:6px;"># 2. Regístralo aquí (o desde terminal del servidor):</div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <code id="centralRegisterCmdText">llmctl node add portatil http://127.0.0.1:18081</code>
+              <code id="centralRegisterCmdText">llmctl node add &lt;mi-nodo&gt; http://127.0.0.1:18081</code>
               <button type="button" class="btn btn-sm" id="copyRegisterCmdBtn">Copiar</button>
             </div>
           </div>
           <p style="font-size:11.5px;color:var(--muted);margin:8px 0 0 0;">
-            También puedes generar esta dirección desde la terminal del servidor central con <code>llmctl node invite</code>.
+            Desde la terminal del servidor central también puedes ejecutar <code>llmctl node invite &lt;mi-nodo&gt;</code> para detectar sus direcciones reales al momento.
           </p>
         </div>
 
@@ -981,11 +984,11 @@
           <div class="form-grid">
             <div class="field">
               <label>Nombre del nodo</label>
-              <input class="clean-input" id="nodeNameInput" placeholder="ej: portatil, pc-gpu" />
+              <input class="clean-input" id="nodeNameInput" placeholder="ej: mi-nodo, equipo-gpu" />
             </div>
             <div class="field">
               <label>URL de su API (llama-server)</label>
-              <input class="clean-input" id="nodeUrlInput" placeholder="http://127.0.0.1:18081 o http://192.168.1.50:8081" />
+              <input class="clean-input" id="nodeUrlInput" placeholder="ej: http://127.0.0.1:18081 o http://<ip-nodo>:8081" />
             </div>
             <div class="field">
               <label>API Key Bearer (opcional — solo si el nodo usa --api-key)</label>
@@ -993,7 +996,7 @@
             </div>
             <div class="field">
               <label>SSH para rutas mixtas @nodo:/ruta (opcional)</label>
-              <input class="clean-input" id="nodeSshInput" placeholder="ej: usuario@portatil" />
+              <input class="clean-input" id="nodeSshInput" placeholder="ej: <usuario>@<nodo>" />
             </div>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
