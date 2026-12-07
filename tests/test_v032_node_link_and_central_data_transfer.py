@@ -776,7 +776,7 @@ def test_v033_background_bridge_node_invite_and_https_mismatch_hint(
         st_ssl = probe_central_server(bad_link)
     assert st_ssl["online"] is False
     assert st_ssl["suggested_url"] == "http://central.example.ts.net:8080"
-    assert "http://central.example.ts.net:8080" in st_ssl["error"]
+    assert "TLS/HTTPS" in st_ssl["error"]
 
     # 5. Live HTTP endpoint GET /api/nodes/connect-info + UI edit controls present
     srv = create_web_server(cfg, host="127.0.0.1", port=0, default_model="demo-model")
