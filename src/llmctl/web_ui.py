@@ -1253,10 +1253,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/nodes/connect-info":
                 qs = urllib.parse.parse_qs(parsed.query)
                 req_name = (qs.get("name") or [""])[0]
-                try:
-                    req_rport = int((qs.get("remote_port") or ["18081"])[0])
-                except ValueError:
-                    req_rport = 18081
+                raw_rport = (qs.get("remote_port") or [""])[0].strip()
+                req_rport: int | None = None
+                if raw_rport:
+                    with contextlib.suppress(ValueError):
+                        req_rport = int(raw_rport)
                 self._send_json(
                     HTTPStatus.OK,
                     build_central_connect_info(
