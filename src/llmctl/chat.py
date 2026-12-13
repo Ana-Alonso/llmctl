@@ -12,11 +12,19 @@ import sys
 import textwrap
 import threading
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from llmctl.assistant_tools import (
+    PROJECT_LOOKUP_FN,
+    WEB_SEARCH_FN,
+    build_project_and_web_tools,
+    execute_builtin_assistant_tool,
+    should_enable_web_search_tool,
+)
 from llmctl.attachments import AttachmentError, load_attachment_from_path
 from llmctl.cli_workspace import resolve_project_ref
 from llmctl.config import AppConfig, parse_rigor_level
@@ -31,7 +39,11 @@ from llmctl.context_paths import (
     load_path_as_attachments,
 )
 from llmctl.exporter import export_report
-from llmctl.history import build_project_context_prompt, record_chat_turn
+from llmctl.history import (
+    build_project_context_prompt,
+    record_chat_turn,
+    save_web_conversation,
+)
 from llmctl.http_client import HttpError, request_json, stream_sse_json
 from llmctl.i18n import tr
 from llmctl.mcp_client import (
@@ -703,8 +715,10 @@ def _send_turn(
     reasoning_effort: str = "",
     workspace_agent: WorkspaceAgentSession | None = None,
     workspace_ctx: HostNodeContext | None = None,
+    project_id: str = "",
+    exclude_conv_id: str = "",
 ) -> tuple[str, str, TurnStats] | None:
-    """Send one chat turn (supporting @node routing, workspace agent tools, and MCP tools)."""
+    """Send one chat turn (with @node routing, workspace, project/web, and MCP tools)."""
     host_ctx, infer_cfg, infer_alias = detect_host_node_context(
         config,
         alias,
@@ -714,6 +728,18 @@ def _send_turn(
     turn_messages, mcp_tools, mcp_dispatch, all_mcp_by_name = _run_cli_mcp_slash_if_matched(
         config, messages=messages
     )
+    native_proj_web_names: set[str] = set()
+    if should_enable_web_search_tool(turn_messages, project_id=project_id):
+        existing_names = {
+            str((t.get("function") or {}).get("name") or "")
+            for t in mcp_tools
+            if isinstance(t, dict)
+        }
+        for nt in build_project_and_web_tools(project_id=project_id):
+            n_name = str((nt.get("function") or {}).get("name") or "")
+            if n_name and n_name not in existing_names:
+                mcp_tools.append(nt)
+                native_proj_web_names.add(n_name)
     if workspace_agent is not None:
         ws_prompt = build_workspace_agent_system_prompt(eff_ctx)
         turn_messages = [dict(m) for m in turn_messages]
@@ -755,6 +781,15 @@ def _send_turn(
                 parsed_args = {}
             if fn_name in WORKSPACE_TOOL_NAMES and workspace_agent is not None:
                 tool_out = workspace_agent.execute_tool(fn_name, parsed_args)
+            elif fn_name in native_proj_web_names or fn_name in {PROJECT_LOOKUP_FN, WEB_SEARCH_FN}:
+                tool_out = execute_builtin_assistant_tool(
+                    config,
+                    fn_name,
+                    parsed_args,
+                    default_model=alias,
+                    project_id=project_id,
+                    exclude_conv_id=exclude_conv_id,
+                )
             elif fn_name == SEARCH_TOOLS_FN_NAME:
                 tool_out = execute_search_tools_call(
                     str(parsed_args.get("query") or ""),
@@ -1202,6 +1237,9 @@ def run_chat(
     sys_blocks: list[str] = []
     if system_prompt.strip():
         sys_blocks.append(system_prompt.strip())
+    active_project_id = ""
+    cli_project_conv_id = ""
+    cli_project_messages: list[dict[str, Any]] = []
     if project_ref.strip():
         proj = resolve_project_ref(config, project_ref)
         if proj is None:
@@ -1209,6 +1247,8 @@ def run_chat(
                 tr("Proyecto no encontrado: {p}", "Project not found: {p}", p=project_ref)
             )
             return 1
+        active_project_id = proj.id
+        cli_project_conv_id = f"cli_{uuid.uuid4().hex[:12]}"
         proj_ctx = build_project_context_prompt(config, proj.id)
         if proj_ctx:
             sys_blocks.append(proj_ctx)
@@ -1273,18 +1313,32 @@ def run_chat(
             reasoning_effort=eff_reasoning,
             workspace_agent=oneshot_agent,
             workspace_ctx=host_ctx,
+            project_id=active_project_id,
+            exclude_conv_id=cli_project_conv_id,
         )
         if result is not None and effective_log:
             reply_text, _, stats = result
+            plain_prompt = _message_plain_text(user_msg["content"])
             record_chat_turn(
                 config,
                 alias=alias,
-                prompt=_message_plain_text(user_msg["content"]),
+                prompt=plain_prompt,
                 response=reply_text,
                 tokens=stats.tokens,
                 tps=stats.tps,
                 elapsed_s=stats.elapsed_s,
             )
+            if active_project_id:
+                cli_project_messages.append({"role": "user", "content": plain_prompt})
+                cli_project_messages.append({"role": "assistant", "content": reply_text})
+                save_web_conversation(
+                    config,
+                    conv_id=cli_project_conv_id,
+                    title=(plain_prompt.splitlines()[0][:64] if plain_prompt else "CLI chat"),
+                    model=alias,
+                    messages=cli_project_messages,
+                    project_id=active_project_id,
+                )
         return 0 if result is not None else 1
 
     if not console.is_interactive():
@@ -1671,6 +1725,8 @@ def run_chat(
             reasoning_effort=active_reasoning,
             workspace_agent=ws_agent if ws_enabled else None,
             workspace_ctx=host_ctx,
+            project_id=active_project_id,
+            exclude_conv_id=cli_project_conv_id,
         )
         if result is None:
             messages.pop()
@@ -1689,5 +1745,19 @@ def run_chat(
                 tps=turn_stats.tps,
                 elapsed_s=turn_stats.elapsed_s,
             )
+            if active_project_id:
+                cli_project_messages.append({"role": "user", "content": user_input})
+                cli_project_messages.append({"role": "assistant", "content": content})
+                first_title = str(
+                    cli_project_messages[0].get("content") or "CLI chat"
+                ).splitlines()[0][:64]
+                save_web_conversation(
+                    config,
+                    conv_id=cli_project_conv_id,
+                    title=first_title,
+                    model=active_alias,
+                    messages=cli_project_messages,
+                    project_id=active_project_id,
+                )
         if content:
             messages.append({"role": "assistant", "content": content})

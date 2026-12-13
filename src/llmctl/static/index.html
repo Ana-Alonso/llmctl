@@ -1027,6 +1027,11 @@
             </div>
             <div>
               <div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:6px;">Skills de este usuario</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+                <input class="clean-input" id="skillSourceInput" placeholder="owner/repo o URL de GitHub (ej: user/mi-skill)" style="flex:1;min-width:200px;font-size:12px;padding:6px 10px;" />
+                <button type="button" class="btn btn-sm btn-primary" id="skillInstallBtn">Instalar skill</button>
+                <button type="button" class="btn btn-sm" id="skillImportLocalBtn" title="Importar skills detectadas en ~/.agents/skills, ~/.claude/skills, etc.">Importar locales</button>
+              </div>
               <div id="skillsListBox" style="display:flex;flex-direction:column;gap:8px;"></div>
             </div>
           </div>

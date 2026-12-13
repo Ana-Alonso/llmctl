@@ -1962,8 +1962,15 @@ def run_update_cmd(config: AppConfig, console: Console, args: argparse.Namespace
 
     node_results = []
     if include_nodes or single_node is not None:
+        from llmctl.users import config_for_user, get_active_cli_user_id
+
+        uid = get_active_cli_user_id(config)
+        is_default = uid == "default"
+        target_cfg = config if is_default else config_for_user(config, uid)
         try:
-            node_results = propagate_update_to_nodes(config, node_ref=single_node, restart=True)
+            node_results = propagate_update_to_nodes(
+                target_cfg, node_ref=single_node, restart=True, all_users=is_default
+            )
         except KeyError as exc:
             console.error(str(exc))
             return 1

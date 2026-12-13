@@ -1646,6 +1646,8 @@ def transfer_node_data_to_central(
     *,
     central_url: str = "",
     central_password: str = "",
+    central_api_key: str = "",
+    central_user: str = "",
     include_secrets: bool = True,
     purge_local: bool = False,
     timeout: float = 60.0,
@@ -1663,6 +1665,8 @@ def transfer_node_data_to_central(
             )
         )
     target_base = validate_http_url(raw_target).rstrip("/")
+    eff_api_key = central_api_key.strip() or (link.central_api_key if link is not None else "")
+    eff_user = central_user.strip() or (link.central_user if link is not None else "")
 
     # Optional login on central server if password was provided
     cookie_header = ""
@@ -1688,9 +1692,12 @@ def transfer_node_data_to_central(
             raise RuntimeError(f"No se pudo conectar con el servidor central: {exc}") from exc
 
     raw_zip = export_user_data_zip(config, include_secrets=include_secrets)
-    import_body = json.dumps({"content_b64": base64.b64encode(raw_zip).decode("ascii")}).encode(
-        "utf-8"
-    )
+    payload_dict: dict[str, Any] = {
+        "content_b64": base64.b64encode(raw_zip).decode("ascii"),
+    }
+    if eff_user:
+        payload_dict["central_user"] = eff_user
+    import_body = json.dumps(payload_dict).encode("utf-8")
     headers = {
         **default_headers(),
         "Content-Type": "application/json",
@@ -1698,6 +1705,10 @@ def transfer_node_data_to_central(
     }
     if cookie_header:
         headers["Cookie"] = cookie_header
+    if eff_api_key:
+        headers["Authorization"] = f"Bearer {eff_api_key}"
+    if eff_user:
+        headers["X-LLMCTL-User"] = eff_user
 
     req = urllib.request.Request(
         f"{target_base}/api/privacy/import",

@@ -4216,7 +4216,7 @@ function renderSkillsCard(skills) {
   if (!box) return;
   box.innerHTML = '';
   if (!skills.length) {
-    box.innerHTML = '<div style="font-size:12px;color:var(--muted);">No hay skills instaladas para este usuario. Puedes instalarlas con <code>llmctl skill install &lt;repo-o-ruta&gt;</code>.</div>';
+    box.innerHTML = '<div style="font-size:12px;color:var(--muted);">No hay skills instaladas para este usuario. Instala una arriba desde GitHub, pulsa «Importar locales» o usa <code>llmctl skill add &lt;owner/repo&gt;</code>.</div>';
     return;
   }
   for (const sk of skills) {
@@ -4236,6 +4236,68 @@ function renderSkillsCard(skills) {
     };
     box.appendChild(row);
   }
+}
+
+if ($('skillInstallBtn')) {
+  $('skillInstallBtn').onclick = async () => {
+    const srcInput = $('skillSourceInput');
+    const source = (srcInput?.value || '').trim();
+    if (!source) return showToast('Indica un repositorio GitHub (ej: owner/repo)', 'err');
+    const btn = $('skillInstallBtn');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Instalando...';
+    try {
+      const r = await fetch('/api/skills', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'add', source }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) {
+        showToast(d.error || 'No se pudo instalar la skill', 'err');
+        return;
+      }
+      if (srcInput) srcInput.value = '';
+      const count = (d.installed || []).length;
+      showToast(count ? `Instaladas ${count} skill(s): ${(d.installed || []).join(', ')}` : 'Skill instalada');
+      await loadCustomCommandsAndSkills();
+    } catch (e) {
+      showToast('Error instalando skill: ' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  };
+}
+
+if ($('skillImportLocalBtn')) {
+  $('skillImportLocalBtn').onclick = async () => {
+    const btn = $('skillImportLocalBtn');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Importando...';
+    try {
+      const r = await fetch('/api/skills', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'import' }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) {
+        showToast(d.error || 'No se pudieron importar skills locales', 'err');
+        return;
+      }
+      const n = (d.installed || []).length;
+      showToast(n ? `Importadas ${n} skill(s) locales` : 'No se encontraron nuevas skills locales');
+      await loadCustomCommandsAndSkills();
+    } catch (e) {
+      showToast('Error importando skills: ' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  };
 }
 
 if ($('saveSlashCmdBtn')) {

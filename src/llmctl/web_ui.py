@@ -200,7 +200,7 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
-from llmctl.skills import list_skills, remove_skill
+from llmctl.skills import import_local_skills, install_skill_from_github, list_skills, remove_skill
 from llmctl.slash_commands import (
     delete_custom_slash_command,
     expand_custom_slash_command,
@@ -217,6 +217,7 @@ from llmctl.troubleshoot import simplify_error_message
 from llmctl.ui import Console
 from llmctl.updater import (
     check_latest_release,
+    collect_update_nodes,
     propagate_update_to_nodes,
     update_local_llmctl,
 )
@@ -1743,7 +1744,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/update/check":
                 chk = check_latest_release()
-                all_nodes = load_nodes(state.config)
+                act_u = get_user(state.config, self._active_user_id())
+                is_admin = act_u is None or act_u.role == "admin"
+                all_nodes = collect_update_nodes(
+                    state.config if is_admin else ucfg, all_users=is_admin
+                )
                 ssh_nodes = sum(1 for n in all_nodes if n.enabled and n.ssh_target.strip())
                 self._send_json(
                     HTTPStatus.OK,
@@ -1758,9 +1763,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/models/presets":
                 managed = list_managed_presets(state.config, check_router=True)
                 loaded_n = sum(1 for m in managed if m.get("router_status") == "loaded")
-                _, node_summaries = collect_hybrid_models(state.config, timeout=1.5)
+                _, node_summaries = collect_hybrid_models(ucfg, timeout=1.5)
                 if not node_summaries:
-                    node_summaries = [n.to_public_dict() for n in load_nodes(state.config)]
+                    node_summaries = [n.to_public_dict() for n in load_nodes(ucfg)]
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -2124,6 +2129,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if not self._require_auth(path):
                 return
 
+            ucfg = self._user_config()
+
             if path == "/api/auth/sessions/revoke-others":
                 cur_tok = self._extract_session_cookie()
                 revoked = state.revoke_other_sessions(cur_tok)
@@ -2140,8 +2147,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     if scope in {"local", "all"}:
                         local_res = update_local_llmctl(restart=restart_flag)
                     if scope in {"nodes", "all"} or node_ref is not None:
+                        act_u = get_user(state.config, self._active_user_id())
+                        is_admin = act_u is None or act_u.role == "admin"
                         node_results = propagate_update_to_nodes(
-                            state.config, node_ref=node_ref, restart=True
+                            state.config if is_admin else ucfg,
+                            node_ref=node_ref,
+                            restart=True,
+                            all_users=is_admin,
                         )
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
@@ -2351,7 +2363,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         return
                     raw_text = "\n\n".join(a.text for a in extracted if a.text.strip())
                 try:
-                    pf = add_project_file(state.config, pid, filename, raw_text, size_bytes=size_b)
+                    pf = add_project_file(ucfg, pid, filename, raw_text, size_bytes=size_b)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
                     return
@@ -2371,7 +2383,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 before_hw = _compact_hardware_vram()
                 before_used = before_hw.get("vram_used_gb")
-                infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, alias)
+                infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, alias)
                 safety_notice = ""
                 if infer_node is None:
                     with contextlib.suppress(Exception):
@@ -2436,7 +2448,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         },
                     )
                     return
-                infer_cfg, infer_model, _ = resolve_inference_target(state.config, alias)
+                infer_cfg, infer_model, _ = resolve_inference_target(ucfg, alias)
                 ok, detail = unload_model_via_api(
                     infer_cfg, infer_model, timeout=20.0, requester=request_json
                 )
@@ -2474,7 +2486,6 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._handle_research_start(body)
                 return
 
-            ucfg = self._user_config()
             if path == "/api/users":
                 try:
                     acc = create_user(
@@ -2603,6 +2614,63 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/skills":
+                action = str(body.get("action") or "add").strip().lower()
+                if action == "import":
+                    imported = import_local_skills(ucfg.skills_dir)
+                    publish_live_event("commands_updated", user_id=self._active_user_id())
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "installed": imported,
+                            "skills": [
+                                {
+                                    "name": sk.name,
+                                    "description": sk.description,
+                                    "path": str(sk.path),
+                                }
+                                for sk in list_skills(ucfg.skills_dir)
+                            ],
+                        },
+                    )
+                    return
+                source = str(body.get("source") or "").strip()
+                skill_filter = str(body.get("skill_name") or "").strip() or None
+                if not source:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Indica un repositorio GitHub (ej: owner/repo)."},
+                    )
+                    return
+                try:
+                    installed = install_skill_from_github(
+                        source, ucfg.skills_dir, skill_filter=skill_filter
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                except RuntimeError as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("commands_updated", user_id=self._active_user_id())
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "installed": installed,
+                        "skills": [
+                            {
+                                "name": sk.name,
+                                "description": sk.description,
+                                "path": str(sk.path),
+                            }
+                            for sk in list_skills(ucfg.skills_dir)
+                        ],
+                    },
+                )
+                return
+
             if path == "/api/memory/toggle":
                 store = set_user_memory_enabled(ucfg, bool(body.get("enabled", True)))
                 publish_live_event("memory_updated", added=0)
@@ -2679,13 +2747,25 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 if "," in content_b64 and content_b64.startswith("data:"):
                     content_b64 = content_b64.split(",", 1)[1]
+                req_user = str(body.get("central_user") or "").strip()
+                target_uid = (
+                    resolve_active_user_id(state.config, req_user)
+                    if req_user
+                    else self._active_user_id()
+                )
+                target_cfg = config_for_user(state.config, target_uid)
                 try:
                     raw_zip = base64.b64decode(content_b64, validate=True)
-                    imported = import_user_data_zip(ucfg, raw_zip)
+                    imported = import_user_data_zip(target_cfg, raw_zip)
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                self._send_json(HTTPStatus.OK, {"ok": True, "imported": imported})
+                publish_live_event("conversations_updated", user_id=target_uid)
+                publish_live_event("projects_updated", user_id=target_uid)
+                publish_live_event("memory_updated", user_id=target_uid, added=0)
+                self._send_json(
+                    HTTPStatus.OK, {"ok": True, "user_id": target_uid, "imported": imported}
+                )
                 return
 
             if path == "/api/privacy/purge":
@@ -3085,6 +3165,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         state.config,
                         central_url=str(body.get("central_url") or ""),
                         central_password=str(body.get("central_password") or ""),
+                        central_api_key=str(body.get("central_api_key") or ""),
+                        central_user=str(body.get("central_user") or ""),
                         include_secrets=bool(body.get("include_secrets", True)),
                         purge_local=bool(body.get("purge_local", False)),
                     )
