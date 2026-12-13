@@ -199,8 +199,56 @@ def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     return (dot / denom) if denom > 0.0 else 0.0
 
 
+def rag_config_path(config: AppConfig) -> Path:
+    """Return the per-user RAG configuration JSON path."""
+    return config.state_dir / "rag_config.json"
+
+
+def load_rag_config(config: AppConfig) -> dict[str, Any]:
+    """Load persisted RAG preferences (preferred embedding model / auto embeddings)."""
+    path = rag_config_path(config)
+    data: dict[str, Any] = {}
+    if path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            import json
+
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+    env_override = os.environ.get("LLMCTL_RAG_EMBED_MODEL", "").strip()
+    return {
+        "embed_model": str(data.get("embed_model") or env_override or "").strip(),
+        "embeddings_enabled": bool(data.get("embeddings_enabled", False)),
+    }
+
+
+def save_rag_config(
+    config: AppConfig,
+    *,
+    embed_model: str = "",
+    embeddings_enabled: bool = False,
+) -> dict[str, Any]:
+    """Persist per-user RAG embedding preferences."""
+    import json
+
+    clean_model = embed_model.strip()
+    payload = {
+        "embed_model": clean_model,
+        "embeddings_enabled": bool(
+            embeddings_enabled and (clean_model or detect_embedding_model(config))
+        ),
+    }
+    path = rag_config_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return payload
+
+
 def detect_embedding_model(config: AppConfig) -> str | None:
-    """Detect an embedding preset in `models.ini` (returns alias or None if none configured)."""
+    """Detect an embedding preset in `rag_config.json`, env, or `models.ini`."""
+    saved = load_rag_config(config)
+    if saved.get("embed_model"):
+        return str(saved["embed_model"])
     if not config.models_ini.is_file():
         return None
     for preset in list_presets(config.models_ini):
@@ -578,13 +626,16 @@ def reindex_workspace_rag(
     config: AppConfig,
     *,
     compute_embeddings: bool = False,
+    embed_model_override: str = "",
     requester: Callable[..., Any] = request_json,
 ) -> dict[str, int]:
     """Rebuild the local RAG index from all projects, files, project conversations, and memory."""
     from llmctl.history import list_project_files, list_projects, list_web_conversations
     from llmctl.user_context import load_user_memory
 
-    embed_model = detect_embedding_model(config) if compute_embeddings else None
+    embed_model: str | None = None
+    if compute_embeddings:
+        embed_model = embed_model_override.strip() or detect_embedding_model(config)
     clear_rag_index(config)
 
     proj_chunks = 0

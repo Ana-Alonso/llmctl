@@ -468,6 +468,14 @@
   .conv-meta-date, .conv-meta-count {
     font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
   }
+  .conv-meta-move {
+    font-size: 11px; color: var(--text-soft); background: var(--bg-surface);
+    border: 1px solid var(--border); border-radius: 7px; padding: 3px 7px;
+    max-width: 165px; cursor: pointer; outline: none;
+  }
+  .conv-meta-move:hover, .conv-meta-move:focus {
+    border-color: var(--accent-border); color: var(--text);
+  }
   .history-snippet {
     font-size: 11px; color: var(--text-soft); margin-top: 3px; line-height: 1.35;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

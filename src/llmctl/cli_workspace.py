@@ -932,7 +932,24 @@ def run_notify_cmd(config: AppConfig, console: Console, args: argparse.Namespace
 
 def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
     """Handler for `llmctl node [ls|add|test|on|off|rm|bridge]`."""
+    from llmctl.users import config_for_user, get_active_cli_user_id
+
     action = getattr(args, "node_cmd", None) or "ls"
+    # Device-level actions stay on base `config`; per-user node registry actions respect active user
+    if action not in {
+        "status",
+        "central",
+        "info",
+        "whoami",
+        "link",
+        "unlink",
+        "transfer",
+        "invite",
+        "bridge",
+    }:
+        uid = get_active_cli_user_id(config)
+        if uid != "default":
+            config = config_for_user(config, uid)
 
     if action in {"status", "central", "info", "whoami"}:
         link = load_node_link(config)

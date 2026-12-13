@@ -786,6 +786,56 @@ def rename_web_conversation(
     )
 
 
+def move_web_conversation(
+    config: AppConfig,
+    conv_id: str,
+    project_id: str,
+) -> WebConversation | None:
+    """Move a Web UI conversation to another project (or general chat if `project_id` is empty)."""
+    cid = conv_id.strip()
+    target_pid = project_id.strip()
+    if not cid:
+        raise ValueError(tr("ID de conversación inválido.", "Invalid conversation ID."))
+    existing = get_web_conversation(config, cid)
+    if existing is None:
+        return None
+    if target_pid and get_project(config, target_pid) is None:
+        raise ValueError(tr("El proyecto destino no existe.", "Target project does not exist."))
+    now_iso = _utc_now()
+    with _connect(history_db_path(config)) as conn:
+        conn.execute(
+            "UPDATE web_conversations SET project_id = ?, updated_at = ? WHERE id = ?",
+            (target_pid, now_iso, cid),
+        )
+    if existing.messages:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import index_document
+
+            conv_text = "\n\n".join(
+                f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
+                for m in existing.messages
+                if str(m.get("content") or "").strip()
+            )
+            if conv_text:
+                index_document(
+                    config,
+                    project_id=target_pid,
+                    source_type="conversation",
+                    source_id=cid,
+                    title=existing.title,
+                    text=conv_text,
+                )
+    return WebConversation(
+        id=existing.id,
+        created_at=existing.created_at,
+        updated_at=now_iso,
+        title=existing.title,
+        model=existing.model,
+        messages=existing.messages,
+        project_id=target_pid,
+    )
+
+
 def _extract_search_snippet(text: str, query: str, *, max_len: int = 120) -> str:
     """Return a clean single-line excerpt centered around the first matching query term."""
     flat = " ".join(text.split())

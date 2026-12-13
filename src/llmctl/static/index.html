@@ -337,6 +337,7 @@
         <div class="conv-meta-right">
           <span class="conv-meta-date" id="convMetaDate"></span>
           <span class="conv-meta-count" id="convMetaCount"></span>
+          <select class="conv-meta-move" id="convMetaProjectSelect" title="Mover conversación a un proyecto" style="display:none;"></select>
           <button type="button" class="sb-mini-btn" id="convMetaRenameBtn" title="Renombrar conversación">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </button>
@@ -933,6 +934,10 @@
           <div>
             <h1>Memoria del usuario</h1>
             <p>Aprende de forma automática tus preferencias, stack, idioma o contexto a partir de tus conversaciones (nunca en chats temporales). Todo se guarda en local en <code>user_memory.json</code>.</p>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="tag-soft ok" id="memOwnerBadge">Propietario: Usuario principal</span>
+              <span class="tag-soft" id="memShareScopeBadge">Privado en este usuario</span>
+            </div>
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
             <label class="chk-label" style="font-size:13px;">
@@ -1003,9 +1008,18 @@
             <span class="tag-soft" id="ragLevelBadge">RAG</span>
           </summary>
           <div style="margin-top:12px;display:flex;flex-direction:column;gap:12px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
-              <div id="memRagStatsText" style="font-size:12px;color:var(--text-soft);">Comprobando índice RAG local...</div>
-              <button type="button" class="btn btn-sm" id="memRagReindexBtn">Reindexar RAG</button>
+            <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div id="memRagStatsText" style="font-size:12px;color:var(--text-soft);">Comprobando índice RAG local...</div>
+                <button type="button" class="btn btn-sm" id="memRagReindexBtn">Reindexar RAG</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
+                <label class="chk-label" style="font-size:12px;" title="Combina FTS5 BM25 con vectores /v1/embeddings (RRF)">
+                  <input type="checkbox" id="memRagUseEmbChk" />
+                  <span>Embeddings Nivel 2</span>
+                </label>
+                <input class="clean-input" id="memRagEmbedInput" placeholder="Alias de embeddings (auto si vacío, ej: nomic-embed)" style="flex:1;min-width:190px;max-width:340px;font-size:12px;padding:5px 9px;" />
+              </div>
             </div>
             <div>
               <div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:6px;">Skills de este usuario</div>
@@ -1332,6 +1346,22 @@
                 <button type="button" class="btn" id="createSharedSpaceBtn">+ Crear espacio compartido</button>
               </div>
             </div>
+          </div>
+        </details>
+
+        <details class="card collapsible-card" id="sshSessionsCard" style="margin-top:12px;">
+          <summary class="collapsible-summary">
+            <span>Túneles y puentes SSH activos</span>
+            <span class="tag-soft" id="sshSessionsCountBadge">0</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+              <p style="font-size:12px;color:var(--muted);margin:0;">
+                Inspecciona o cierra túneles <code>-L/-R/-D</code> y conexiones SSH salientes desde este equipo. Tu propia sesión SSH está protegida.
+              </p>
+              <button type="button" class="btn btn-sm" id="refreshSshSessionsBtn">Actualizar</button>
+            </div>
+            <div id="sshSessionsList" style="display:flex;flex-direction:column;gap:8px;"></div>
           </div>
         </details>
       </div>

@@ -986,17 +986,46 @@ def execute_scheduled_task(
             )
             output_md = f"{prefix_note}{report.markdown}"
         else:
-            data = request_json(
-                infer_cfg.chat_completions_url,
-                method="POST",
-                payload={
-                    "model": infer_model,
-                    "messages": [{"role": "user", "content": task.prompt}],
-                    "stream": False,
-                },
-                token=infer_cfg.api_key,
-                timeout=300.0,
+            from llmctl.context_budget import (
+                fit_messages_to_context,
+                parse_ctx_overflow_error,
+                record_runtime_ctx_size,
             )
+
+            sched_msgs: list[dict[str, Any]] = [{"role": "user", "content": task.prompt}]
+            data: Any = None
+            for ctx_retry in range(3):
+                try:
+                    data = request_json(
+                        infer_cfg.chat_completions_url,
+                        method="POST",
+                        payload={
+                            "model": infer_model,
+                            "messages": sched_msgs,
+                            "stream": False,
+                        },
+                        token=infer_cfg.api_key,
+                        timeout=300.0,
+                    )
+                    break
+                except HttpError as ctx_exc:
+                    ovf = parse_ctx_overflow_error(str(ctx_exc))
+                    if ovf is not None and ctx_retry < 2:
+                        _req_t, avail_ctx = ovf
+                        record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
+                        target_ctx = (
+                            avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                        )
+                        sched_msgs, _ = fit_messages_to_context(
+                            infer_cfg,
+                            model=infer_model,
+                            messages=sched_msgs,
+                            ctx_size=target_ctx,
+                            force_compact=True,
+                            requester=request_json,
+                        )
+                        continue
+                    raise
             choices = data.get("choices") if isinstance(data, dict) else None
             msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
             raw = str(msg.get("content") or "")

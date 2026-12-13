@@ -1738,6 +1738,7 @@ def sync_node_with_central(
             payload_bytes = json.dumps(
                 {
                     "node_name": eff_link.node_name,
+                    "central_user": eff_link.central_user or "default",
                     "content_b64": base64.b64encode(raw_zip).decode("ascii"),
                 }
             ).encode("utf-8")
@@ -1760,8 +1761,13 @@ def sync_node_with_central(
     if not sync_err and (force or (central_fp and central_fp != last_central_fp)):
         try:
             pull_url = f"{base}/api/nodes/sync/bundle"
+            pull_params: dict[str, str] = {}
+            if eff_link.central_user and eff_link.central_user.strip():
+                pull_params["central_user"] = eff_link.central_user.strip()
             if sync_scopes:
-                pull_url += "?" + urllib.parse.urlencode({"scopes": ",".join(sync_scopes)})
+                pull_params["scopes"] = ",".join(sync_scopes)
+            if pull_params:
+                pull_url += "?" + urllib.parse.urlencode(pull_params)
             req_pull = urllib.request.Request(
                 pull_url,
                 headers=headers_base,

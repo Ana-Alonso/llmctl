@@ -1727,6 +1727,49 @@ function renderConvMetaBar() {
   const cntEl = $('convMetaCount');
   if (cntEl) cntEl.textContent = `${state.messages.length} msgs`;
 
+  const moveSel = $('convMetaProjectSelect');
+  if (moveSel) {
+    const canMove = Boolean(!state.tempChat && state.currentConvId && ((state.projects || []).length > 0 || state.activeProjectId));
+    moveSel.style.display = canMove ? 'inline-block' : 'none';
+    if (canMove) {
+      const curPid = state.activeProjectId || meta.project_id || '';
+      moveSel.innerHTML = `<option value="">Sin proyecto</option>` + (state.projects || []).map(
+        p => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`
+      ).join('');
+      moveSel.value = curPid;
+      moveSel.onchange = async () => {
+        const targetPid = moveSel.value || '';
+        const cid = state.currentConvId;
+        if (!cid) return;
+        moveSel.disabled = true;
+        try {
+          const r = await fetch(`/api/conversations/${encodeURIComponent(cid)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: targetPid }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            showToast(d.error || 'No se pudo mover la conversación', 'err');
+            moveSel.value = curPid;
+            return;
+          }
+          state.activeProjectId = targetPid || null;
+          if (state.currentConvMeta) state.currentConvMeta.project_id = targetPid;
+          renderConvMetaBar();
+          await Promise.all([loadProjects(), loadHistoryList()]);
+          const destObj = (state.projects || []).find(p => p.id === targetPid);
+          showToast(destObj ? `Movida a «${destObj.name}»` : 'Movida a conversaciones generales', 'ok');
+        } catch (_) {
+          moveSel.value = curPid;
+          showToast('Error al mover la conversación', 'err');
+        } finally {
+          moveSel.disabled = false;
+        }
+      };
+    }
+  }
+
   const renBtn = $('convMetaRenameBtn');
   if (renBtn) {
     renBtn.style.display = (!state.tempChat && state.currentConvId) ? 'inline-grid' : 'none';
@@ -4119,10 +4162,21 @@ async function loadCustomCommandsAndSkills() {
     }
     if (ragRes.ok) {
       const rd = await ragRes.json();
-      const lvl = rd.embeddings_enabled ? 'Nivel 2 · Híbrido (FTS5 + Embeddings)' : 'Nivel 1 · FTS5 BM25';
-      if ($('ragLevelBadge')) $('ragLevelBadge').textContent = rd.embeddings_enabled ? 'RAG Híbrido' : 'RAG FTS5';
+      const isHybrid = rd.mode === 'hybrid_rrf' || (rd.embeddings_total || 0) > 0;
+      const lvl = isHybrid ? 'Nivel 2 · Híbrido (FTS5 + Embeddings)' : 'Nivel 1 · FTS5 BM25';
+      const chunksN = rd.chunks_total ?? rd.chunks ?? 0;
+      const sourcesN = Object.keys(rd.by_source || {}).length;
+      const embN = rd.embeddings_total || 0;
+      const embModel = rd.embed_model || rd.configured_embed_model || '';
+      if ($('ragLevelBadge')) $('ragLevelBadge').textContent = isHybrid ? 'RAG Híbrido' : 'RAG FTS5';
       if ($('memRagStatsText')) {
-        $('memRagStatsText').textContent = `${lvl} · ${rd.chunks || 0} fragmentos indexados (${rd.sources || 0} fuentes)${rd.embed_model ? ` · Modelo: ${rd.embed_model}` : ''}`;
+        $('memRagStatsText').textContent = `${lvl} · ${chunksN} fragmentos (${sourcesN} tipos${embN ? `, ${embN} vectores` : ''})${embModel ? ` · Modelo: ${embModel}` : ''}`;
+      }
+      if ($('memRagEmbedInput') && document.activeElement !== $('memRagEmbedInput')) {
+        $('memRagEmbedInput').value = rd.configured_embed_model || rd.embed_model || '';
+      }
+      if ($('memRagUseEmbChk')) {
+        $('memRagUseEmbChk').checked = Boolean(rd.embeddings_enabled || isHybrid);
       }
     }
   } catch (_) {}
@@ -4207,10 +4261,21 @@ if ($('saveSlashCmdBtn')) {
 if ($('memRagReindexBtn')) {
   $('memRagReindexBtn').onclick = async () => {
     const btn = $('memRagReindexBtn');
+    const useEmb = Boolean($('memRagUseEmbChk')?.checked);
+    const embedModel = ($('memRagEmbedInput')?.value || '').trim();
     btn.disabled = true;
     try {
-      const r = await fetch('/api/rag/reindex', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (r.ok) showToast('Índice RAG reindexado', 'ok');
+      const r = await fetch('/api/rag/reindex', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ embeddings: useEmb, embed_model: embedModel }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        showToast(`Índice RAG reindexado (${d.total_chunks ?? 0} fragmentos)`, 'ok');
+      } else {
+        showToast('No se pudo reindexar el RAG', 'err');
+      }
       await loadCustomCommandsAndSkills();
     } finally {
       btn.disabled = false;
@@ -4219,6 +4284,28 @@ if ($('memRagReindexBtn')) {
 }
 
 function renderMemoryView() {
+  const ownerBadge = $('memOwnerBadge');
+  const scopeBadge = $('memShareScopeBadge');
+  const au = state.activeUser || { id: 'default', username: 'principal', display_name: 'Usuario principal' };
+  if (ownerBadge) {
+    ownerBadge.textContent = `Propietario: ${au.display_name || au.username} (@${au.username || au.id}) · Privada`;
+  }
+  if (scopeBadge) {
+    const link = state.nodeLink;
+    const share = (au.node_sharing || state.nodeSharing || {});
+    const scopes = Array.isArray(share.scopes) ? share.scopes : [];
+    const userNodes = Array.isArray(au.nodes) ? au.nodes : (state.nodes || []);
+    if (link && link.enabled) {
+      scopeBadge.textContent = `Nodo @${link.slug || link.node_name} → central (${link.central_user || 'default'})`;
+    } else if (share.mode && share.mode !== 'none' && scopes.includes('memory') && userNodes.length) {
+      const names = userNodes.slice(0, 3).map(n => `@${n.slug || n.name}`).join(', ');
+      scopeBadge.textContent = `Sincroniza memoria con: ${names}${userNodes.length > 3 ? ` +${userNodes.length - 3}` : ''}`;
+    } else if (userNodes.length) {
+      scopeBadge.textContent = `Solo en este servidor · ${userNodes.length} nodo(s) vinculados sin compartir memoria`;
+    } else {
+      scopeBadge.textContent = 'Solo en este usuario · Aislada de otros usuarios';
+    }
+  }
   const box = $('memFactList');
   if (!box) return;
   box.innerHTML = '';
@@ -4470,7 +4557,67 @@ async function loadNodes() {
     renderNodeHierarchy();
     renderNodeSharingPolicy();
     renderNodes();
+    loadSshSessions();
   } catch (_) {}
+}
+
+async function loadSshSessions() {
+  const card = $('sshSessionsCard');
+  const list = $('sshSessionsList');
+  const badge = $('sshSessionsCountBadge');
+  if (!card || !list) return;
+  try {
+    const r = await fetch('/api/ssh');
+    if (r.status === 403 || r.status === 401) {
+      card.style.display = 'none';
+      return;
+    }
+    if (!r.ok) return;
+    card.style.display = '';
+    const d = await r.json();
+    const conns = d.connections || [];
+    if (badge) badge.textContent = String(conns.length);
+    list.innerHTML = '';
+    if (!conns.length) {
+      list.innerHTML = '<div style="font-size:12px;color:var(--muted);">No hay túneles ni conexiones SSH salientes activas en este equipo.</div>';
+      return;
+    }
+    for (const c of conns) {
+      const row = document.createElement('div');
+      row.className = 'user-row';
+      const fwdTxt = (c.forwards || []).length ? ` · ${c.forwards.join(', ')}` : '';
+      const kindLabel = c.kind === 'bridge' ? 'Puente -R' : (c.kind === 'tunnel' ? 'Túnel' : 'Cliente');
+      row.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="tag-soft ${c.is_tunnel ? 'ok' : ''}">${escHtml(kindLabel)}</span>
+            <strong style="font-size:12.5px;">${escHtml(c.target || '-')}</strong>
+            <span style="font-size:11px;color:var(--muted);">PID ${escHtml(String(c.pid))} · ${escHtml(c.elapsed || '-')}</span>
+          </div>
+          ${fwdTxt ? `<div style="font-size:11px;color:var(--text-soft);font-family:var(--font-mono);margin-top:3px;">${escHtml(fwdTxt.slice(3))}</div>` : ''}
+        </div>
+        ${c.is_current_session
+          ? '<span class="tag-soft">Sesión actual</span>'
+          : '<button type="button" class="btn btn-sm btn-danger ssh-close-btn">Cerrar</button>'}`;
+      const closeBtn = row.querySelector('.ssh-close-btn');
+      if (closeBtn) {
+        closeBtn.onclick = async () => {
+          if (!(await uiConfirm(`¿Cerrar la conexión SSH PID ${c.pid} (${c.target})?`, { title: 'Cerrar túnel SSH', confirmLabel: 'Cerrar', danger: true }))) return;
+          const delR = await fetch(`/api/ssh/${encodeURIComponent(c.pid)}`, { method: 'DELETE' });
+          const delD = await delR.json();
+          if (!delR.ok || !delD.ok) {
+            return showToast(delD.error || 'No se pudo cerrar el túnel SSH', 'err');
+          }
+          showToast(`Conexión SSH PID ${c.pid} cerrada`, 'ok');
+          await loadSshSessions();
+        };
+      }
+      list.appendChild(row);
+    }
+  } catch (_) {}
+}
+if ($('refreshSshSessionsBtn')) {
+  $('refreshSshSessionsBtn').onclick = () => { loadSshSessions(); showToast('Túneles SSH actualizados'); };
 }
 
 function renderNodeLinkStatus() {
@@ -5312,6 +5459,13 @@ function renderUsersView() {
     const st = u.stats || {};
     const shareMode = (u.node_sharing && u.node_sharing.mode) || 'none';
     const initials = String(u.display_name || u.username || 'U').trim().slice(0, 2);
+    const uNodes = Array.isArray(u.nodes) ? u.nodes : [];
+    const nodesChipsHtml = uNodes.length
+      ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+          <span style="font-size:11px;color:var(--muted);">Nodos vinculados:</span>
+          ${uNodes.map(n => `<button type="button" class="user-stat-chip user-node-jump-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--bg-surface);" title="${escHtml(n.api_url || '')}"><span class="status-dot ${n.status === 'online' ? 'loaded' : 'warn'}"></span><span>@${escHtml(n.slug || n.name)}</span><span style="color:var(--muted);">${n.status === 'online' ? 'Online' : 'Offline'}</span></button>`).join('')}
+        </div>`
+      : '';
     row.innerHTML = `
       <div class="user-row-main">
         <div class="user-avatar">${escHtml(initials)}</div>
@@ -5329,6 +5483,7 @@ function renderUsersView() {
             <span class="user-stat-chip">${st.nodes ?? 0} nodos${st.online_nodes ? ` (${st.online_nodes} online)` : ''}</span>
             <span class="user-stat-chip">${st.mcps ?? 0} MCPs</span>
           </div>
+          ${nodesChipsHtml}
           <div style="font-size:11px;color:var(--muted);margin-top:5px;">
             Bóveda privada: <code>${escHtml(u.storage_scope || 'espacio aislado')}</code> · ${escHtml(sharingLabels[shareMode] || shareMode)}
           </div>
@@ -5338,6 +5493,9 @@ function renderUsersView() {
         ${!isAct ? '<button type="button" class="btn btn-sm btn-primary user-switch-btn">Cambiar a este usuario</button>' : ''}
         ${u.id !== 'default' ? `<button type="button" class="btn btn-sm btn-danger user-del-btn" title="Eliminar usuario">${ICONS.trash}</button>` : ''}
       </div>`;
+    row.querySelectorAll('.user-node-jump-btn').forEach(btn => {
+      btn.onclick = () => switchView('nodes');
+    });
     const swBtn = row.querySelector('.user-switch-btn');
     if (swBtn) {
       swBtn.onclick = async () => {

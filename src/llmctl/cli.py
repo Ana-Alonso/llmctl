@@ -4421,6 +4421,14 @@ def _cmd_tune(
     return 0
 
 
+def _cli_user_config(config: AppConfig) -> AppConfig:
+    """Resolve the active isolated CLI user config (set via `llmctl user switch`)."""
+    from llmctl.users import config_for_user, get_active_cli_user_id
+
+    uid = get_active_cli_user_id(config)
+    return config_for_user(config, uid) if uid != "default" else config
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning a POSIX-style exit code."""
     raw_args = list(sys.argv[1:] if argv is None else argv)
@@ -4643,7 +4651,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         )
                         return 1
                 return run_research_history_cli(
-                    config,
+                    _cli_user_config(config),
                     console,
                     show_id=args.show_id,
                     export_spec=export_spec,
@@ -4670,7 +4678,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = run_research_cli(
                 alias,
                 " ".join(args.topic).strip(),
-                config,
+                _cli_user_config(config),
                 console,
                 files=[Path(f).expanduser() for f in args.files],
                 images=[Path(i).expanduser() for i in args.images],
@@ -4720,7 +4728,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "history":
             return run_history(
-                config,
+                _cli_user_config(config),
                 console,
                 limit=args.limit,
                 alias=args.hist_model,
@@ -4959,34 +4967,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if cmd == "data":
-            return _cmd_data(config, console, args)
+            return _cmd_data(_cli_user_config(config), console, args)
 
         if cmd == "learn":
             from llmctl.cli_workspace import run_learn_cmd
 
             return run_learn_cmd(
-                config, console, text=" ".join(args.text).strip(), category=args.category
+                _cli_user_config(config),
+                console,
+                text=" ".join(args.text).strip(),
+                category=args.category,
             )
 
         if cmd == "memory":
             from llmctl.cli_workspace import run_memory_cmd
 
-            return run_memory_cmd(config, console, args)
+            return run_memory_cmd(_cli_user_config(config), console, args)
 
         if cmd == "project":
             from llmctl.cli_workspace import run_project_cmd
 
-            return run_project_cmd(config, console, args)
+            return run_project_cmd(_cli_user_config(config), console, args)
 
         if cmd == "mcp":
             from llmctl.cli_workspace import run_mcp_cmd
 
-            return run_mcp_cmd(config, console, args)
+            return run_mcp_cmd(_cli_user_config(config), console, args)
 
         if cmd == "schedule":
             from llmctl.cli_workspace import run_schedule_cmd
 
-            return run_schedule_cmd(config, console, args)
+            return run_schedule_cmd(_cli_user_config(config), console, args)
 
         if cmd in {"user", "users"}:
             from llmctl.cli_workspace import run_user_cmd
@@ -4996,12 +5007,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cmd == "notify":
             from llmctl.cli_workspace import run_notify_cmd
 
-            return run_notify_cmd(config, console, args)
+            return run_notify_cmd(_cli_user_config(config), console, args)
 
         if cmd == "rag":
             from llmctl.cli_workspace import run_rag_cmd
 
-            return run_rag_cmd(config, console, args)
+            return run_rag_cmd(_cli_user_config(config), console, args)
 
         if cmd == "node":
             from llmctl.cli_workspace import run_node_cmd
@@ -5016,7 +5027,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cmd in {"slash", "commands"}:
             from llmctl.cli_workspace import run_slash_cmd
 
-            return run_slash_cmd(config, console, args)
+            return run_slash_cmd(_cli_user_config(config), console, args)
 
         if cmd == "update":
             from llmctl.cli_workspace import run_update_cmd
@@ -5072,7 +5083,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_server(config, console, args)
 
         if cmd == "skill":
-            return _cmd_skill(config, console, args)
+            return _cmd_skill(_cli_user_config(config), console, args)
 
         if cmd == "env":
             console.raw_line(

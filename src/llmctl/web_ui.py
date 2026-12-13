@@ -87,6 +87,7 @@ from llmctl.history import (
     list_projects,
     list_research_reports,
     list_web_conversations,
+    move_web_conversation,
     rename_web_conversation,
     save_web_conversation,
     search_web_conversations_rag,
@@ -407,6 +408,7 @@ def _safe_download_filename(stem: str, ext: str) -> str:
 @dataclass
 class _ResearchJob:
     job_id: str
+    owner_user_id: str = "default"
     events: queue.Queue[dict[str, Any] | None] = field(default_factory=queue.Queue)
     history_events: list[dict[str, Any]] = field(default_factory=list)
     done: bool = False
@@ -450,9 +452,9 @@ class WebUIState:
         self.default_model = default_model
         self.boot_id = uuid.uuid4().hex[:12]
         self._lock = threading.Lock()
-        self._attachments: OrderedDict[str, Attachment] = OrderedDict()
+        self._attachments: OrderedDict[str, tuple[str, Attachment]] = OrderedDict()
         self._plans: OrderedDict[
-            str, tuple[ResearchPlan, list[ResearchSource], list[Attachment]]
+            str, tuple[str, ResearchPlan, list[ResearchSource], list[Attachment]]
         ] = OrderedDict()
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
         self._sessions: dict[str, float] = {}
@@ -539,53 +541,77 @@ class WebUIState:
                 self._sessions.clear()
         return revoke_other_persistent_sessions(self.config, keep_token=clean)
 
-    def store_attachment(self, att: Attachment) -> str:
+    def store_attachment(self, att: Attachment, *, user_id: str = "default") -> str:
         att_id = uuid.uuid4().hex[:12]
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            self._attachments[att_id] = att
+            self._attachments[att_id] = (owner, att)
             while len(self._attachments) > MAX_STORED_ATTACHMENTS:
                 self._attachments.popitem(last=False)
         return att_id
 
-    def get_attachments(self, ids: list[str]) -> list[Attachment]:
+    def get_attachments(self, ids: list[str], *, user_id: str = "default") -> list[Attachment]:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return [self._attachments[aid] for aid in ids if aid in self._attachments]
+            out: list[Attachment] = []
+            for aid in ids:
+                entry = self._attachments.get(aid)
+                if entry is not None and entry[0] == owner:
+                    out.append(entry[1])
+            return out
 
-    def delete_attachment(self, att_id: str) -> bool:
+    def delete_attachment(self, att_id: str, *, user_id: str = "default") -> bool:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return self._attachments.pop(att_id, None) is not None
+            entry = self._attachments.get(att_id)
+            if entry is None or entry[0] != owner:
+                return False
+            self._attachments.pop(att_id, None)
+            return True
 
     def store_plan(
         self,
         plan: ResearchPlan,
         local_sources: list[ResearchSource],
         attachments: list[Attachment],
+        *,
+        user_id: str = "default",
     ) -> str:
         plan_id = uuid.uuid4().hex[:12]
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            self._plans[plan_id] = (plan, local_sources, attachments)
+            self._plans[plan_id] = (owner, plan, local_sources, attachments)
             while len(self._plans) > MAX_STORED_JOBS:
                 self._plans.popitem(last=False)
         return plan_id
 
     def get_plan(
-        self, plan_id: str
+        self, plan_id: str, *, user_id: str = "default"
     ) -> tuple[ResearchPlan, list[ResearchSource], list[Attachment]] | None:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return self._plans.get(plan_id)
+            entry = self._plans.get(plan_id)
+            if entry is None or entry[0] != owner:
+                return None
+            return entry[1], entry[2], entry[3]
 
-    def create_job(self) -> _ResearchJob:
+    def create_job(self, *, user_id: str = "default") -> _ResearchJob:
         job_id = uuid.uuid4().hex[:12]
-        job = _ResearchJob(job_id=job_id)
+        owner = (user_id or "default").strip() or "default"
+        job = _ResearchJob(job_id=job_id, owner_user_id=owner)
         with self._lock:
             self._jobs[job_id] = job
             while len(self._jobs) > MAX_STORED_JOBS:
                 self._jobs.popitem(last=False)
         return job
 
-    def get_job(self, job_id: str) -> _ResearchJob | None:
+    def get_job(self, job_id: str, *, user_id: str = "default") -> _ResearchJob | None:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return self._jobs.get(job_id)
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_user_id != owner:
+                return None
+            return job
 
 
 def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
@@ -886,19 +912,42 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
             if m_conv_put:
-                new_title = str(body.get("title") or "").strip()
+                cid = m_conv_put.group(1)
+                has_title = "title" in body and bool(str(body.get("title") or "").strip())
+                has_project = "project_id" in body
+                if not has_title and not has_project:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Debes indicar 'title' o 'project_id'."},
+                    )
+                    return
+                updated_conv = None
                 try:
-                    renamed = rename_web_conversation(ucfg, m_conv_put.group(1), new_title)
+                    if has_project:
+                        updated_conv = move_web_conversation(
+                            ucfg, cid, str(body.get("project_id") or "")
+                        )
+                        if updated_conv is None:
+                            self._send_json(
+                                HTTPStatus.NOT_FOUND, {"error": "Conversación no encontrada."}
+                            )
+                            return
+                    if has_title:
+                        updated_conv = rename_web_conversation(
+                            ucfg, cid, str(body.get("title") or "").strip()
+                        )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                if renamed is None:
+                if updated_conv is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Conversación no encontrada."})
                     return
-                publish_live_event("conversations_updated", id=renamed.id)
+                publish_live_event("conversations_updated", id=updated_conv.id)
+                if has_project:
+                    publish_live_event("projects_updated", project_id=updated_conv.project_id)
                 self._send_json(
                     HTTPStatus.OK,
-                    {"conversation": renamed.to_dict(include_messages=False)},
+                    {"conversation": updated_conv.to_dict(include_messages=False)},
                 )
                 return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", path)
@@ -1240,6 +1289,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "nodes": len(u_nodes),
                         "online_nodes": sum(1 for n in u_nodes if n.last_status == "online"),
                     }
+                    u_dict["nodes"] = [
+                        {
+                            "id": n.id,
+                            "name": n.name,
+                            "slug": n.slug,
+                            "status": n.last_status,
+                            "enabled": n.enabled,
+                            "api_url": n.api_url,
+                            "last_sync_at": n.last_sync_at,
+                            "sync_status": n.sync_status,
+                        }
+                        for n in u_nodes
+                    ]
                     u_dict["storage_scope"] = (
                         str(state.config.state_dir)
                         if usr.id == "default"
@@ -1367,19 +1429,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes/sync/bundle":
+                req_user = (qs.get("central_user", [""])[0] or "").strip() or self._active_user_id()
+                target_uid = resolve_active_user_id(state.config, req_user)
+                target_cfg = config_for_user(state.config, target_uid)
                 raw_scopes_qs = (qs.get("scopes", [""])[0] or "").strip()
                 req_scopes = (
                     [s.strip().lower() for s in raw_scopes_qs.split(",") if s.strip()]
                     if raw_scopes_qs
                     else None
                 )
-                raw_zip = export_user_data_zip(ucfg, include_secrets=False, scopes=req_scopes)
+                raw_zip = export_user_data_zip(target_cfg, include_secrets=False, scopes=req_scopes)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
-                        "user_id": self._active_user_id(),
-                        "central_fingerprint": compute_state_fingerprint(ucfg),
+                        "user_id": target_uid,
+                        "central_fingerprint": compute_state_fingerprint(target_cfg),
                         "zip_bytes": len(raw_zip),
                         "content_b64": base64.b64encode(raw_zip).decode("ascii"),
                     },
@@ -1444,9 +1509,34 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/rag/stats":
-                from llmctl.rag import get_rag_stats
+                from llmctl.rag import get_rag_stats, load_rag_config
 
-                self._send_json(HTTPStatus.OK, get_rag_stats(ucfg))
+                rag_data = get_rag_stats(ucfg)
+                rag_cfg = load_rag_config(ucfg)
+                raw_emb = rag_data.get("embeddings_total")
+                emb_count = int(raw_emb) if isinstance(raw_emb, int) else 0
+                rag_data["configured_embed_model"] = rag_cfg.get("embed_model", "")
+                rag_data["embeddings_enabled"] = bool(
+                    rag_cfg.get("embeddings_enabled") or emb_count > 0
+                )
+                self._send_json(HTTPStatus.OK, rag_data)
+                return
+
+            if path == "/api/ssh":
+                active_u = get_user(state.config, self._active_user_id())
+                if active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede consultar sesiones SSH."},
+                    )
+                    return
+                from llmctl.ssh_sessions import list_ssh_connections
+
+                conns = list_ssh_connections(include_incoming=False, tunnels_only=False)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"connections": [c.to_dict() for c in conns]},
+                )
                 return
 
             if path == "/api/projects":
@@ -1654,9 +1744,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     lines_n = max(10, min(200, int((qs.get("lines") or ["80"])[0])))
                 except ValueError:
                     lines_n = 80
-                self._send_json(
-                    HTTPStatus.OK, collect_system_health(state.config, log_lines=lines_n)
-                )
+                from llmctl.rag import get_rag_stats
+
+                health_payload = collect_system_health(state.config, log_lines=lines_n)
+                health_payload["rag"] = get_rag_stats(ucfg)
+                self._send_json(HTTPStatus.OK, health_payload)
                 return
 
             m_pfiles = re.match(r"^/api/projects/([A-Za-z0-9_-]+)/files$", path)
@@ -1719,7 +1811,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_ev = re.match(r"^/api/research/([a-f0-9]+)/events$", path)
             if m_ev:
-                job = state.get_job(m_ev.group(1))
+                job = state.get_job(m_ev.group(1), user_id=self._active_user_id())
                 if job is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Research job not found"})
                     return
@@ -1795,7 +1887,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
             if m_att:
-                removed = state.delete_attachment(m_att.group(1))
+                removed = state.delete_attachment(m_att.group(1), user_id=self._active_user_id())
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_cmd = re.match(r"^/api/commands/([A-Za-z0-9_-]+)$", parsed.path)
@@ -1898,6 +1990,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_rep:
                 removed = delete_research_report(ucfg, int(m_rep.group(1)))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_ssh = re.match(r"^/api/ssh/(\d+)$", parsed.path)
+            if m_ssh:
+                active_u = get_user(state.config, self._active_user_id())
+                if active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede cerrar sesiones SSH."},
+                    )
+                    return
+                from llmctl.ssh_sessions import close_ssh_connection
+
+                result = close_ssh_connection(int(m_ssh.group(1)), force=False)
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(status, result)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
@@ -2049,7 +2156,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 for att in extracted:
                     summary = att.to_summary_dict()
                     if store_att:
-                        aid = state.store_attachment(att)
+                        aid = state.store_attachment(att, user_id=self._active_user_id())
                         summary["id"] = aid
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
@@ -2085,7 +2192,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 items = []
                 for att in extracted:
                     summary = att.to_summary_dict()
-                    summary["id"] = state.store_attachment(att)
+                    summary["id"] = state.store_attachment(att, user_id=self._active_user_id())
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
                     items.append(summary)
@@ -2106,7 +2213,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 items = []
                 for att in extracted:
                     summary = att.to_summary_dict()
-                    summary["id"] = state.store_attachment(att)
+                    summary["id"] = state.store_attachment(att, user_id=self._active_user_id())
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
                     items.append(summary)
@@ -2448,12 +2555,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/rag/reindex":
-                from llmctl.rag import reindex_workspace_rag
+                from llmctl.rag import get_rag_stats, reindex_workspace_rag, save_rag_config
 
+                use_emb = bool(body.get("embeddings", False))
+                emb_model = str(body.get("embed_model") or "").strip()
+                if "embed_model" in body or "embeddings" in body:
+                    save_rag_config(ucfg, embed_model=emb_model, embeddings_enabled=use_emb)
                 stats = reindex_workspace_rag(
-                    ucfg, compute_embeddings=bool(body.get("embeddings", False))
+                    ucfg,
+                    compute_embeddings=use_emb,
+                    embed_model_override=emb_model,
                 )
-                self._send_json(HTTPStatus.OK, {"ok": True, **stats})
+                fresh = get_rag_stats(ucfg)
+                self._send_json(HTTPStatus.OK, {"ok": True, **stats, "rag": fresh})
                 return
 
             if path == "/api/memory/facts":
@@ -2787,13 +2901,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes/sync/bundle":
+                req_user = str(body.get("central_user") or "").strip() or self._active_user_id()
+                target_uid = resolve_active_user_id(state.config, req_user)
+                target_cfg = config_for_user(state.config, target_uid)
                 b64 = str(body.get("content_b64") or "").strip()
                 if not b64:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing content_b64"})
                     return
                 try:
                     raw_zip = base64.b64decode(b64, validate=True)
-                    imported = import_user_data_zip(ucfg, raw_zip)
+                    imported = import_user_data_zip(target_cfg, raw_zip)
                 except (ValueError, RuntimeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
@@ -2802,7 +2919,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 now_sync_iso = datetime.now(UTC).isoformat(timespec="seconds")
                 if sync_node_name:
                     with contextlib.suppress(Exception):
-                        for nd in load_nodes(ucfg):
+                        for nd in load_nodes(target_cfg):
                             if (
                                 nd.name.strip().lower() == sync_node_name.lower()
                                 or nd.slug == sync_node_name.lower()
@@ -2812,18 +2929,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 nd.last_sync_error = ""
                                 nd.last_seen_at = now_sync_iso
                                 nd.last_status = "online"
-                                save_node(ucfg, nd)
+                                save_node(target_cfg, nd)
                                 break
-                publish_live_event("nodes_updated")
-                publish_live_event("conversations_updated")
-                publish_live_event("projects_updated")
-                publish_live_event("memory_updated", added=0)
+                publish_live_event("nodes_updated", user_id=target_uid)
+                publish_live_event("conversations_updated", user_id=target_uid)
+                publish_live_event("projects_updated", user_id=target_uid)
+                publish_live_event("memory_updated", user_id=target_uid, added=0)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
+                        "user_id": target_uid,
                         "imported": imported,
-                        "central_fingerprint": compute_state_fingerprint(ucfg),
+                        "central_fingerprint": compute_state_fingerprint(target_cfg),
                         "synced_at": now_sync_iso,
                     },
                 )
@@ -3103,7 +3221,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 else:
                     messages.insert(0, {"role": "system", "content": combined_sys})
 
-            attachments = state.get_attachments(att_ids)
+            attachments = state.get_attachments(att_ids, user_id=self._active_user_id())
             if messages and messages[-1]["role"] == "user":
                 raw_last = str(messages[-1].get("content") or "")
                 at_paths, cleaned_last = extract_at_path_tokens(raw_last)
@@ -3933,7 +4051,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
-            attachments = state.get_attachments(att_ids)
+            uid = self._active_user_id()
+            attachments = state.get_attachments(att_ids, user_id=uid)
             try:
                 plan, local_sources, warnings = generate_research_plan(
                     infer_model,
@@ -3948,7 +4067,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            plan_id = state.store_plan(plan, local_sources, attachments)
+            plan_id = state.store_plan(plan, local_sources, attachments, user_id=uid)
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -3991,7 +4110,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
-            stored = state.get_plan(plan_id) if plan_id else None
+            uid = self._active_user_id()
+            stored = state.get_plan(plan_id, user_id=uid) if plan_id else None
             if isinstance(plan_raw, dict):
                 approved_plan = ResearchPlan.from_dict(plan_raw)
             elif stored is not None:
@@ -4001,8 +4121,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             prepared_local = stored[1] if stored is not None else None
-            attachments = stored[2] if stored is not None else state.get_attachments(att_ids)
-            job = state.create_job()
+            attachments = (
+                stored[2] if stored is not None else state.get_attachments(att_ids, user_id=uid)
+            )
+            job = state.create_job(user_id=uid)
 
             def _worker() -> None:
                 try:

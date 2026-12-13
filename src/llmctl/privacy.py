@@ -583,6 +583,18 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
                 except (ValueError, McpDuplicateError):
                     continue
 
+    # Automatically refresh FTS5 RAG index when searchable content was imported/synced
+    if (
+        imported["projects"]
+        or imported["project_files"]
+        or imported["conversations"]
+        or imported["memory_facts"]
+    ):
+        with contextlib.suppress(Exception):
+            from llmctl.rag import reindex_workspace_rag
+
+            reindex_workspace_rag(config, compute_embeddings=False)
+
     return imported
 
 

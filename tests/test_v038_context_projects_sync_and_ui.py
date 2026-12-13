@@ -73,6 +73,19 @@ def _start_server(cfg: AppConfig) -> tuple[ThreadingHTTPServer, str]:
     return srv, f"http://{host}:{port}"
 
 
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        return int(resp.status), json.loads(resp.read().decode("utf-8"))
+
+
 def test_context_overflow_parser_and_hard_budget_compaction(tmp_path: Path) -> None:
     parsed = parse_ctx_overflow_error(
         "request (9760 tokens) exceeds the available context size (8192 tokens), try increasing it"
@@ -582,3 +595,368 @@ def test_homelab_auth_node_sync_can_host_subnodes_shared_space_and_skills(
     assert "node-ed-subnodes" in SPA_JS
     assert "/api/skills" in SPA_JS
     assert "/api/rag/stats" in SPA_JS
+
+
+# ---------------------------------------------------------------------------
+# 6. Round 2 deep audit fixes: CLI user scoping, auto-RAG, Telegram multi-user
+#    + /project, WebUIState/SSE isolation, scheduler/research ctx overflow,
+#    conversation move, doctor/SSH/RAG config endpoints
+# ---------------------------------------------------------------------------
+
+
+def test_round2_cli_user_scoping_and_import_auto_rag_reindex(tmp_path: Path) -> None:
+    from llmctl.cli import _cli_user_config
+    from llmctl.history import add_project_file, create_project, list_projects
+    from llmctl.privacy import export_user_data_zip, import_user_data_zip
+    from llmctl.rag import search_rag
+    from llmctl.users import create_user, set_active_cli_user_id
+
+    base_cfg = _make_cfg(tmp_path / "cli_base")
+    u_carlos = create_user(base_cfg, username="carlos", display_name="Carlos", role="member")
+    set_active_cli_user_id(base_cfg, u_carlos.id)
+
+    scoped = _cli_user_config(base_cfg)
+    assert scoped.state_dir != base_cfg.state_dir
+    assert u_carlos.id in str(scoped.state_dir)
+
+    # Create project + file, export ZIP, import into fresh config -> RAG auto-reindexed
+    proj = create_project(scoped, name="TFM Ruta", description="Accesibilidad WCAG 2.2")
+    add_project_file(
+        scoped,
+        proj.id,
+        filename="tokens.md",
+        content="Los tokens de contraste alto usan color #0F766E y tipografía Atkinson.",
+    )
+    zbytes = export_user_data_zip(scoped)
+    fresh = _make_cfg(tmp_path / "fresh_import")
+    imp = import_user_data_zip(fresh, zbytes)
+    assert imp["projects"] == 1
+    assert imp["project_files"] == 1
+
+    imported_projs = list_projects(fresh)
+    assert len(imported_projs) == 1
+    hits = search_rag(fresh, "Atkinson contraste", project_id=imported_projs[0].id)
+    assert any("Atkinson" in h.content for h in hits)
+
+
+def test_round2_web_ui_state_and_sse_user_isolation(tmp_path: Path) -> None:
+    from llmctl.attachments import Attachment
+    from llmctl.notifications import dispatch_task_notifications, get_notification_bus
+    from llmctl.research import ResearchPlan
+    from llmctl.scheduler import create_scheduled_task
+    from llmctl.users import config_for_user, create_user
+    from llmctl.web_ui import WebUIState
+
+    base_cfg = _make_cfg(tmp_path / "iso_state")
+    u2 = create_user(base_cfg, username="marta", display_name="Marta", role="member")
+    u2_cfg = config_for_user(base_cfg, u2.id)
+    state = WebUIState(base_cfg)
+
+    att = Attachment(
+        name="privado.txt",
+        kind="text",
+        mime_type="text/plain",
+        size_bytes=13,
+        text="secreto marta",
+    )
+    att_id = state.store_attachment(att, user_id=u2.id)
+    assert len(state.get_attachments([att_id], user_id=u2.id)) == 1
+    assert state.get_attachments([att_id], user_id="default") == []
+    assert state.delete_attachment(att_id, user_id="default") is False
+    assert state.delete_attachment(att_id, user_id=u2.id) is True
+
+    plan = ResearchPlan(
+        topic="Privado", title="Plan Privado", objective="Objetivo", sections=[], queries=[]
+    )
+    plan_id = state.store_plan(plan, [], [], user_id=u2.id)
+    assert state.get_plan(plan_id, user_id="default") is None
+    assert state.get_plan(plan_id, user_id=u2.id) is not None
+
+    job = state.create_job(user_id=u2.id)
+    assert state.get_job(job.job_id, user_id="default") is None
+    assert state.get_job(job.job_id, user_id=u2.id) is job
+
+    # SSE scheduled_done carries inferred user_id from u2_cfg
+    bus = get_notification_bus()
+    q = bus.subscribe()
+    try:
+        task = create_scheduled_task(
+            u2_cfg,
+            title="Informe Marta",
+            prompt="Resume estado",
+            schedule_expr="0 9 * * *",
+            schedule_label="Diario 09:00",
+        )
+        dispatch_task_notifications(
+            u2_cfg,
+            task_id=task.id,
+            title=task.title,
+            output_md="Todo listo",
+            status="ok",
+            ran_at="2026-12-13 09:00",
+        )
+        ev = q.get(timeout=1.0)
+        assert ev["event"] == "scheduled_done"
+        assert ev["user_id"] == u2.id
+    finally:
+        bus.unsubscribe(q)
+
+
+def test_round2_telegram_project_command_and_multiuser_daemon(tmp_path: Path) -> None:
+    from llmctl.history import add_project_file, create_project
+    from llmctl.notifications import save_notification_settings
+    from llmctl.telegram_bot import (
+        TelegramAssistantDaemon,
+        handle_telegram_command,
+        load_active_telegram_project_id,
+    )
+    from llmctl.users import config_for_user, create_user
+
+    base_cfg = _make_cfg(tmp_path / "tg_multi")
+    u2 = create_user(base_cfg, username="sofia", display_name="Sofia", role="member")
+    u2_cfg = config_for_user(base_cfg, u2.id)
+    save_notification_settings(
+        u2_cfg,
+        {
+            "telegram_enabled": True,
+            "telegram_assistant_enabled": True,
+            "telegram_bot_token": "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345",
+            "telegram_chat_id": "777888",
+        },
+    )
+
+    proj = create_project(u2_cfg, name="Proyecto INVÍAS", description="Sistema de diseño Ruta")
+    add_project_file(u2_cfg, proj.id, filename="spec.txt", content="Norma WCAG 2.2 AA obligatoria.")
+
+    def fake_health(_cfg: AppConfig) -> tuple[bool, dict[str, Any]]:
+        return (
+            True,
+            {
+                "active": True,
+                "host": "test-host",
+                "loaded_models": ["m1"],
+                "available_models": ["m1"],
+            },
+        )
+
+    reply_set = handle_telegram_command(u2_cfg, "/project INVÍAS", health_checker=fake_health)
+    assert "Proyecto INVÍAS" in reply_set
+    assert load_active_telegram_project_id(u2_cfg) == proj.id
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def fake_requester(_url: str, *, method: str = "POST", payload: Any = None, **_kw: Any) -> Any:
+        captured_payloads.append(payload)
+        return {"choices": [{"message": {"content": "Aplica WCAG 2.2 AA según spec.txt."}}]}
+
+    ans = handle_telegram_command(
+        u2_cfg,
+        "¿Qué norma exige spec.txt?",
+        requester=fake_requester,
+        health_checker=fake_health,
+    )
+    assert "WCAG 2.2 AA" in ans
+    sys_msg = captured_payloads[0]["messages"][0]["content"]
+    assert "Proyecto INVÍAS" in sys_msg
+    assert "spec.txt" in sys_msg
+
+    # Multi-user daemon routes update to u2_cfg without colliding with default
+    daemon = TelegramAssistantDaemon(base_cfg)
+    sent: list[tuple[str, str]] = []
+    ok = daemon.process_update(
+        {"message": {"chat": {"id": 777888}, "text": "/project off"}},
+        allowed_chat_id="777888",
+        bot_token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ12345",
+        user_config=u2_cfg,
+        reply_fn=lambda _tok, cid, txt: (sent.append((cid, txt)), (True, "ok"))[1],
+        command_fn=lambda cfg, txt, **_kw: handle_telegram_command(
+            cfg, txt, health_checker=fake_health
+        ),
+    )
+    assert ok is True
+    assert load_active_telegram_project_id(u2_cfg) == ""
+    snap_u2 = daemon.status_snapshot(u2_cfg)
+    snap_def = daemon.status_snapshot(base_cfg)
+    assert snap_u2["configured"] is True
+    assert snap_u2["messages_handled"] == 1
+    assert snap_def["messages_handled"] == 0
+
+
+def test_round2_scheduler_and_research_ctx_overflow_recovery(tmp_path: Path) -> None:
+    from llmctl.http_client import HttpError
+    from llmctl.research import _chat_completion
+    from llmctl.scheduler import create_scheduled_task, execute_scheduled_task
+
+    cfg = _make_cfg(tmp_path / "ctx_sched_res")
+    task = create_scheduled_task(
+        cfg,
+        title="Resumen diario",
+        prompt="Analiza " + ("detalle importante " * 120),
+        schedule_expr="0 8 * * *",
+        schedule_label="Diario 08:00",
+        model="local-8k",
+    )
+
+    sched_calls = 0
+
+    def flaky_sched_req(_url: str, *, method: str = "POST", payload: Any = None, **_kw: Any) -> Any:
+        nonlocal sched_calls
+        sched_calls += 1
+        if sched_calls == 1:
+            raise HttpError(
+                "HTTP 400: request (9500 tokens) exceeds the available context size (4096 tokens)",
+                url="http://127.0.0.1:8081/v1/chat/completions",
+                status=400,
+            )
+        return {"choices": [{"message": {"content": "Resumen recuperado OK"}}]}
+
+    with patch("llmctl.scheduler.request_json", side_effect=flaky_sched_req):
+        out = execute_scheduled_task(cfg, task.id, notify=False)
+    assert out.status == "ok"
+    assert "Resumen recuperado OK" in out.output_md
+    assert sched_calls == 2
+
+    res_calls = 0
+
+    def flaky_res_req(_url: str, *, method: str = "POST", payload: Any = None, **_kw: Any) -> Any:
+        nonlocal res_calls
+        res_calls += 1
+        if res_calls == 1:
+            raise HttpError(
+                "HTTP 400: request (9000 tokens) exceeds the available context size (4096 tokens)",
+                url="http://127.0.0.1:8081/v1/chat/completions",
+                status=400,
+            )
+        return {"choices": [{"message": {"content": "Síntesis OK"}}]}
+
+    with patch("llmctl.research.request_json", side_effect=flaky_res_req):
+        res_obj = _chat_completion(
+            "local-8k",
+            [
+                {"role": "system", "content": "Investigador"},
+                {"role": "user", "content": "Texto largo " * 200},
+            ],
+            cfg,
+        )
+    assert res_obj["choices"][0]["message"]["content"] == "Síntesis OK"
+    assert res_calls == 2
+
+
+def test_round2_move_conversation_health_ssh_and_rag_endpoints(tmp_path: Path) -> None:
+    from llmctl.history import create_project, get_web_conversation, save_web_conversation
+    from llmctl.rag import search_rag
+    from llmctl.web_ui import SPA_HTML, SPA_JS
+
+    cfg = _make_cfg(tmp_path / "web_r2")
+    p1 = create_project(cfg, name="Proyecto A")
+    p2 = create_project(cfg, name="Proyecto B")
+    conv = save_web_conversation(
+        cfg,
+        title="Chat móvil",
+        model="demo",
+        messages=[{"role": "user", "content": "Información clave sobre telescopios"}],
+        project_id=p1.id,
+    )
+
+    srv, base_url = _start_server(cfg)
+    try:
+        # 1. Move conversation via PUT /api/conversations/<id>
+        st_mv, body_mv = _http_json(
+            f"{base_url}/api/conversations/{conv.id}",
+            method="PUT",
+            payload={"project_id": p2.id},
+        )
+        assert st_mv == 200
+        assert body_mv["conversation"]["project_id"] == p2.id
+        reloaded = get_web_conversation(cfg, conv.id)
+        assert reloaded is not None and reloaded.project_id == p2.id
+        # RAG updated to p2
+        assert search_rag(cfg, "telescopios", project_id=p2.id)
+        assert search_rag(cfg, "telescopios", project_id=p1.id) == []
+
+        # 2. Health endpoint includes doctor checks + RAG stats
+        st_h, body_h = _http_json(f"{base_url}/api/system/health?lines=20")
+        assert st_h == 200
+        assert isinstance(body_h.get("checks"), list) and len(body_h["checks"]) >= 4
+        assert "rag" in body_h
+
+        # 3. SSH sessions endpoint responds cleanly
+        st_ssh, body_ssh = _http_json(f"{base_url}/api/ssh")
+        assert st_ssh == 200
+        assert isinstance(body_ssh.get("connections"), list)
+
+        # 4. RAG reindex persists embed_model preference & returns fresh stats
+        st_rag, body_rag = _http_json(
+            f"{base_url}/api/rag/reindex",
+            method="POST",
+            payload={"embeddings": False, "embed_model": "nomic-embed-text"},
+        )
+        assert st_rag == 200
+        assert body_rag["ok"] is True
+        st_rs, body_rs = _http_json(f"{base_url}/api/rag/stats")
+        assert st_rs == 200
+        assert body_rs["configured_embed_model"] == "nomic-embed-text"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    for marker in (
+        'id="convMetaProjectSelect"',
+        'id="memRagEmbedInput"',
+        'id="sshSessionsCard"',
+        'id="memOwnerBadge"',
+        'id="memShareScopeBadge"',
+    ):
+        assert marker in SPA_HTML
+    assert "/api/ssh" in SPA_JS
+    assert "convMetaProjectSelect" in SPA_JS
+
+
+def test_round2_central_user_scoped_node_sync_and_users_nodes_list(tmp_path: Path) -> None:
+    """Syncing a child node bound to a specific central_user isolates its memory & exposes
+    the node directly under that user in GET /api/users."""
+    from llmctl.user_context import add_user_fact, load_user_memory
+
+    central_cfg = _make_cfg(tmp_path / "central_scoped", port=18110)
+    node_cfg = _make_cfg(tmp_path / "node_fedora", port=18111)
+    u_ana = create_user(central_cfg, username="ana", display_name="Ana", role="member")
+    ana_cfg = config_for_user(central_cfg, u_ana.id)
+
+    add_user_fact(node_cfg, "Trabajo en accesibilidad WCAG 2.2 para INVÍAS", category="proyecto")
+
+    srv, central_url = _start_server(central_cfg)
+    try:
+        link = save_node_link(
+            node_cfg,
+            NodeLinkConfig(
+                node_name="fedora",
+                central_url=central_url,
+                central_user=u_ana.id,
+                node_api_url="http://127.0.0.1:18111",
+            ),
+        )
+        reg = register_node_with_central(node_cfg, link)
+        assert reg["ok"] is True
+        assert any(n.slug == "fedora" for n in load_nodes(ana_cfg))
+        assert load_nodes(central_cfg) == []
+
+        sync_res = sync_node_with_central(node_cfg, link, force=True)
+        assert sync_res["ok"] is True
+
+        # Memory synced strictly into Ana's vault, NOT default!
+        ana_facts = [f.text for f in load_user_memory(ana_cfg).facts]
+        def_facts = [f.text for f in load_user_memory(central_cfg).facts]
+        assert any("INVÍAS" in t for t in ana_facts)
+        assert not any("INVÍAS" in t for t in def_facts)
+
+        # GET /api/users exposes Ana's linked @fedora node directly under her profile
+        st_u, body_u = _http_json(f"{central_url}/api/users")
+        assert st_u == 200
+        ana_row = next(u for u in body_u["users"] if u["id"] == u_ana.id)
+        def_row = next(u for u in body_u["users"] if u["id"] == "default")
+        assert any(n["slug"] == "fedora" for n in ana_row["nodes"])
+        assert ana_row["stats"]["memory_facts"] >= 1
+        assert def_row["nodes"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()

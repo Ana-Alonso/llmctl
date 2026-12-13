@@ -346,25 +346,55 @@ def _chat_completion(
     tools: list[dict[str, Any]] | None = None,
     timeout: float = 300.0,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "model": alias,
-        "messages": messages,
-        "temperature": temperature,
-        "stream": False,
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
-    data = request_json(
-        config.chat_completions_url,
-        method="POST",
-        payload=payload,
-        token=config.api_key,
-        timeout=timeout,
+    from llmctl.context_budget import (
+        fit_messages_to_context,
+        parse_ctx_overflow_error,
+        record_runtime_ctx_size,
     )
-    return data if isinstance(data, dict) else {}
+
+    work_msgs = [dict(m) for m in messages]
+    include_tools = bool(tools)
+    for ctx_retry in range(3):
+        payload: dict[str, Any] = {
+            "model": alias,
+            "messages": work_msgs,
+            "temperature": temperature,
+            "stream": False,
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if include_tools and tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        try:
+            data = request_json(
+                config.chat_completions_url,
+                method="POST",
+                payload=payload,
+                token=config.api_key,
+                timeout=timeout,
+            )
+            return data if isinstance(data, dict) else {}
+        except HttpError as exc:
+            ovf = parse_ctx_overflow_error(str(exc))
+            if ovf is not None and ctx_retry < 2:
+                _req_t, avail_ctx = ovf
+                record_runtime_ctx_size(config.api_root, alias, avail_ctx)
+                if ctx_retry >= 1:
+                    include_tools = False
+                target_ctx = avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                work_msgs, _ = fit_messages_to_context(
+                    config,
+                    model=alias,
+                    messages=work_msgs,
+                    tools=tools if include_tools else None,
+                    ctx_size=target_ctx,
+                    force_compact=True,
+                    requester=request_json,
+                )
+                continue
+            raise
+    return {}
 
 
 def _extract_choice_message(data: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
@@ -1511,33 +1541,60 @@ def synthesize_report(
             on_token(content)
         draft = content
     else:
+        from llmctl.context_budget import (
+            fit_messages_to_context,
+            parse_ctx_overflow_error,
+            record_runtime_ctx_size,
+        )
+
         content_parts: list[str] = []
-        payload = {
-            "model": alias,
-            "messages": messages,
-            "temperature": 0.35,
-            "stream": True,
-        }
-        for chunk in stream_sse_json(
-            config.chat_completions_url,
-            payload=payload,
-            token=config.api_key,
-            timeout=300.0,
-        ):
-            choices = chunk.get("choices")
-            if not isinstance(choices, list) or not choices:
-                continue
-            delta = choices[0].get("delta")
-            if not isinstance(delta, dict):
-                continue
-            r_tok = delta.get("reasoning_content")
-            if isinstance(r_tok, str) and r_tok and on_thinking:
-                on_thinking(r_tok)
-            c_tok = delta.get("content")
-            if isinstance(c_tok, str) and c_tok:
-                content_parts.append(c_tok)
-                if on_token:
-                    on_token(c_tok)
+        synth_msgs = [dict(m) for m in messages]
+        for ctx_retry in range(3):
+            content_parts = []
+            payload = {
+                "model": alias,
+                "messages": synth_msgs,
+                "temperature": 0.35,
+                "stream": True,
+            }
+            try:
+                for chunk in stream_sse_json(
+                    config.chat_completions_url,
+                    payload=payload,
+                    token=config.api_key,
+                    timeout=300.0,
+                ):
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta")
+                    if not isinstance(delta, dict):
+                        continue
+                    r_tok = delta.get("reasoning_content")
+                    if isinstance(r_tok, str) and r_tok and on_thinking:
+                        on_thinking(r_tok)
+                    c_tok = delta.get("content")
+                    if isinstance(c_tok, str) and c_tok:
+                        content_parts.append(c_tok)
+                        if on_token:
+                            on_token(c_tok)
+                break
+            except HttpError as exc:
+                ovf = parse_ctx_overflow_error(str(exc))
+                if ovf is not None and ctx_retry < 2 and not content_parts:
+                    _req_t, avail_ctx = ovf
+                    record_runtime_ctx_size(config.api_root, alias, avail_ctx)
+                    target_ctx = avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                    synth_msgs, _ = fit_messages_to_context(
+                        config,
+                        model=alias,
+                        messages=synth_msgs,
+                        ctx_size=target_ctx,
+                        force_compact=True,
+                        requester=request_json,
+                    )
+                    continue
+                raise
         draft = "".join(content_parts)
 
     if polish:
