@@ -562,6 +562,11 @@ def handle_telegram_command(
     chat_messages.append({"role": "user", "content": effective_prompt})
 
     tg_ctx = resolve_model_ctx_size(config, model_alias)
+    from llmctl.context_budget import fit_tools_to_context, max_tool_result_chars
+    from llmctl.troubleshoot import simplify_error_message
+
+    if tools:
+        tools = fit_tools_to_context(tools, tg_ctx)
     chat_messages, _ = fit_messages_to_context(
         config,
         model=model_alias,
@@ -575,14 +580,14 @@ def handle_telegram_command(
     for _round in range(4):
         resp: Any = None
         include_tg_tools = bool(tools)
-        for ctx_retry in range(3):
+        for ctx_retry in range(4):
             payload: dict[str, Any] = {
                 "model": model_alias,
                 "messages": chat_messages,
                 "temperature": 0.4,
                 "stream": False,
             }
-            if include_tg_tools:
+            if include_tg_tools and tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"
             try:
@@ -596,12 +601,23 @@ def handle_telegram_command(
                 break
             except (HttpError, OSError, ValueError) as exc:
                 ovf = parse_ctx_overflow_error(str(exc))
-                if ovf is not None and ctx_retry < 2:
+                if ovf is not None and ctx_retry < 3:
                     _req_t, avail_ctx = ovf
+                    tg_ctx = avail_ctx
                     record_runtime_ctx_size(config.api_root, model_alias, avail_ctx)
-                    if ctx_retry >= 1:
+                    if ctx_retry == 0 and include_tg_tools:
+                        tools = fit_tools_to_context(tools, avail_ctx, aggressive=True)
+                    elif ctx_retry == 1 and include_tg_tools:
+                        tools = fit_tools_to_context(
+                            tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
+                        )
+                    elif ctx_retry >= 2:
                         include_tg_tools = False
-                    target_ctx = avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                    target_ctx = (
+                        avail_ctx
+                        if ctx_retry == 0
+                        else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
+                    )
                     chat_messages, _ = fit_messages_to_context(
                         config,
                         model=model_alias,
@@ -614,7 +630,8 @@ def handle_telegram_command(
                     continue
                 return (
                     f"{_status_header(info)}\n\n"
-                    f"❌ Error al consultar el modelo `{model_alias}`: {exc}"
+                    f"❌ Error al consultar el modelo `{model_alias}`: "
+                    f"{simplify_error_message(str(exc))}"
                 )
 
         choices = resp.get("choices") if isinstance(resp, dict) else None
@@ -676,7 +693,7 @@ def handle_telegram_command(
                 {
                     "role": "tool",
                     "tool_call_id": tc_id,
-                    "content": result_str[:8000],
+                    "content": result_str[: max_tool_result_chars(tg_ctx)],
                 }
             )
     if not final_answer:

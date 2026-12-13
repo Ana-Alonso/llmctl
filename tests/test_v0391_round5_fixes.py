@@ -285,3 +285,114 @@ def test_cli_bench_test_cmd_and_research_resolve_hybrid_node(tmp_path: Path) -> 
         rep = run_research_cli("qwen3@fedora", "Tema remoto", ana_cfg, console, local_only=True)
     assert rep is not None
     assert seen_res == [("qwen3", "http://127.0.0.1:19292", True)]
+
+
+def test_fit_tools_to_context_and_friendly_context_overflow_errors(tmp_path: Path) -> None:
+    from llmctl.context_budget import (
+        estimate_tools_tokens,
+        fit_tools_to_context,
+        max_tool_result_chars,
+    )
+    from llmctl.http_client import HttpError
+    from llmctl.mcp_client import McpServerConfig, save_mcp_server
+    from llmctl.scheduler import create_scheduled_task, execute_scheduled_task
+    from llmctl.troubleshoot import simplify_error_message
+
+    # 1) 16 verbose Nextcloud-style MCP tool schemas must shrink cleanly inside a 4096 ctx model
+    bulky_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"nextcloud__tool_{i}",
+                "description": f"Herramienta extensa de Nextcloud #{i} " + ("detalle " * 40),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        f"param_{j}": {
+                            "type": "string",
+                            "description": "Descripción larga del parámetro " + ("texto " * 25),
+                        }
+                        for j in range(6)
+                    },
+                    "required": ["param_0"],
+                },
+            },
+        }
+        for i in range(16)
+    ]
+    assert estimate_tools_tokens(bulky_tools) > 4096
+    fitted = fit_tools_to_context(bulky_tools, 4096)
+    assert len(fitted) >= 1
+    assert estimate_tools_tokens(fitted) <= int(4096 * 0.36)
+    assert max_tool_result_chars(4096) < 4000
+
+    # 2) Raw nested HTTP 400 exceed_context_size_error must simplify to clean Spanish
+    raw_err = (
+        '**Error ejecutando tarea:** HTTP 400: {"error":{"code":400,'
+        '"message":"request (7834 tokens) exceeds the available context size (4096 tokens), '
+        'try increasing it","type":"exceed_context_size_error",'
+        '"n_prompt_tokens":7834,"n_ctx":4096}}'
+    )
+    clean = simplify_error_message(raw_err)
+    assert "HTTP 400" not in clean
+    assert '"error"' not in clean
+    assert "7834" in clean and "4096" in clean
+
+    # 3) Scheduler recovers from live context overflow by compacting tools instead of failing
+    cfg = _make_cfg(tmp_path)
+    save_mcp_server(
+        cfg,
+        McpServerConfig(
+            id="nc1",
+            name="Nextcloud",
+            transport="http",
+            url="http://127.0.0.1:9998/mcp",
+            enabled=True,
+            last_status="connected",
+            cached_tools=[
+                {
+                    "name": f"calendar_op_{i}",
+                    "description": f"Operación de calendario Nextcloud #{i} " + ("info " * 30),
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "date": {"type": "string", "description": "Fecha " + ("x " * 30)}
+                        },
+                    },
+                }
+                for i in range(12)
+            ],
+        ),
+    )
+    task = create_scheduled_task(
+        cfg,
+        title="Calendario",
+        prompt="Resumen de calendario Nextcloud",
+        model="demo",
+        schedule_expr="30 8 * * *",
+        schedule_label="Diario · 08:30",
+        mode="chat",
+    )
+
+    calls = 0
+
+    def _overflow_then_ok(_url: str, *, payload: dict[str, Any] | None = None, **_kw: Any) -> Any:
+        nonlocal calls
+        if payload is None:
+            return {}
+        calls += 1
+        if calls == 1:
+            raise HttpError(
+                'HTTP 400: {"error":{"code":400,"message":"request (7834 tokens) exceeds '
+                'the available context size (4096 tokens), try increasing it",'
+                '"type":"exceed_context_size_error"}}',
+                url=_url,
+                status=400,
+            )
+        assert estimate_tools_tokens(payload.get("tools")) <= int(4096 * 0.30)
+        return {"choices": [{"message": {"role": "assistant", "content": "Tienes 2 eventos hoy."}}]}
+
+    with mock.patch("llmctl.scheduler.request_json", side_effect=_overflow_then_ok):
+        run = execute_scheduled_task(cfg, task.id, notify=False)
+    assert run.status == "ok"
+    assert "2 eventos" in run.output_md

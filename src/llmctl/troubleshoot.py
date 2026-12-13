@@ -9,11 +9,39 @@ import re
 from llmctl.i18n import tr
 
 _HTTP_PREFIX_RE = re.compile(r"^HTTP\s+\d{3}\s*:\s*", re.IGNORECASE)
+_EMBEDDED_HTTP_JSON_RE = re.compile(r"HTTP\s+\d{3}\s*:\s*(\{.*\})\s*$", re.IGNORECASE | re.DOTALL)
+_CTX_OVERFLOW_MSG_RE = re.compile(
+    r"request\s*\((\d+)\s*tokens?\)\s*exceeds\s*(?:the\s*)?available\s*context\s*size\s*\((\d+)\s*tokens?\)",
+    re.IGNORECASE,
+)
 _ERRNO_RE = re.compile(r"\[Errno\s+\d+\]\s*", re.IGNORECASE)
 _URL_CONN_RE = re.compile(
     r"^(?:Error de conexión con|Connection error (?:to|with))\s+https?://\S+\s*:\s*",
     re.IGNORECASE,
 )
+
+
+def _unwrap_error_envelope(text: str) -> str:
+    """Extract clean message from raw JSON error envelopes (even after prefixes)."""
+    clean = text.strip()
+    m_emb = _EMBEDDED_HTTP_JSON_RE.search(clean)
+    candidate = m_emb.group(1).strip() if m_emb else _HTTP_PREFIX_RE.sub("", clean).strip()
+    if candidate.startswith("{") and candidate.endswith("}"):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                err = obj.get("error")
+                if isinstance(err, dict) and err.get("message"):
+                    return str(err["message"]).strip()
+                if isinstance(err, str) and err.strip():
+                    return err.strip()
+                if obj.get("message"):
+                    return str(obj["message"]).strip()
+                if obj.get("detail"):
+                    return str(obj["detail"]).strip()
+        except json.JSONDecodeError:
+            pass
+    return _HTTP_PREFIX_RE.sub("", clean).strip()
 
 
 def simplify_error_message(raw: str) -> str:
@@ -28,27 +56,35 @@ def simplify_error_message(raw: str) -> str:
         if idx > 0:
             text = text[:idx].strip()
 
-    # Strip HTTP status prefix (e.g. "HTTP 400: {...}")
-    text = _HTTP_PREFIX_RE.sub("", text).strip()
+    # Strip bold markdown wrappers around prefixes & unwrap HTTP/JSON error envelopes
+    text = re.sub(r"^\*{1,2}Error ejecutando tarea:\*{0,2}\s*", "", text, flags=re.IGNORECASE)
+    text = _unwrap_error_envelope(text)
 
-    # Unwrap JSON error envelopes from llama-server / OpenAI-compatible APIs
-    if text.startswith("{") and text.endswith("}"):
-        try:
-            obj = json.loads(text)
-            if isinstance(obj, dict):
-                err = obj.get("error")
-                if isinstance(err, dict) and err.get("message"):
-                    text = str(err["message"]).strip()
-                elif isinstance(err, str) and err.strip():
-                    text = err.strip()
-                elif obj.get("message"):
-                    text = str(obj["message"]).strip()
-                elif obj.get("detail"):
-                    text = str(obj["detail"]).strip()
-        except json.JSONDecodeError:
-            pass
+    m_ctx = _CTX_OVERFLOW_MSG_RE.search(text)
+    if m_ctx:
+        req_t, avail_t = m_ctx.group(1), m_ctx.group(2)
+        return tr(
+            "La petición ({req} tokens) supera la ventana de contexto del modelo ({avail} tokens). "
+            "Sube ctx-size en Ajustes → Modelos o usa un modelo con mayor contexto.",
+            "Request ({req} tokens) exceeds the model context window ({avail} tokens). "
+            "Increase ctx-size in Settings → Models or pick a larger-context model.",
+            req=req_t,
+            avail=avail_t,
+        )
 
     low = text.lower()
+    if "exceed_context_size" in low or "exceeds the available context" in low:
+        return tr(
+            "La petición supera el tamaño de contexto configurado para este modelo. "
+            "Sube ctx-size en Ajustes → Modelos o reduce el texto/herramientas.",
+            "The request exceeds this model's configured context size. "
+            "Increase ctx-size in Settings → Models or shorten the prompt/tools.",
+        )
+    if "loading model" in low:
+        return tr(
+            "El modelo aún se está cargando en memoria. Espera unos segundos e inténtalo de nuevo.",
+            "The model is still loading into memory. Wait a few seconds and try again.",
+        )
     if "model limit reached" in low:
         return tr(
             "Límite de modelos en memoria alcanzado. Libera el modelo actual o espera un momento.",

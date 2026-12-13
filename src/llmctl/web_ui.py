@@ -56,6 +56,8 @@ from llmctl.config import (
 from llmctl.context_budget import (
     compute_context_budget,
     fit_messages_to_context,
+    fit_tools_to_context,
+    max_tool_result_chars,
     parse_ctx_overflow_error,
     record_runtime_ctx_size,
     resolve_model_ctx_size,
@@ -3648,6 +3650,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             publish_live_event("models_updated")
 
                 # Silent auto-compaction/chunking if real token count exceeds model ctx_size
+                if mcp_tools:
+                    mcp_tools = fit_tools_to_context(mcp_tools, active_ctx_size)
                 messages, _ctx_info = fit_messages_to_context(
                     infer_cfg,
                     model=infer_model,
@@ -3697,7 +3701,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     tool_calls_acc: dict[int, dict[str, Any]] = {}
                     include_tools_this_round = bool(mcp_tools and round_idx < max_rounds - 1)
 
-                    for ctx_retry in range(3):
+                    for ctx_retry in range(4):
                         req_payload: dict[str, Any] = {
                             "model": infer_model,
                             "messages": messages,
@@ -3777,19 +3781,29 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             parsed_ovf = parse_ctx_overflow_error(str(ctx_exc))
                             if (
                                 parsed_ovf is not None
-                                and ctx_retry < 2
+                                and ctx_retry < 3
                                 and not round_content_parts
                                 and not client_disconnected
                             ):
                                 _req_tok, avail_ctx = parsed_ovf
                                 active_ctx_size = avail_ctx
                                 record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
-                                if ctx_retry >= 1:
+                                if ctx_retry == 0 and include_tools_this_round:
+                                    mcp_tools = fit_tools_to_context(
+                                        mcp_tools, avail_ctx, aggressive=True
+                                    )
+                                elif ctx_retry == 1 and include_tools_this_round:
+                                    mcp_tools = fit_tools_to_context(
+                                        mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
+                                    )
+                                elif ctx_retry >= 2:
                                     include_tools_this_round = False
                                 target_ctx = (
                                     avail_ctx
                                     if ctx_retry == 0
-                                    else max(1024, int(avail_ctx * 0.75))
+                                    else max(
+                                        1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65))
+                                    )
                                 )
                                 messages, _ = fit_messages_to_context(
                                     infer_cfg,
@@ -3958,7 +3972,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 "role": "tool",
                                 "tool_call_id": tc_id,
                                 "name": fn_name,
-                                "content": tool_out[:10_000],
+                                "content": tool_out[: max_tool_result_chars(active_ctx_size)],
                             }
                         )
 
@@ -4424,13 +4438,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     if not job.cancel_event.is_set():
                         job.push("done", report.to_dict())
                 except Exception as exc:
-                    job.error = str(exc)
+                    clean_err = simplify_error_message(str(exc))
+                    job.error = clean_err
                     if job.cancel_event.is_set():
                         job.push(
                             "cancelled", {"message": "Investigación cancelada por el usuario."}
                         )
                     else:
-                        job.push("error", {"message": str(exc)})
+                        job.push("error", {"message": clean_err})
                 finally:
                     job.finish()
 

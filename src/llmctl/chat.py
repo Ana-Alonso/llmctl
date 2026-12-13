@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from llmctl import context_budget as _ctx_budget
 from llmctl.assistant_tools import (
     PROJECT_LOOKUP_FN,
     WEB_SEARCH_FN,
@@ -30,6 +31,8 @@ from llmctl.cli_workspace import resolve_project_ref
 from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.context_budget import (
     fit_messages_to_context,
+    fit_tools_to_context,
+    max_tool_result_chars,
     parse_ctx_overflow_error,
     record_runtime_ctx_size,
 )
@@ -775,11 +778,16 @@ def _send_turn(
         if not console.json_mode:
             console.info(label)
 
+    chat_ctx = _ctx_budget.resolve_model_ctx_size(infer_cfg, infer_alias, requester=request_json)
+    if mcp_tools:
+        mcp_tools = fit_tools_to_context(mcp_tools, chat_ctx)
+
     fitted_messages, _ctx_meta = fit_messages_to_context(
         infer_cfg,
         model=infer_alias,
         messages=turn_messages,
         tools=mcp_tools or None,
+        ctx_size=chat_ctx,
         on_progress=_on_ctx_progress,
         requester=request_json,
     )
@@ -835,7 +843,7 @@ def _send_turn(
                     "role": "tool",
                     "tool_call_id": tc_id,
                     "name": fn_name,
-                    "content": tool_out[:12_000],
+                    "content": tool_out[: max_tool_result_chars(chat_ctx)],
                 }
             )
 
