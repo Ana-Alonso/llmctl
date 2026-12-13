@@ -16,7 +16,7 @@ import os
 import re
 import tempfile
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -538,6 +538,34 @@ def delete_user_shared_space(base_config: AppConfig, user_id: str, space_id: str
         return False
     _save_users(base_config, users)
     return True
+
+
+def list_user_shared_spaces_for_config(config: AppConfig) -> list[SharedSpace]:
+    """Return configured custom `SharedSpace` entries for a user-scoped `AppConfig`."""
+    state_dir = config.state_dir
+    if state_dir.name == "state" and state_dir.parent.parent.name == "users":
+        uid = state_dir.parent.name
+        base_cfg_dir = config.models_ini.parent
+        base_cfg = replace(
+            config,
+            config_file=base_cfg_dir / config.config_file.name,
+            state_dir=state_dir.parent.parent.parent,
+        )
+    elif state_dir.parent.name == "users":
+        uid = state_dir.name
+        base_cfg_dir = config.models_ini.parent
+        base_cfg = replace(
+            config,
+            config_file=base_cfg_dir / config.config_file.name,
+            state_dir=state_dir.parent.parent,
+        )
+    else:
+        uid = DEFAULT_USER_ID
+        base_cfg = config
+    usr = get_user(base_cfg, uid)
+    if usr is None:
+        return []
+    return list(usr.node_sharing.spaces)
 
 
 def user_shared_space_roots(base_config: AppConfig, user_id: str | None) -> list[Path]:

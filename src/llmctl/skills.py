@@ -383,6 +383,63 @@ def remove_skill(skills_dir: Path, name: str) -> bool:
     return True
 
 
+def expand_skill_slash_command(
+    skills_dir: Path,
+    raw_text: str,
+    *,
+    max_chars: int = 16000,
+) -> tuple[SkillEntry | None, str, str]:
+    """Match `/skill <name> [prompt]` or `/<skill-name> [prompt]` against installed skills.
+
+    Returns `(matched_entry, system_instructions_block, effective_user_prompt)`.
+    """
+    stripped = raw_text.strip()
+    if not stripped.startswith("/"):
+        return None, "", raw_text
+
+    body = stripped[1:].strip()
+    if not body:
+        return None, "", raw_text
+    parts = body.split(None, 1)
+    head = parts[0].strip().lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if head == "skill":
+        if not rest:
+            return None, "", raw_text
+        sp = rest.split(None, 1)
+        skill_ref = sp[0].strip().lower()
+        user_rest = sp[1].strip() if len(sp) > 1 else ""
+    else:
+        skill_ref = head
+        user_rest = rest
+
+    entries = list_skills(skills_dir)
+    matched: SkillEntry | None = None
+    for entry in entries:
+        if entry.name.strip().lower() == skill_ref:
+            matched = entry
+            break
+    if matched is None:
+        return None, "", raw_text
+
+    try:
+        skill_text = matched.path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None, "", raw_text
+
+    if len(skill_text) > max_chars:
+        skill_text = skill_text[:max_chars] + "\n...[skill truncada por longitud]"
+    sys_block = (
+        f"=== SKILL ACTIVA: {matched.name} ===\n"
+        "Sigue las instrucciones de esta skill para responder al usuario:\n\n"
+        f"{skill_text}\n"
+        "=== FIN SKILL ==="
+    )
+    eff_prompt = user_rest or f"Aplica la skill '{matched.name}'."
+    return matched, sys_block, eff_prompt
+
+
 def resolve_skill_file(skill_ref: str, skills_dir: Path, *, cwd: Path | None = None) -> Path | None:
     """Locate SKILL.md given a skill name, folder path, or direct SKILL.md path."""
     work_dir = Path.cwd() if cwd is None else cwd

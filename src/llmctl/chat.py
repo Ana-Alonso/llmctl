@@ -59,6 +59,7 @@ from llmctl.mcp_client import (
 from llmctl.nodes import InferenceNode, load_nodes
 from llmctl.presets import list_presets
 from llmctl.research import run_research_cli
+from llmctl.skills import expand_skill_slash_command
 from llmctl.troubleshoot import diagnose_error
 from llmctl.ui import Console
 from llmctl.user_context import (
@@ -728,6 +729,26 @@ def _send_turn(
     turn_messages, mcp_tools, mcp_dispatch, all_mcp_by_name = _run_cli_mcp_slash_if_matched(
         config, messages=messages
     )
+    if turn_messages:
+        last_plain = ""
+        last_user_idx = -1
+        for idx_m in range(len(turn_messages) - 1, -1, -1):
+            if turn_messages[idx_m].get("role") == "user":
+                last_user_idx = idx_m
+                last_plain = _message_plain_text(turn_messages[idx_m].get("content"))
+                break
+        if last_user_idx >= 0 and last_plain.startswith("/"):
+            matched_sk, sk_sys, sk_prompt = expand_skill_slash_command(
+                config.skills_dir, last_plain
+            )
+            if matched_sk is not None:
+                turn_messages = [dict(m) for m in turn_messages]
+                if isinstance(turn_messages[last_user_idx].get("content"), str):
+                    turn_messages[last_user_idx]["content"] = sk_prompt
+                if turn_messages and turn_messages[0].get("role") == "system":
+                    turn_messages[0]["content"] = f"{turn_messages[0]['content']}\n\n{sk_sys}"
+                else:
+                    turn_messages.insert(0, {"role": "system", "content": sk_sys})
     native_proj_web_names: set[str] = set()
     if should_enable_web_search_tool(turn_messages, project_id=project_id):
         existing_names = {

@@ -986,49 +986,162 @@ def execute_scheduled_task(
             )
             output_md = f"{prefix_note}{report.markdown}"
         else:
+            from llmctl.assistant_tools import (
+                WEB_SEARCH_FN,
+                build_project_and_web_tools,
+                execute_builtin_assistant_tool,
+            )
             from llmctl.context_budget import (
                 fit_messages_to_context,
                 parse_ctx_overflow_error,
                 record_runtime_ctx_size,
             )
+            from llmctl.mcp_client import (
+                SEARCH_TOOLS_FN_NAME,
+                McpError,
+                call_mcp_tool,
+                execute_search_tools_call,
+                load_mcp_servers,
+                route_mcp_tools,
+            )
+            from llmctl.user_context import build_user_context_prompt
 
-            sched_msgs: list[dict[str, Any]] = [{"role": "user", "content": task.prompt}]
-            data: Any = None
-            for ctx_retry in range(3):
-                try:
-                    data = request_json(
-                        infer_cfg.chat_completions_url,
-                        method="POST",
-                        payload={
-                            "model": infer_model,
-                            "messages": sched_msgs,
-                            "stream": False,
-                        },
-                        token=infer_cfg.api_key,
-                        timeout=300.0,
+            sys_parts: list[str] = [format_clock_context(config)]
+            user_ctx = build_user_context_prompt(config, query=task.prompt)
+            if user_ctx:
+                sys_parts.append(user_ctx)
+
+            mcp_servers = load_mcp_servers(config)
+            sched_tools, mcp_dispatch, all_mcp_by_name, catalog_hint = route_mcp_tools(
+                mcp_servers, task.prompt, direct_limit=16, top_k=10
+            )
+            if catalog_hint:
+                sys_parts.append(catalog_hint)
+
+            existing_tool_names = {
+                str((t.get("function") or {}).get("name") or "")
+                for t in sched_tools
+                if isinstance(t, dict)
+            }
+            for nt in build_project_and_web_tools(project_id=""):
+                n_name = str((nt.get("function") or {}).get("name") or "")
+                if n_name and n_name not in existing_tool_names:
+                    sched_tools.append(nt)
+
+            sched_msgs: list[dict[str, Any]] = [
+                {"role": "system", "content": "\n\n".join(p for p in sys_parts if p)},
+                {"role": "user", "content": task.prompt},
+            ]
+            sched_msgs, _ = fit_messages_to_context(
+                infer_cfg,
+                model=infer_model,
+                messages=sched_msgs,
+                tools=sched_tools or None,
+                requester=request_json,
+            )
+
+            raw = ""
+            tools_enabled = bool(sched_tools)
+            for _tool_round in range(5):
+                data: Any = None
+                for ctx_retry in range(3):
+                    payload: dict[str, Any] = {
+                        "model": infer_model,
+                        "messages": sched_msgs,
+                        "stream": False,
+                    }
+                    if tools_enabled and sched_tools:
+                        payload["tools"] = sched_tools
+                        payload["tool_choice"] = "auto"
+                    try:
+                        data = request_json(
+                            infer_cfg.chat_completions_url,
+                            method="POST",
+                            payload=payload,
+                            token=infer_cfg.api_key,
+                            timeout=300.0,
+                        )
+                        break
+                    except HttpError as ctx_exc:
+                        err_lower = str(ctx_exc).lower()
+                        if tools_enabled and ctx_exc.status == 400 and "tool" in err_lower:
+                            tools_enabled = False
+                            continue
+                        ovf = parse_ctx_overflow_error(str(ctx_exc))
+                        if ovf is not None and ctx_retry < 2:
+                            _req_t, avail_ctx = ovf
+                            record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
+                            target_ctx = (
+                                avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                            )
+                            sched_msgs, _ = fit_messages_to_context(
+                                infer_cfg,
+                                model=infer_model,
+                                messages=sched_msgs,
+                                tools=sched_tools if tools_enabled else None,
+                                ctx_size=target_ctx,
+                                force_compact=True,
+                                requester=request_json,
+                            )
+                            continue
+                        raise
+                choices = data.get("choices") if isinstance(data, dict) else None
+                msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
+                tcalls = msg.get("tool_calls") if isinstance(msg, dict) else None
+                if tools_enabled and isinstance(tcalls, list) and tcalls:
+                    sched_msgs.append(
+                        {
+                            "role": "assistant",
+                            "content": str(msg.get("content") or ""),
+                            "tool_calls": tcalls,
+                        }
                     )
-                    break
-                except HttpError as ctx_exc:
-                    ovf = parse_ctx_overflow_error(str(ctx_exc))
-                    if ovf is not None and ctx_retry < 2:
-                        _req_t, avail_ctx = ovf
-                        record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
-                        target_ctx = (
-                            avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                    for tc in tcalls:
+                        if not isinstance(tc, dict):
+                            continue
+                        tc_id = str(tc.get("id") or "call_1")
+                        fn = tc.get("function") or {}
+                        fn_name = str(fn.get("name") or "")
+                        raw_args = fn.get("arguments") or "{}"
+                        try:
+                            parsed_args = (
+                                json.loads(raw_args)
+                                if isinstance(raw_args, str)
+                                else dict(raw_args)
+                            )
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            parsed_args = {}
+                        if fn_name == WEB_SEARCH_FN:
+                            tool_out = execute_builtin_assistant_tool(
+                                config, fn_name, parsed_args, default_model=infer_model
+                            )
+                        elif fn_name == SEARCH_TOOLS_FN_NAME:
+                            tool_out = execute_search_tools_call(
+                                str(parsed_args.get("query") or ""),
+                                all_mcp_by_name,
+                                sched_tools,
+                                limit=int(parsed_args.get("limit") or 8),
+                            )
+                        else:
+                            target = mcp_dispatch.get(fn_name)
+                            if target is None:
+                                tool_out = f"Error: herramienta '{fn_name}' no disponible."
+                            else:
+                                srv_obj, real_tool = target
+                                try:
+                                    tool_out = call_mcp_tool(srv_obj, real_tool, parsed_args)
+                                except McpError as exc:
+                                    tool_out = f"Error MCP ({srv_obj.name}): {exc}"
+                        sched_msgs.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "content": str(tool_out)[:12000],
+                            }
                         )
-                        sched_msgs, _ = fit_messages_to_context(
-                            infer_cfg,
-                            model=infer_model,
-                            messages=sched_msgs,
-                            ctx_size=target_ctx,
-                            force_compact=True,
-                            requester=request_json,
-                        )
-                        continue
-                    raise
-            choices = data.get("choices") if isinstance(data, dict) else None
-            msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
-            raw = str(msg.get("content") or "")
+                    continue
+                raw = str(msg.get("content") or "") if isinstance(msg, dict) else ""
+                break
             cleaned_out, _ = strip_thinking_tags(raw)
             output_md = f"{prefix_note}{cleaned_out}"
     except (HttpError, CapabilityGateError, ValueError, RuntimeError) as exc:

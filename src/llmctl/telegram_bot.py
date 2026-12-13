@@ -60,6 +60,7 @@ from llmctl.mcp_client import (
 from llmctl.notifications import load_notification_settings, publish_live_event, send_telegram_reply
 from llmctl.scheduler import format_clock_context, list_scheduled_tasks
 from llmctl.service.base import list_router_models, load_model_via_api, unload_model_via_api
+from llmctl.skills import expand_skill_slash_command
 from llmctl.slash_commands import expand_custom_slash_command, load_custom_slash_commands
 from llmctl.user_context import build_user_context_prompt
 from llmctl.users import config_for_user, list_users
@@ -483,8 +484,11 @@ def handle_telegram_command(
             lines
         )
 
-    # Natural language assistant mode (Google Mini style) + custom `/` commands
+    # Natural language assistant mode (Google Mini style) + custom `/` commands + skills
     _matched_cmd, effective_prompt = expand_custom_slash_command(config, clean_text)
+    _matched_skill, skill_sys_block, effective_prompt = expand_skill_slash_command(
+        config.skills_dir, effective_prompt
+    )
     model_alias = _select_target_model(info, default_model)
     if not model_alias:
         return (
@@ -533,6 +537,8 @@ def handle_telegram_command(
         sys_parts.append(user_mem_prompt)
     if project_ctx_prompt:
         sys_parts.append(project_ctx_prompt)
+    if skill_sys_block:
+        sys_parts.append(skill_sys_block)
     sys_parts.append(assistant_tools_system_hint())
     if catalog_hint:
         sys_parts.append(catalog_hint)

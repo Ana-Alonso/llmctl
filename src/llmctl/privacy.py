@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import re
 import sqlite3
 import zipfile
 from collections.abc import Sequence
@@ -214,6 +216,7 @@ def export_user_data_zip(
     *,
     include_secrets: bool = False,
     scopes: Sequence[str] | None = None,
+    sync_node_ref: str = "",
 ) -> bytes:
     """Export local user data (full or filtered by *scopes*) as a portable UTF-8 JSON ZIP."""
     scope_set = {str(s).strip().lower() for s in scopes if str(s).strip()} if scopes else None
@@ -287,6 +290,59 @@ def export_user_data_zip(
                     }
                 )
 
+    rag_config_payload: dict[str, object] = {}
+    if all_scopes or "rag" in scope_set:
+        with contextlib.suppress(Exception):
+            from llmctl.rag import load_rag_config
+
+            rag_config_payload = load_rag_config(config)
+
+    shared_space_files_payload: list[dict[str, str]] = []
+    if all_scopes or "projects" in scope_set or "rag" in scope_set:
+        from llmctl.rag import _SHARED_SPACE_MAX_FILE_BYTES, _SHARED_SPACE_TEXT_EXTS
+        from llmctl.users import list_user_shared_spaces_for_config
+
+        target_node = sync_node_ref.strip().lower()
+        budget_bytes = 2 * 1024 * 1024
+        used_bytes = 0
+        for sp in list_user_shared_spaces_for_config(config):
+            if target_node and sp.node_ids:
+                allowed_nodes = {n.strip().lower() for n in sp.node_ids if n.strip()}
+                if target_node not in allowed_nodes:
+                    continue
+            loc = (sp.location or "").strip()
+            if not loc:
+                continue
+            sp_root = Path(loc).expanduser()
+            if not sp_root.is_dir():
+                continue
+            real_sp_root = os.path.normpath(os.path.realpath(str(sp_root)))
+            sp_prefix = real_sp_root + os.sep
+            for fp in sorted(sp_root.rglob("*")):
+                if used_bytes >= budget_bytes:
+                    break
+                if not fp.is_file() or fp.suffix.lower() not in _SHARED_SPACE_TEXT_EXTS:
+                    continue
+                real_fp = os.path.normpath(os.path.realpath(str(fp)))
+                if not real_fp.startswith(sp_prefix):
+                    continue
+                try:
+                    fsize = fp.stat().st_size
+                    if fsize > _SHARED_SPACE_MAX_FILE_BYTES or used_bytes + fsize > budget_bytes:
+                        continue
+                    txt = fp.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                used_bytes += fsize
+                shared_space_files_payload.append(
+                    {
+                        "space_id": sp.id,
+                        "space_name": sp.name,
+                        "rel_path": fp.relative_to(sp_root).as_posix(),
+                        "content": txt,
+                    }
+                )
+
     manifest = {
         "format": "llmctl-user-export-v1",
         "llmctl_version": __version__,
@@ -297,6 +353,7 @@ def export_user_data_zip(
             **inventory["counts"],
             "project_files": len(project_files),
             "skills": len(skills_payload),
+            "shared_space_files": len(shared_space_files_payload),
         },
     }
 
@@ -315,6 +372,8 @@ def export_user_data_zip(
             "mcp_servers.json": mcps_payload,
             "slash_commands.json": slash_payload,
             "skills.json": skills_payload,
+            "rag_config.json": rag_config_payload,
+            "shared_space_files.json": shared_space_files_payload,
         }
         for name, data in entries.items():
             zf.writestr(name, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -342,6 +401,7 @@ def import_user_data_zip(
         "slash_commands": 0,
         "skills": 0,
         "mcp_servers": 0,
+        "shared_space_files": 0,
     }
     total_uncompressed = 0
     with zf:
@@ -585,12 +645,62 @@ def import_user_data_zip(
                 except (ValueError, McpDuplicateError):
                     continue
 
+        # 7. RAG Level 2 configuration (non-destructive merge)
+        raw_rag_cfg = _read_json("rag_config.json")
+        if isinstance(raw_rag_cfg, dict) and (
+            raw_rag_cfg.get("embed_model") or raw_rag_cfg.get("embeddings_enabled")
+        ):
+            with contextlib.suppress(Exception):
+                from llmctl.rag import save_rag_config
+
+                save_rag_config(
+                    config,
+                    embed_model=str(raw_rag_cfg.get("embed_model") or ""),
+                    embeddings_enabled=bool(raw_rag_cfg.get("embeddings_enabled", False)),
+                )
+
+        # 8. SharedSpace text files (strictly contained inside `<state_dir>/shared_spaces/`)
+        raw_sp_files = _read_json("shared_space_files.json")
+        if isinstance(raw_sp_files, list):
+            spaces_root = config.state_dir / "shared_spaces"
+            spaces_root.mkdir(parents=True, exist_ok=True)
+            norm_root = os.path.normpath(os.path.realpath(str(spaces_root)))
+            root_prefix = norm_root + os.sep
+            for item in raw_sp_files:
+                if not isinstance(item, dict):
+                    continue
+                safe_sid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(item.get("space_id") or "")).strip(
+                    "_"
+                )
+                raw_rel = str(item.get("rel_path") or "").replace("\\", "/").strip("/")
+                content = str(item.get("content") or "")
+                if not safe_sid or not raw_rel or not content:
+                    continue
+                parts = [p for p in raw_rel.split("/") if p]
+                if not parts or any(p in {".", ".."} or "\x00" in p for p in parts):
+                    continue
+                candidate = os.path.normpath(os.path.join(norm_root, safe_sid, *parts))
+                if not candidate.startswith(root_prefix):
+                    continue
+                try:
+                    target_path = Path(candidate)
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    if (
+                        not target_path.exists()
+                        or target_path.read_text(encoding="utf-8", errors="replace") != content
+                    ):
+                        target_path.write_text(content, encoding="utf-8")
+                        imported["shared_space_files"] += 1
+                except OSError:
+                    continue
+
     # Automatically refresh FTS5 RAG index when searchable content was imported/synced
     if reindex_rag and (
         imported["projects"]
         or imported["project_files"]
         or imported["conversations"]
         or imported["memory_facts"]
+        or imported["shared_space_files"]
     ):
         with contextlib.suppress(Exception):
             from llmctl.rag import reindex_workspace_rag
