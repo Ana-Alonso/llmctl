@@ -201,7 +201,30 @@ class NodeSyncDaemon:
         self._thread: threading.Thread | None = None
         self._last_local_fp = ""
         self._last_central_fp = ""
+        self._last_auto_update_ver = ""
         self._last_node_statuses: dict[str, tuple[str, tuple[str, ...]]] = {}
+
+    def _maybe_trigger_queued_update(self, res: dict[str, Any]) -> bool:
+        """Apply a central-requested auto-update in background when target_version > local."""
+        if not res.get("update_requested"):
+            return False
+        target_ver = str(res.get("target_version") or "").strip().lstrip("vV")
+        if not target_ver or target_ver == self._last_auto_update_ver:
+            return False
+        from llmctl import __version__
+        from llmctl.updater import is_newer_version, update_local_llmctl
+
+        if not is_newer_version(target_ver, __version__):
+            return False
+        self._last_auto_update_ver = target_ver
+
+        def _bg_update() -> None:
+            with contextlib.suppress(Exception):
+                update_local_llmctl(restart=True)
+                self._bus.publish({"event": "nodes_updated", "source": "node_auto_update"})
+
+        threading.Thread(target=_bg_update, name="llmctl-node-auto-update", daemon=True).start()
+        return True
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -250,9 +273,11 @@ class NodeSyncDaemon:
                     self._bus.publish(
                         {"event": "memory_updated", "source": "node_sync", "added": 0}
                     )
+                self._maybe_trigger_queued_update(res)
                 self._bus.publish({"event": "nodes_updated", "source": "node_sync"})
                 return res
             reg = register_node_with_central(self._config, link)
+            self._maybe_trigger_queued_update(reg)
             self._bus.publish({"event": "nodes_updated", "source": "node_heartbeat"})
             return reg
 

@@ -69,6 +69,7 @@ class InferenceNode:
     last_sync_at: str = ""
     sync_status: str = "idle"
     last_sync_error: str = ""
+    pending_update_version: str = ""
 
     @property
     def slug(self) -> str:
@@ -102,6 +103,7 @@ class InferenceNode:
             "last_sync_at": self.last_sync_at,
             "sync_status": self.sync_status,
             "last_sync_error": self.last_sync_error,
+            "pending_update_version": self.pending_update_version,
         }
 
     @classmethod
@@ -143,6 +145,7 @@ class InferenceNode:
             last_sync_at=str(data.get("last_sync_at") or "").strip(),
             sync_status=str(data.get("sync_status") or "idle").strip() or "idle",
             last_sync_error=str(data.get("last_sync_error") or "").strip(),
+            pending_update_version=str(data.get("pending_update_version") or "").strip(),
         )
 
 
@@ -1794,7 +1797,20 @@ def upsert_child_node_heartbeat(
     clean_models = [str(m).strip() for m in models if str(m).strip()]
 
     existing = find_node(config, clean_name) or find_node(config, slugify_node_name(clean_name))
+
+    def _semver_tuple(raw_v: str) -> tuple[int, ...]:
+        parts: list[int] = []
+        for tok in raw_v.strip().lstrip("vV").split("."):
+            m_num = re.match(r"^(\d+)", tok)
+            if m_num:
+                parts.append(int(m_num.group(1)))
+        return tuple(parts)
+
     if existing is not None:
+        eff_ver = node_version.strip() or existing.node_version
+        pending_ver = existing.pending_update_version.strip()
+        if pending_ver and eff_ver and _semver_tuple(eff_ver) >= _semver_tuple(pending_ver):
+            pending_ver = ""
         node = InferenceNode(
             id=existing.id,
             name=clean_name,
@@ -1816,10 +1832,11 @@ def upsert_child_node_heartbeat(
             ),
             last_seen_at=now_iso,
             auto_registered=True,
-            node_version=node_version.strip() or existing.node_version,
+            node_version=eff_ver,
             last_sync_at=last_sync_at if last_sync_at is not None else existing.last_sync_at,
             sync_status=sync_status if sync_status is not None else existing.sync_status,
             last_sync_error="",
+            pending_update_version=pending_ver,
         )
     else:
         node = InferenceNode(
@@ -2037,6 +2054,8 @@ def sync_node_with_central(
                 "skipped_by_policy": True,
                 "synced_at": now_iso,
                 "error": "",
+                "update_requested": bool(reg.get("update_requested")),
+                "target_version": str(reg.get("target_version") or ""),
             }
     sync_scopes: list[str] | None = None
     if not force and sharing_mode in {"all", "selected"}:
@@ -2137,6 +2156,8 @@ def sync_node_with_central(
         "central_fingerprint": central_fp,
         "synced_at": now_iso,
         "error": sync_err,
+        "update_requested": bool(reg.get("update_requested")),
+        "target_version": str(reg.get("target_version") or ""),
     }
 
 

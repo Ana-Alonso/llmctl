@@ -1772,12 +1772,20 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     state.config if is_admin else ucfg, all_users=is_admin
                 )
                 ssh_nodes = sum(1 for n in all_nodes if n.enabled and n.ssh_target.strip())
+                auto_sync_nodes = sum(
+                    1
+                    for n in all_nodes
+                    if n.enabled
+                    and not n.ssh_target.strip()
+                    and (n.auto_registered or bool(n.last_seen_at.strip()))
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         **chk.to_dict(),
                         "nodes_total": len([n for n in all_nodes if n.enabled]),
                         "nodes_with_ssh": ssh_nodes,
+                        "nodes_auto_sync": auto_sync_nodes,
                     },
                 )
                 return
@@ -2180,17 +2188,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     if scope in {"nodes", "all"} or node_ref is not None:
                         act_u = get_user(state.config, self._active_user_id())
                         is_admin = act_u is None or act_u.role == "admin"
+                        target_ver = (
+                            local_res.new_version
+                            if (local_res is not None and local_res.ok and local_res.new_version)
+                            else ""
+                        )
                         node_results = propagate_update_to_nodes(
                             state.config if is_admin else ucfg,
                             node_ref=node_ref,
                             restart=True,
                             all_users=is_admin,
+                            target_version=target_ver,
                         )
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
                     return
                 ok_all = (local_res is None or local_res.ok) and all(
-                    r.ok or r.status == "no_ssh" for r in node_results
+                    r.ok or r.status in {"no_ssh", "queued"} for r in node_results
                 )
                 self._send_json(
                     HTTPStatus.OK if ok_all else HTTPStatus.BAD_GATEWAY,
@@ -3129,14 +3143,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     for m in list_managed_presets(state.config, check_router=False)
                     if m.get("alias")
                 ]
+                from llmctl.updater import is_newer_version
+
+                pending_ver = reg_node.pending_update_version.strip()
+                update_requested = bool(
+                    pending_ver
+                    and (
+                        not reg_node.node_version
+                        or is_newer_version(pending_ver, reg_node.node_version)
+                    )
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
                         "node": reg_node.to_public_dict(),
                         "owner_user_id": target_uid,
+                        "central_version": __version__,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
                         "central_models": local_models,
+                        "update_requested": update_requested,
+                        "target_version": pending_ver if update_requested else "",
                         "node_sharing": (
                             owner_acc.node_sharing.to_dict() if owner_acc is not None else {}
                         ),

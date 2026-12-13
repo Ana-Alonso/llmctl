@@ -7324,8 +7324,9 @@ async function checkLlmctlUpdates() {
     }
     if (box) {
       box.style.display = 'block';
+      const readyNodes = Number(d.nodes_with_ssh || 0) + Number(d.nodes_auto_sync || 0);
       const sshNote = d.nodes_total > 0
-        ? ` · Nodos con SSH listo: ${d.nodes_with_ssh}/${d.nodes_total}.`
+        ? ` · Nodos actualizables (SSH/auto-sync): ${readyNodes}/${d.nodes_total}.`
         : '';
       box.innerHTML = d.update_available
         ? `Disponible <strong>v${escHtml(d.latest_version)}</strong>${d.release_url ? ` (<a href="${escHtml(d.release_url)}" target="_blank" rel="noopener">ver release</a>)` : ''}${escHtml(sshNote)}`
@@ -7339,14 +7340,14 @@ async function checkLlmctlUpdates() {
 
 async function runLlmctlUpdate(scope) {
   const label = scope === 'nodes'
-    ? '¿Propagar la última versión de llmctl por SSH a todos tus nodos híbridos activos?'
+    ? '¿Propagar la última versión de llmctl a todos tus nodos híbridos activos (por SSH o vía auto-sync)?'
     : '¿Actualizar llmctl en este equipo y reiniciar el servicio?';
   if (!(await uiConfirm(label, { title: 'Actualizar llmctl', confirmLabel: 'Actualizar' }))) return;
   const box = $('updateResultBox');
   if (box) {
     box.style.display = 'block';
     box.textContent = scope === 'nodes'
-      ? 'Propagando actualización por SSH a los nodos...'
+      ? 'Propagando actualización a los nodos (SSH / auto-sync)...'
       : 'Actualizando llmctl en este equipo...';
   }
   try {
