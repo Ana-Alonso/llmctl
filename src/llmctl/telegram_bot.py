@@ -197,7 +197,11 @@ def append_telegram_conversation_turn(
         project_id=active_pid,
     )
     _save_active_telegram_conv_id(config, saved.id)
-    publish_live_event("conversations_updated", source="telegram", conv_id=saved.id)
+    sd = config.state_dir
+    tg_uid = (
+        sd.parent.name if (sd.name == "state" and sd.parent.parent.name == "users") else "default"
+    )
+    publish_live_event("conversations_updated", user_id=tg_uid, source="telegram", conv_id=saved.id)
     return saved.id
 
 

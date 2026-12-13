@@ -4737,7 +4737,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_shell_cmd_assistant(
                 alias,
                 " ".join(args.task),
-                config,
+                _cli_user_config(config),
                 console,
                 execute=args.execute,
                 explain=args.explain,
@@ -4760,7 +4760,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cmd == "bench":
             return run_benchmark(
                 args.aliases,
-                config,
+                _cli_user_config(config),
                 console,
                 runs=args.runs,
                 max_tokens=args.max_tokens,
@@ -4797,7 +4797,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if not alias:
                 return 1
-            return run_test_suite(alias, config, console, mode=args.mode)
+            return run_test_suite(alias, _cli_user_config(config), console, mode=args.mode)
 
         if cmd in {"gpu", "vram"}:
             return _cmd_gpu(config, console)

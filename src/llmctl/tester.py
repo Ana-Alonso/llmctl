@@ -769,12 +769,18 @@ def run_test_suite(
     mode: str = "auto",
 ) -> int:
     """Run one or more capability tests for *alias* and display results."""
+    from llmctl.nodes import resolve_inference_target
+
+    infer_cfg, infer_model, infer_node = resolve_inference_target(config, alias)
     detected: list[str] = []
     warning: str | None = None
     if mode == "auto":
-        suite, detected, warning = detect_test_suite(
-            alias, config.models_ini, hf_token=config.hf_token
-        )
+        if infer_node is not None:
+            suite, detected, warning = ["text", "tools"], ["remote-node"], None
+        else:
+            suite, detected, warning = detect_test_suite(
+                infer_model, config.models_ini, hf_token=config.hf_token
+            )
     elif mode == "all":
         suite = list(ALL_TEST_MODES)
     else:
@@ -790,7 +796,7 @@ def run_test_suite(
 
     results: list[TestCaseResult] = []
     for test_mode in suite:
-        res = run_single_test(alias, config, test_mode)
+        res = run_single_test(infer_model, infer_cfg, test_mode)
         results.append(res)
         if not console.json_mode:
             console.line(f"\n=== [{alias}] Test: {test_mode.upper()} ===")

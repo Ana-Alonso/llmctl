@@ -1431,6 +1431,7 @@ async function startDeepResearchFlow(topic) {
     let rawDraft = '';
     const es = new EventSource(`/api/research/${startData.job_id}/events`);
     state.researchEs = es;
+    state.researchJobId = startData.job_id;
     setGenerating(true);
     es.addEventListener('progress', (ev) => {
       const d = JSON.parse(ev.data);
@@ -1449,6 +1450,7 @@ async function startDeepResearchFlow(topic) {
     es.addEventListener('done', (ev) => {
       es.close();
       state.researchEs = null;
+      state.researchJobId = null;
       setGenerating(false);
       const report = JSON.parse(ev.data);
       planCard.remove();
@@ -1457,9 +1459,18 @@ async function startDeepResearchFlow(topic) {
       refreshVramAndStatus();
       showToast('Investigación completada');
     });
+    es.addEventListener('cancelled', () => {
+      es.close();
+      state.researchEs = null;
+      state.researchJobId = null;
+      setGenerating(false);
+      live.classList.remove('streaming-md');
+      planCard.insertAdjacentHTML('beforeend', '<div class="dr-cap-bar warn" style="margin-top:8px;">Investigación cancelada por el usuario.</div>');
+    });
     es.addEventListener('error', (ev) => {
       es.close();
       state.researchEs = null;
+      state.researchJobId = null;
       setGenerating(false);
       live.classList.remove('streaming-md');
       const rawMsg = ev.data ? (JSON.parse(ev.data).message || 'Error') : 'Conexión cerrada';
@@ -1493,6 +1504,11 @@ function cancelActiveGeneration() {
   if (state.researchEs) {
     try { state.researchEs.close(); } catch (_) {}
     state.researchEs = null;
+    if (state.researchJobId) {
+      const cancelId = state.researchJobId;
+      state.researchJobId = null;
+      fetch(`/api/research/${encodeURIComponent(cancelId)}/cancel`, { method: 'POST' }).catch(() => {});
+    }
     showToast('Investigación cancelada');
   }
   setGenerating(false);
@@ -5734,22 +5750,29 @@ function renderUsersView() {
         });
         if (!r.ok) return showToast('No se pudo cambiar de usuario', 'err');
         showToast(`Espacio cambiado a ${u.display_name || u.username} (datos aislados)`, 'ok');
-        state.messages = [];
-        state.currentConvId = null;
-        state.currentConvMeta = null;
-        state.activeProjectId = '';
+        cancelActiveGeneration();
         state.projectConvsCache = {};
-        renderConvMetaBar();
+        state.openProjectFolders = {};
+        resetToEmptyState({ keepProject: false });
+        if (state.notifEs) {
+          try { state.notifEs.close(); } catch (_) {}
+          state.notifEs = null;
+        }
+        connectNotificationStream();
         await Promise.all([
           loadUsers(),
           loadProjects(),
           loadConversations(),
           loadHistory(),
           loadCustomCommands(),
+          loadCustomCommandsAndSkills(),
           loadSchedules(),
           loadMcps(),
           loadNodes(),
           loadMemory(),
+          loadNotifications(),
+          loadPrivacy(),
+          loadManagedModels(),
           refreshConfigOnly(),
         ]);
       };

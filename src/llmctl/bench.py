@@ -207,14 +207,18 @@ def run_benchmark(
     effective_prompt = (
         build_synthetic_prompt(prompt_tokens) if prompt_tokens is not None else prompt
     )
+    from llmctl.nodes import resolve_inference_target
+
     results: list[BenchResult] = []
     for alias in aliases:
         if not console.json_mode and not markdown:
             console.info(f"Midendo [{alias}] ({runs} ejecución/es, max_tokens={max_tokens})...")
+        infer_cfg, infer_model, _ = resolve_inference_target(config, alias)
         prev = get_previous_bench(config, alias)
         res = benchmark_alias(
-            alias, config, runs=runs, max_tokens=max_tokens, prompt=effective_prompt
+            infer_model, infer_cfg, runs=runs, max_tokens=max_tokens, prompt=effective_prompt
         )
+        res.alias = alias
         if res.ok:
             if prev is not None and prev.gen_tps > 0:
                 res.delta_gen_pct = round(((res.gen_tps - prev.gen_tps) / prev.gen_tps) * 100.0, 1)

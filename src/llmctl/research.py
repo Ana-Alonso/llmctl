@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -66,6 +67,10 @@ DEPTH_PROFILES: dict[str, DepthProfile] = {
 
 def get_depth_profile(name: str) -> DepthProfile:
     return DEPTH_PROFILES.get(name.strip().lower(), DEPTH_PROFILES["standard"])
+
+
+class ResearchCancelledError(RuntimeError):
+    """Raised when an active Deep Research job is cancelled by the user."""
 
 
 class CapabilityGateError(RuntimeError):
@@ -853,6 +858,7 @@ def _execute_web_research(
     max_sources_override: int | None = None,
     scholarly_providers: Sequence[SearchProvider] | None = None,
     on_event: EventCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[ResearchSource], list[str]]:
     """Stage 2: agentic tool-calling search/browse loop with fallback and strict caps."""
     if plan.local_only:
@@ -1041,6 +1047,10 @@ def _execute_web_research(
     finished = False
 
     for turn_idx in range(max_turns):
+        if cancel_event is not None and cancel_event.is_set():
+            raise ResearchCancelledError(
+                tr("Investigación cancelada por el usuario.", "Research cancelled by user.")
+            )
         if tool_calls_used >= max_tool_calls or len(sources) >= max_sources or finished:
             break
         try:
@@ -1630,8 +1640,17 @@ def run_deep_research(
     on_event: EventCallback | None = None,
     on_token: TokenCallback | None = None,
     on_thinking: TokenCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ResearchReport:
     """Execute the full end-to-end Deep Research pipeline and persist the resulting report."""
+
+    def _check_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ResearchCancelledError(
+                tr("Investigación cancelada por el usuario.", "Research cancelled by user.")
+            )
+
+    _check_cancelled()
     t0 = time.monotonic()
     caps, gate_warnings = ensure_deep_research_eligible(
         alias,
@@ -1677,6 +1696,7 @@ def run_deep_research(
         )
         all_warnings.extend(plan_w)
 
+    _check_cancelled()
     if plan.local_only:
         web_sources: list[ResearchSource] = []
         active_provider_name = "local-only"
@@ -1696,9 +1716,11 @@ def run_deep_research(
             max_sources_override=max_sources,
             scholarly_providers=scholarly_providers,
             on_event=on_event,
+            cancel_event=cancel_event,
         )
         all_warnings.extend(search_w)
 
+    _check_cancelled()
     all_sources = [*web_sources, *local_sources]
     report_md = synthesize_report(
         alias,
@@ -1711,6 +1733,7 @@ def run_deep_research(
         on_thinking=on_thinking,
         on_event=on_event,
     )
+    _check_cancelled()
     elapsed_s = max(0.01, time.monotonic() - t0)
     att_summaries = [a.to_summary_dict() for a in attachments]
 
@@ -1809,11 +1832,16 @@ def run_research_cli(
     if stdin_text.strip():
         combined_topic = f"{combined_topic}\n\n{stdin_text.strip()}".strip()
 
+    from llmctl.nodes import resolve_inference_target
+
+    infer_cfg, infer_model, infer_node = resolve_inference_target(config, alias)
+    eff_ignore_caps = ignore_capabilities or (infer_node is not None)
+
     try:
         _, gate_warnings = ensure_deep_research_eligible(
-            alias,
-            config,
-            ignore_capabilities=ignore_capabilities,
+            infer_model,
+            infer_cfg,
+            ignore_capabilities=eff_ignore_caps,
             check_hf=check_hf,
         )
     except CapabilityGateError as exc:
@@ -1852,9 +1880,9 @@ def run_research_cli(
 
     try:
         plan, local_sources, plan_w = generate_research_plan(
-            alias,
+            infer_model,
             combined_topic,
-            config,
+            infer_cfg,
             attachments=attachments,
             depth=chosen_depth,
             rigor_level=chosen_rigor,
@@ -1922,9 +1950,9 @@ def run_research_cli(
 
     try:
         report = run_deep_research(
-            alias,
+            infer_model,
             plan.topic,
-            config,
+            infer_cfg,
             attachments=attachments,
             approved_plan=plan,
             prepared_local_sources=local_sources,
@@ -1933,7 +1961,7 @@ def run_research_cli(
             provider_name=provider_name,
             local_only=local_only,
             max_sources=max_sources,
-            ignore_capabilities=ignore_capabilities,
+            ignore_capabilities=eff_ignore_caps,
             check_hf=False,
             stream=not console.json_mode,
             on_event=_on_event,

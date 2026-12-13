@@ -426,7 +426,11 @@ class _ResearchJob:
     done: bool = False
     report: ResearchReport | None = None
     error: str = ""
+    cancel_event: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
 
     def push(self, event_name: str, payload: dict[str, Any]) -> None:
         item = {"event": event_name, "data": payload}
@@ -685,6 +689,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
         def _user_config(self) -> AppConfig:
             return config_for_user(state.config, self._active_user_id())
+
+        def _publish_user_event(self, event_name: str, **fields: Any) -> None:
+            publish_live_event(event_name, user_id=self._active_user_id(), **fields)
 
         def _is_authenticated(self) -> bool:
             if not state.login_required():
@@ -950,7 +957,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if updated_task is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Tarea no encontrada."})
                     return
-                publish_live_event("schedule_updated", task_id=updated_task.id)
+                self._publish_user_event("schedule_updated", task_id=updated_task.id)
                 self._send_json(HTTPStatus.OK, {"task": updated_task.to_dict()})
                 return
             m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
@@ -985,9 +992,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if updated_conv is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Conversación no encontrada."})
                     return
-                publish_live_event("conversations_updated", id=updated_conv.id)
+                self._publish_user_event("conversations_updated", id=updated_conv.id)
                 if has_project:
-                    publish_live_event("projects_updated", project_id=updated_conv.project_id)
+                    self._publish_user_event("projects_updated", project_id=updated_conv.project_id)
                 self._send_json(
                     HTTPStatus.OK,
                     {"conversation": updated_conv.to_dict(include_messages=False)},
@@ -1040,7 +1047,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except (ValueError, TypeError, OSError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
-                publish_live_event("nodes_updated", node_id=saved_node.id)
+                self._publish_user_event("nodes_updated", node_id=saved_node.id)
                 publish_live_event("models_updated", node_id=saved_node.id)
                 self._send_json(
                     HTTPStatus.OK,
@@ -2000,19 +2007,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_sched:
                 removed = delete_scheduled_task(ucfg, int(m_sched.group(1)))
                 if removed:
-                    publish_live_event("schedule_updated")
+                    self._publish_user_event("schedule_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             if parsed.path == "/api/memory":
                 cleared = clear_user_memory(ucfg)
-                publish_live_event("memory_updated", added=0)
+                self._publish_user_event("memory_updated", added=0)
                 self._send_json(HTTPStatus.OK, {"cleared": cleared})
                 return
             m_mem = re.match(r"^/api/memory/facts/([A-Za-z0-9_-]+)$", parsed.path)
             if m_mem:
                 removed = delete_user_fact(ucfg, m_mem.group(1))
                 if removed:
-                    publish_live_event("memory_updated", added=0)
+                    self._publish_user_event("memory_updated", added=0)
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_pfile_del = re.match(
@@ -2021,14 +2028,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_pfile_del:
                 removed = delete_project_file(ucfg, m_pfile_del.group(1), m_pfile_del.group(2))
                 if removed:
-                    publish_live_event("projects_updated", project_id=m_pfile_del.group(1))
+                    self._publish_user_event("projects_updated", project_id=m_pfile_del.group(1))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_proj_del = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", parsed.path)
             if m_proj_del:
                 removed = delete_project(ucfg, m_proj_del.group(1))
                 if removed:
-                    publish_live_event("projects_updated")
+                    self._publish_user_event("projects_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_mod_del = re.match(r"^/api/models/([^/]+)$", parsed.path)
@@ -2046,7 +2053,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_mcp:
                 removed = delete_mcp_server(ucfg, m_mcp.group(1))
                 if removed:
-                    publish_live_event("mcp_updated")
+                    self._publish_user_event("mcp_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_node = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)$", parsed.path)
@@ -2057,14 +2064,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         from llmctl.rag import index_shared_spaces
 
                         index_shared_spaces(ucfg)
-                    publish_live_event("nodes_updated")
+                    self._publish_user_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_conv = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", parsed.path)
             if m_conv:
                 removed = delete_web_conversation(ucfg, m_conv.group(1))
                 if removed:
-                    publish_live_event("conversations_updated")
+                    self._publish_user_event("conversations_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_rep = re.match(r"^/api/research/history/(\d+)$", parsed.path)
@@ -2217,7 +2224,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                publish_live_event("commands_updated", name=saved_cmd.name)
+                self._publish_user_event("commands_updated", name=saved_cmd.name)
                 self._send_json(HTTPStatus.OK, {"command": saved_cmd.to_dict()})
                 return
 
@@ -2394,6 +2401,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                self._publish_user_event("projects_updated", project_id=pid)
                 self._send_json(HTTPStatus.CREATED, {"file": pf.to_dict()})
                 return
 
@@ -2507,6 +2515,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._handle_research_start(body)
                 return
 
+            m_rcancel = re.match(r"^/api/research/([a-f0-9]+)/cancel$", path)
+            if m_rcancel:
+                job = state.get_job(m_rcancel.group(1), user_id=self._active_user_id())
+                if job is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Research job not found"})
+                    return
+                job.cancel()
+                self._send_json(HTTPStatus.OK, {"ok": True, "cancelled": True})
+                return
+
             if path == "/api/users":
                 try:
                     acc = create_user(
@@ -2593,7 +2611,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except (ValueError, TypeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                publish_live_event("schedule_updated")
+                self._publish_user_event("schedule_updated")
                 self._send_json(HTTPStatus.OK, {"clock": updated_clock})
                 return
 
@@ -2605,7 +2623,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if updated is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Task not found"})
                     return
-                publish_live_event("schedule_updated", task_id=updated.id)
+                self._publish_user_event("schedule_updated", task_id=updated.id)
                 self._send_json(HTTPStatus.OK, {"task": updated.to_dict()})
                 return
 
@@ -2632,7 +2650,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     messages=raw_msgs,
                     project_id=str(body.get("project_id") or "").strip(),
                 )
-                publish_live_event("conversations_updated", id=saved_conv.id)
+                self._publish_user_event("conversations_updated", id=saved_conv.id)
                 self._send_json(
                     HTTPStatus.OK,
                     {"conversation": saved_conv.to_dict(include_messages=False)},
@@ -2698,7 +2716,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/memory/toggle":
                 store = set_user_memory_enabled(ucfg, bool(body.get("enabled", True)))
-                publish_live_event("memory_updated", added=0)
+                self._publish_user_event("memory_updated", added=0)
                 self._send_json(HTTPStatus.OK, store.to_dict())
                 return
 
@@ -2728,7 +2746,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         {"error": "Recuerdo vacío o duplicado"},
                     )
                     return
-                publish_live_event("memory_updated", added=1)
+                self._publish_user_event("memory_updated", added=1)
                 self._send_json(HTTPStatus.CREATED, {"fact": fact.to_dict()})
                 return
 
@@ -2744,7 +2762,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                publish_live_event("projects_updated", project_id=proj.id)
+                self._publish_user_event("projects_updated", project_id=proj.id)
                 self._send_json(HTTPStatus.CREATED, {"project": proj.to_dict()})
                 return
 
@@ -2761,7 +2779,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if updated_proj is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Project not found"})
                     return
-                publish_live_event("projects_updated", project_id=updated_proj.id)
+                self._publish_user_event("projects_updated", project_id=updated_proj.id)
                 self._send_json(HTTPStatus.OK, {"project": updated_proj.to_dict()})
                 return
 
@@ -2892,7 +2910,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
-                publish_live_event("mcp_updated", server_id=srv_res.id)
+                self._publish_user_event("mcp_updated", server_id=srv_res.id)
                 self._send_json(HTTPStatus.OK, {"server": srv_res.to_public_dict()})
                 return
 
@@ -2902,7 +2920,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if srv_t is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "MCP server not found"})
                     return
-                publish_live_event("mcp_updated", server_id=srv_t.id)
+                self._publish_user_event("mcp_updated", server_id=srv_t.id)
                 self._send_json(HTTPStatus.OK, {"server": srv_t.to_public_dict()})
                 return
 
@@ -3099,7 +3117,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except (ValueError, TypeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
-                publish_live_event("nodes_updated", node_id=reg_node.id)
+                publish_live_event("nodes_updated", user_id=target_uid, node_id=reg_node.id)
                 owner_acc = get_user(state.config, target_uid)
                 local_models = [
                     m.get("alias", "")
@@ -3238,7 +3256,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except (ValueError, KeyError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                publish_live_event("nodes_updated", node_id=saved_node.id)
+                self._publish_user_event("nodes_updated", node_id=saved_node.id)
                 self._send_json(HTTPStatus.CREATED, {"node": saved_node.to_public_dict()})
                 return
 
@@ -3249,7 +3267,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
-                publish_live_event("nodes_updated", node_id=node_res.id)
+                self._publish_user_event("nodes_updated", node_id=node_res.id)
                 self._send_json(HTTPStatus.OK, {"node": node_res.to_public_dict()})
                 return
 
@@ -3259,7 +3277,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if node_t is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Node not found"})
                     return
-                publish_live_event("nodes_updated", node_id=node_t.id)
+                self._publish_user_event("nodes_updated", node_id=node_t.id)
                 self._send_json(HTTPStatus.OK, {"node": node_t.to_public_dict()})
                 return
 
@@ -4178,7 +4196,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             except (ValueError, KeyError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
-            publish_live_event("mcp_updated", server_id=saved.id)
+            self._publish_user_event("mcp_updated", server_id=saved.id)
             self._send_json(HTTPStatus.CREATED, {"server": saved.to_public_dict()})
 
         def _handle_mcp_update(self, server_id: str, body: dict[str, Any]) -> None:
@@ -4273,7 +4291,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             except (ValueError, KeyError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
-            publish_live_event("mcp_updated", server_id=saved.id)
+            self._publish_user_event("mcp_updated", server_id=saved.id)
             self._send_json(HTTPStatus.OK, {"server": saved.to_public_dict()})
 
         def _handle_research_plan(self, body: dict[str, Any]) -> None:
@@ -4400,12 +4418,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         on_event=lambda ev: job.push("progress", ev.to_dict()),
                         on_token=lambda tok: job.push("token", {"text": tok}),
                         on_thinking=lambda th: job.push("thinking", {"text": th}),
+                        cancel_event=job.cancel_event,
                     )
                     job.report = report
-                    job.push("done", report.to_dict())
+                    if not job.cancel_event.is_set():
+                        job.push("done", report.to_dict())
                 except Exception as exc:
                     job.error = str(exc)
-                    job.push("error", {"message": str(exc)})
+                    if job.cancel_event.is_set():
+                        job.push(
+                            "cancelled", {"message": "Investigación cancelada por el usuario."}
+                        )
+                    else:
+                        job.push("error", {"message": str(exc)})
                 finally:
                     job.finish()
 

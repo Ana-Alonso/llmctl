@@ -16,6 +16,18 @@ from llmctl.service.base import list_router_models
 
 def _file_sig(path: Path) -> tuple[int, int]:
     try:
+        if path.is_dir():
+            count = 0
+            latest = 0
+            for child in path.rglob("*"):
+                try:
+                    st = child.stat()
+                except OSError:
+                    continue
+                count += 1
+                if st.st_mtime_ns > latest:
+                    latest = st.st_mtime_ns
+            return (latest, count)
         st = path.stat()
         return (st.st_mtime_ns, st.st_size)
     except OSError:
@@ -78,6 +90,8 @@ class StateWatcherDaemon:
                         "commands_updated",
                         uid,
                     ),
+                    (f"{uid}:skills_dir", ucfg.skills_dir, "commands_updated", uid),
+                    (f"{uid}:rag_config", u_st_dir / "rag_config.json", "commands_updated", uid),
                 ]
             )
         return entries
