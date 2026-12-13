@@ -2175,6 +2175,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "use", aliases=["switch"], parents=[shared], help="Cambiar el usuario activo por defecto"
     )
     p_u_use.add_argument("user_ref", help="ID o username del usuario")
+    p_u_ren = user_sub.add_parser(
+        "rename",
+        aliases=["edit"],
+        parents=[shared],
+        help="Cambiar el nombre visible (y opcionalmente el @alias) de un usuario",
+    )
+    p_u_ren.add_argument("user_ref", help="ID o username actual del usuario (ej: default)")
+    p_u_ren.add_argument("display_name", help="Nuevo nombre visible")
+    p_u_ren.add_argument("--username", default=None, help="Nuevo @alias opcional")
     p_u_rm = user_sub.add_parser(
         "rm", aliases=["delete"], parents=[shared], help="Eliminar un usuario no principal"
     )

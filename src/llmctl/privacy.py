@@ -321,7 +321,9 @@ def export_user_data_zip(
     return buf.getvalue()
 
 
-def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
+def import_user_data_zip(
+    config: AppConfig, raw_zip: bytes, *, reindex_rag: bool = True
+) -> dict[str, int]:
     """Restore projects, conversations, user memory, and schedules from an exported ZIP."""
     if len(raw_zip) > MAX_IMPORT_ZIP_BYTES:
         raise ValueError("El archivo de copia de seguridad supera el límite de 50 MiB.")
@@ -584,7 +586,7 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
                     continue
 
     # Automatically refresh FTS5 RAG index when searchable content was imported/synced
-    if (
+    if reindex_rag and (
         imported["projects"]
         or imported["project_files"]
         or imported["conversations"]
