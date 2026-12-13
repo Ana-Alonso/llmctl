@@ -448,7 +448,8 @@ def import_user_data_zip(
                     if old_id:
                         proj_id_map[old_id] = created.id
 
-        # 1b. Project Files (idempotent by filename + char_count inside mapped project)
+        # 1b. Project Files (idempotent by filename + char_count inside existing mapped project)
+        valid_project_ids = {p.id for p in list_projects(config)}
         raw_pfiles = _read_json("project_files.json")
         if isinstance(raw_pfiles, list):
             existing_pfile_sigs: dict[str, set[tuple[str, int]]] = {}
@@ -459,7 +460,12 @@ def import_user_data_zip(
                 mapped_pid = proj_id_map.get(raw_pid, raw_pid)
                 fname = str(pf.get("filename") or "").strip()
                 content = str(pf.get("content") or "")
-                if not mapped_pid or not fname or not content:
+                if (
+                    not mapped_pid
+                    or mapped_pid not in valid_project_ids
+                    or not fname
+                    or not content
+                ):
                     continue
                 if mapped_pid not in existing_pfile_sigs:
                     existing_pfile_sigs[mapped_pid] = {
@@ -480,26 +486,46 @@ def import_user_data_zip(
                     imported["project_files"] += 1
                     existing_pfile_sigs[mapped_pid].add(sig)
 
-        # 2. Conversations
+        # 2. Conversations (preserve original timestamps & never overwrite newer versions)
         raw_convs = _read_json("conversations.json")
         if isinstance(raw_convs, list):
+            existing_convs = {
+                ec.id: ec for ec in list_web_conversations(config, limit=10_000, project_id=None)
+            }
             for c in raw_convs:
                 if not isinstance(c, dict):
                     continue
                 msgs = c.get("messages")
                 if not isinstance(msgs, list) or not msgs:
                     continue
+                cid = str(c.get("id") or "").strip()
+                inc_created = str(c.get("created_at") or "").strip()
+                inc_updated = str(c.get("updated_at") or "").strip()
+                if cid and cid in existing_convs:
+                    cur_c = existing_convs[cid]
+                    if cur_c.updated_at and inc_updated:
+                        if inc_updated < cur_c.updated_at:
+                            continue
+                        if inc_updated == cur_c.updated_at and len(msgs) <= len(cur_c.messages):
+                            continue
+                    elif len(msgs) <= len(cur_c.messages):
+                        continue
                 raw_pid = str(c.get("project_id") or "").strip()
                 mapped_pid = proj_id_map.get(raw_pid, "") if raw_pid else ""
+                if mapped_pid and mapped_pid not in valid_project_ids:
+                    mapped_pid = ""
                 saved = save_web_conversation(
                     config,
-                    conv_id=str(c.get("id") or "") or None,
+                    conv_id=cid or None,
                     title=str(c.get("title") or "Conversación importada"),
                     model=str(c.get("model") or ""),
                     messages=msgs,
                     project_id=mapped_pid,
+                    created_at=inc_created or None,
+                    updated_at=inc_updated or None,
                 )
                 if saved is not None:
+                    existing_convs[saved.id] = saved
                     imported["conversations"] += 1
 
         # 3. User Memory

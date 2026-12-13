@@ -568,6 +568,8 @@ def save_web_conversation(
     messages: list[dict[str, Any]],
     project_id: str = "",
     retention_days: int = CONVERSATION_RETENTION_DAYS,
+    created_at: str | None = None,
+    updated_at: str | None = None,
 ) -> WebConversation:
     """Create or update a persistent Web UI conversation and enforce 90-day retention."""
     cid = (conv_id or "").strip() or uuid.uuid4().hex[:12]
@@ -588,26 +590,49 @@ def save_web_conversation(
     cutoff = (datetime.now(UTC) - timedelta(days=max(1, int(retention_days)))).isoformat(
         timespec="seconds"
     )
+    req_created = (created_at or "").strip()
+    req_updated = (updated_at or "").strip()
     with _connect(history_db_path(config)) as conn:
         conn.execute(
             "DELETE FROM web_conversations WHERE updated_at < ? AND project_id = ''", (cutoff,)
         )
         row = conn.execute(
-            "SELECT created_at, project_id FROM web_conversations WHERE id = ?", (cid,)
+            "SELECT created_at, project_id, messages_json FROM web_conversations WHERE id = ?",
+            (cid,),
         ).fetchone()
-        created_at = str(row[0]) if row else now_iso
+        existing_created = str(row[0]) if row and row[0] else ""
+        if req_created and existing_created:
+            eff_created = min(existing_created, req_created)
+        else:
+            eff_created = req_created or existing_created or now_iso
+        eff_updated = req_updated or now_iso
         effective_pid = clean_pid if clean_pid else (str(row[1]) if row else "")
+        if row is not None:
+            try:
+                prev_raw = json.loads(str(row[2] or "[]"))
+                prev_msgs = prev_raw if isinstance(prev_raw, list) else []
+            except json.JSONDecodeError:
+                prev_msgs = []
+            is_strict_append = len(clean_msgs) >= len(prev_msgs) and all(
+                isinstance(prev_msgs[i], dict)
+                and clean_msgs[i].get("role") == str(prev_msgs[i].get("role") or "user")
+                and clean_msgs[i].get("content") == str(prev_msgs[i].get("content") or "")
+                for i in range(len(prev_msgs))
+            )
+            if not is_strict_append:
+                conn.execute("DELETE FROM conversation_summaries WHERE conv_id = ?", (cid,))
         conn.execute(
             "INSERT INTO web_conversations "
             "(id, created_at, updated_at, title, model, messages_json, project_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET "
+            "created_at = excluded.created_at, "
             "updated_at = excluded.updated_at, "
             "title = excluded.title, "
             "model = excluded.model, "
             "messages_json = excluded.messages_json, "
             "project_id = excluded.project_id",
-            (cid, created_at, now_iso, clean_title, model.strip(), payload, effective_pid),
+            (cid, eff_created, eff_updated, clean_title, model.strip(), payload, effective_pid),
         )
         if effective_pid:
             conn.execute(
@@ -633,8 +658,8 @@ def save_web_conversation(
                 )
     return WebConversation(
         id=cid,
-        created_at=created_at,
-        updated_at=now_iso,
+        created_at=eff_created,
+        updated_at=eff_updated,
         title=clean_title,
         model=model.strip(),
         messages=clean_msgs,

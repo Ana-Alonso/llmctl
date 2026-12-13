@@ -246,19 +246,27 @@ def save_rag_config(
 
 
 def detect_embedding_model(config: AppConfig) -> str | None:
-    """Detect an embedding preset in `rag_config.json`, env, or `models.ini`."""
+    """Detect an embedding preset in `rag_config.json`, local `models.ini`, or hybrid nodes."""
     saved = load_rag_config(config)
     if saved.get("embed_model"):
         return str(saved["embed_model"])
-    if not config.models_ini.is_file():
-        return None
-    for preset in list_presets(config.models_ini):
-        opts = {k.lower(): str(v).strip().lower() for k, v in preset.options.items()}
-        if opts.get("embeddings") in {"1", "true", "on", "yes"} or "embedding" in opts:
-            return preset.name
-        low_name = f"{preset.name} {preset.hf_repo} {preset.model_path}".lower()
-        if any(hint in low_name for hint in _EMBED_NAME_HINTS):
-            return preset.name
+    if config.models_ini.is_file():
+        for preset in list_presets(config.models_ini):
+            opts = {k.lower(): str(v).strip().lower() for k, v in preset.options.items()}
+            if opts.get("embeddings") in {"1", "true", "on", "yes"} or "embedding" in opts:
+                return preset.name
+            low_name = f"{preset.name} {preset.hf_repo} {preset.model_path}".lower()
+            if any(hint in low_name for hint in _EMBED_NAME_HINTS):
+                return preset.name
+    with contextlib.suppress(Exception):
+        from llmctl.nodes import load_nodes
+
+        for node in load_nodes(config):
+            if not node.enabled:
+                continue
+            for m_alias in node.cached_models:
+                if any(hint in m_alias.lower() for hint in _EMBED_NAME_HINTS):
+                    return f"{m_alias}@{node.slug}"
     return None
 
 
@@ -270,16 +278,23 @@ def fetch_embeddings(
     requester: Callable[..., Any] = request_json,
     timeout: float = 15.0,
 ) -> list[list[float]] | None:
-    """Fetch dense float embeddings from llama-server `/v1/embeddings` (returns None on error)."""
+    """Fetch dense float embeddings from local or hybrid `@node` `/v1/embeddings`."""
     clean_inputs = [t.strip()[:6000] for t in texts if t.strip()]
     if not clean_inputs or not embed_model.strip():
         return None
+    infer_cfg = config
+    infer_model = embed_model.strip()
+    if "@" in infer_model:
+        with contextlib.suppress(Exception):
+            from llmctl.nodes import resolve_inference_target
+
+            infer_cfg, infer_model, _ = resolve_inference_target(config, infer_model)
     try:
         resp = requester(
-            config.embeddings_url,
+            infer_cfg.embeddings_url,
             method="POST",
-            payload={"model": embed_model.strip(), "input": clean_inputs},
-            token=config.api_key,
+            payload={"model": infer_model, "input": clean_inputs},
+            token=infer_cfg.api_key,
             timeout=timeout,
         )
     except (HttpError, OSError, ValueError):
