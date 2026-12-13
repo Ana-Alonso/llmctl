@@ -678,6 +678,19 @@ function scrollFeedIfPinned(wasPinned) {
   if (f) f.scrollTop = f.scrollHeight;
 }
 
+function _modelStorageKey() {
+  const uid = (state.activeUser && state.activeUser.id)
+    || (state.cfg && state.cfg.active_user && state.cfg.active_user.id)
+    || 'default';
+  return `llmctl_selected_model:${uid}`;
+}
+function persistSelectedModel(alias) {
+  if (!alias) return;
+  try { localStorage.setItem(_modelStorageKey(), alias); } catch (_) {}
+}
+function loadPersistedModel() {
+  try { return localStorage.getItem(_modelStorageKey()) || ''; } catch (_) { return ''; }
+}
 function getSelectedModelObj() {
   return ((state.cfg && state.cfg.models) || []).find(m => m.alias === state.selectedModel) || null;
 }
@@ -685,6 +698,7 @@ function selectModel(alias) {
   const target = ((state.cfg && state.cfg.models) || []).find(m => m.alias === alias);
   if (!target) return;
   state.selectedModel = alias;
+  persistSelectedModel(alias);
   $('modelsMenu').classList.remove('open');
   renderModelsUI();
 }
@@ -843,6 +857,7 @@ async function loadModelVram(alias, btn) {
         ? ` (${Number(d.model_vram_gb).toFixed(1)} GiB ${memLbl})`
         : (d.hardware && d.hardware.vram_used_gb != null && d.hardware.memory_mode === 'vram' ? ` (${Number(d.hardware.vram_used_gb).toFixed(1)} GiB ${memLbl})` : '');
       state.selectedModel = alias;
+      persistSelectedModel(alias);
       showToast(`${alias} cargado en ${memLbl}${vramNote} y seleccionado en el chat`);
       if (d.safety_notice) showToast(d.safety_notice, 'warn');
     }
@@ -897,7 +912,12 @@ function renderModelsUI() {
   const models = (state.cfg && state.cfg.models) || [];
   let current = getSelectedModelObj();
   if (!current && models.length) {
-    state.selectedModel = models.some(m => m.alias === state.cfg.default_model) ? state.cfg.default_model : models[0].alias;
+    const saved = loadPersistedModel();
+    if (saved && models.some(m => m.alias === saved)) {
+      state.selectedModel = saved;
+    } else {
+      state.selectedModel = models.some(m => m.alias === state.cfg.default_model) ? state.cfg.default_model : models[0].alias;
+    }
   }
   current = getSelectedModelObj();
   const curSuit = modelSuitability(current);
@@ -5766,6 +5786,7 @@ function renderUsersView() {
         if (!r.ok) return showToast('No se pudo cambiar de usuario', 'err');
         showToast(`Espacio cambiado a ${u.display_name || u.username} (datos aislados)`, 'ok');
         cancelActiveGeneration();
+        state.selectedModel = '';
         state.projectConvsCache = {};
         state.openProjectFolders = {};
         resetToEmptyState({ keepProject: false });
@@ -5776,6 +5797,7 @@ function renderUsersView() {
         connectNotificationStream();
         await Promise.all([
           loadUsers(),
+          refreshConfigOnly(),
           loadProjects(),
           loadConversations(),
           loadHistory(),
@@ -5797,12 +5819,40 @@ function renderUsersView() {
       delBtn.onclick = async () => {
         if (!await uiConfirm(`¿Eliminar el usuario «${u.display_name || u.username}» y sus datos aislados?`, { title: 'Eliminar usuario', confirmLabel: 'Eliminar', danger: true })) return;
         const r = await fetch(`/api/users/${encodeURIComponent(u.id)}?purge_data=1`, { method: 'DELETE' });
+        const ed = await r.json().catch(() => ({}));
         if (!r.ok) {
-          const ed = await r.json().catch(() => ({}));
           return showToast(ed.error || 'No se pudo eliminar', 'err');
         }
         showToast('Usuario eliminado');
-        await loadUsers();
+        if (ed.switched_to_default || (state.activeUser && state.activeUser.id === u.id)) {
+          cancelActiveGeneration();
+          state.selectedModel = '';
+          state.projectConvsCache = {};
+          state.openProjectFolders = {};
+          resetToEmptyState({ keepProject: false });
+          if (state.notifEs) {
+            try { state.notifEs.close(); } catch (_) {}
+            state.notifEs = null;
+          }
+          connectNotificationStream();
+          await Promise.all([
+            loadUsers(),
+            refreshConfigOnly(),
+            loadProjects(),
+            loadConversations(),
+            loadHistory(),
+            loadCustomCommands(),
+            loadCustomCommandsAndSkills(),
+            loadSchedules(),
+            loadMcps(),
+            loadNodes(),
+            loadMemory(),
+            loadNotifications(),
+            loadPrivacyAudit(),
+          ]);
+        } else {
+          await loadUsers();
+        }
       };
     }
     list.appendChild(row);
@@ -7359,8 +7409,11 @@ async function runLlmctlUpdate(scope) {
     const d = await r.json();
     const lines = [];
     if (d.local) {
+      const restartLbl = d.restart_scheduled
+        ? ' (reiniciando servicio en segundo plano...)'
+        : (d.local.restarted ? ' (reiniciado)' : '');
       lines.push(d.local.ok
-        ? `Local (${d.local.method}): v${d.local.previous_version} → v${d.local.new_version}${d.local.restarted ? ' (reiniciado)' : ''}`
+        ? `Local (${d.local.method}): v${d.local.previous_version} → v${d.local.new_version}${restartLbl}`
         : `Local ERROR: ${d.local.error || d.local.output || 'fallo'}`);
     }
     if (Array.isArray(d.nodes) && d.nodes.length) {
@@ -7372,7 +7425,15 @@ async function runLlmctlUpdate(scope) {
       lines.push('No hay nodos híbridos activos registrados.');
     }
     if (box) box.innerHTML = lines.map(l => `<div>${escHtml(l)}</div>`).join('');
-    showToast(d.ok ? 'Actualización completada' : 'Actualización finalizada con avisos', d.ok ? 'ok' : 'warn');
+    showToast(
+      d.restart_scheduled
+        ? 'Actualización aplicada. Reiniciando servicio; la interfaz reconectará en unos segundos...'
+        : (d.ok ? 'Actualización completada' : 'Actualización finalizada con avisos'),
+      d.ok ? 'ok' : 'warn'
+    );
+    if (d.restart_scheduled) {
+      setTimeout(() => { checkLlmctlUpdates().catch(() => {}); }, 5000);
+    }
   } catch (_) {
     showToast('Error ejecutando la actualización', 'err');
   }

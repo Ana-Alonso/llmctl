@@ -220,7 +220,7 @@ class NodeSyncDaemon:
 
         def _bg_update() -> None:
             with contextlib.suppress(Exception):
-                update_local_llmctl(restart=True)
+                update_local_llmctl(restart=True, detached_restart=True)
                 self._bus.publish({"event": "nodes_updated", "source": "node_auto_update"})
 
         threading.Thread(target=_bg_update, name="llmctl-node-auto-update", daemon=True).start()

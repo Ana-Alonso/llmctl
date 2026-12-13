@@ -57,6 +57,7 @@ from llmctl.mcp_client import (
     load_mcp_servers,
     route_mcp_tools,
 )
+from llmctl.nodes import collect_hybrid_models, resolve_inference_target
 from llmctl.notifications import load_notification_settings, publish_live_event, send_telegram_reply
 from llmctl.scheduler import format_clock_context, list_scheduled_tasks
 from llmctl.service.base import list_router_models, load_model_via_api, unload_model_via_api
@@ -223,39 +224,58 @@ def check_llmctl_host_active(
     *,
     timeout: float = 3.0,
 ) -> tuple[bool, dict[str, Any]]:
-    """Verify live that the server/device hosting `llmctl` (`llama-server`) is active."""
+    """Verify live that `llama-server` or at least one hybrid `@node` is active."""
     ok, _body = check_json_endpoint(
         config.health_url,
         token=config.api_key,
         timeout=timeout,
     )
     host_label = socket.gethostname() or "servidor"
-    if not ok:
+    hybrid_aliases: list[str] = []
+    with contextlib.suppress(Exception):
+        hybrid_entries, _ = collect_hybrid_models(config, timeout=min(1.5, timeout))
+        hybrid_aliases = [
+            str(entry.get("alias") or "")
+            for entry in hybrid_entries
+            if isinstance(entry, dict) and entry.get("alias")
+        ]
+
+    if not ok and not hybrid_aliases:
         return False, {
             "active": False,
+            "local_active": False,
             "host": host_label,
             "endpoint": config.api_root,
             "loaded_models": [],
             "available_models": [],
+            "hybrid_models": [],
             "error": (
                 "El servidor o dispositivo donde vive llmctl no está activo "
                 "o no responde en este momento."
             ),
         }
 
-    _ok_m, rows = list_router_models(config, timeout=max(2.0, timeout))
-    loaded = [
-        str(r.get("id") or "")
-        for r in rows
-        if str(r.get("status") or "").lower() == "loaded" and r.get("id")
-    ]
-    available = [str(r.get("id") or "") for r in rows if r.get("id")]
+    loaded: list[str] = []
+    available: list[str] = []
+    if ok:
+        _ok_m, rows = list_router_models(config, timeout=max(2.0, timeout))
+        loaded = [
+            str(r.get("id") or "")
+            for r in rows
+            if str(r.get("status") or "").lower() == "loaded" and r.get("id")
+        ]
+        available = [str(r.get("id") or "") for r in rows if r.get("id")]
+    for h_alias in hybrid_aliases:
+        if h_alias not in available:
+            available.append(h_alias)
     return True, {
         "active": True,
+        "local_active": ok,
         "host": host_label,
         "endpoint": config.api_root,
         "loaded_models": loaded,
         "available_models": available,
+        "hybrid_models": hybrid_aliases,
     }
 
 
@@ -271,8 +291,12 @@ def _offline_error_reply(info: dict[str, Any]) -> str:
 
 def _status_header(info: dict[str, Any]) -> str:
     loaded = info.get("loaded_models") or []
-    loaded_txt = f" · Modelo: `{loaded[0]}`" if loaded else " · Sin modelo en VRAM"
-    return f"🟢 **Servidor llmctl activo**{loaded_txt}"
+    hybrid = info.get("hybrid_models") or []
+    if loaded:
+        return f"🟢 **Servidor llmctl activo** · Modelo: `{loaded[0]}`"
+    if hybrid and not info.get("local_active", True):
+        return f"🟢 **Servidor llmctl activo (híbrido)** · Nodo: `{hybrid[0]}`"
+    return "🟢 **Servidor llmctl activo** · Sin modelo en VRAM"
 
 
 def _format_help_reply(info: dict[str, Any]) -> str:
@@ -296,12 +320,15 @@ def _format_help_reply(info: dict[str, Any]) -> str:
 
 
 def _select_target_model(info: dict[str, Any], default_model: str) -> str:
+    clean_default = default_model.strip()
     loaded = info.get("loaded_models") or []
+    available = info.get("available_models") or []
+    if clean_default and ("@" in clean_default or clean_default in available or not loaded):
+        return clean_default
     if loaded:
         return str(loaded[0])
-    if default_model.strip():
-        return default_model.strip()
-    available = info.get("available_models") or []
+    if clean_default:
+        return clean_default
     return str(available[0]) if available else ""
 
 
@@ -441,7 +468,8 @@ def handle_telegram_command(
     if cmd in {"/load", "/cargar"}:
         if not arg:
             return f"{_status_header(info)}\n\nUso: `/load <alias_del_modelo>`"
-        ok_load, detail = load_model_via_api(config, arg)
+        infer_cfg, infer_model, _ = resolve_inference_target(config, arg)
+        ok_load, detail = load_model_via_api(infer_cfg, infer_model)
         if ok_load:
             publish_live_event("models_updated", source="telegram", model=arg)
         icon = "✅" if ok_load else "❌"
@@ -455,7 +483,8 @@ def handle_telegram_command(
         results: list[str] = []
         any_ok = False
         for alias in targets:
-            ok_u, detail = unload_model_via_api(config, alias)
+            infer_cfg, infer_model, _ = resolve_inference_target(config, alias)
+            ok_u, detail = unload_model_via_api(infer_cfg, infer_model)
             any_ok = any_ok or ok_u
             results.append(f"{'✅' if ok_u else '❌'} `{alias}`: {detail}")
         if any_ok:
@@ -561,15 +590,16 @@ def handle_telegram_command(
                 chat_messages.append({"role": role, "content": content})
     chat_messages.append({"role": "user", "content": effective_prompt})
 
-    tg_ctx = resolve_model_ctx_size(config, model_alias)
+    infer_cfg, infer_model, _infer_node = resolve_inference_target(config, model_alias)
+    tg_ctx = resolve_model_ctx_size(infer_cfg, infer_model)
     from llmctl.context_budget import fit_tools_to_context, max_tool_result_chars
     from llmctl.troubleshoot import simplify_error_message
 
     if tools:
         tools = fit_tools_to_context(tools, tg_ctx)
     chat_messages, _ = fit_messages_to_context(
-        config,
-        model=model_alias,
+        infer_cfg,
+        model=infer_model,
         messages=chat_messages,
         tools=tools or None,
         ctx_size=tg_ctx,
@@ -582,7 +612,7 @@ def handle_telegram_command(
         include_tg_tools = bool(tools)
         for ctx_retry in range(4):
             payload: dict[str, Any] = {
-                "model": model_alias,
+                "model": infer_model,
                 "messages": chat_messages,
                 "temperature": 0.4,
                 "stream": False,
@@ -592,10 +622,10 @@ def handle_telegram_command(
                 payload["tool_choice"] = "auto"
             try:
                 resp = requester(
-                    config.chat_completions_url,
+                    infer_cfg.chat_completions_url,
                     method="POST",
                     payload=payload,
-                    token=config.api_key,
+                    token=infer_cfg.api_key,
                     timeout=120.0,
                 )
                 break
@@ -604,7 +634,7 @@ def handle_telegram_command(
                 if ovf is not None and ctx_retry < 3:
                     _req_t, avail_ctx = ovf
                     tg_ctx = avail_ctx
-                    record_runtime_ctx_size(config.api_root, model_alias, avail_ctx)
+                    record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
                     if ctx_retry == 0 and include_tg_tools:
                         tools = fit_tools_to_context(tools, avail_ctx, aggressive=True)
                     elif ctx_retry == 1 and include_tg_tools:
@@ -619,8 +649,8 @@ def handle_telegram_command(
                         else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
                     )
                     chat_messages, _ = fit_messages_to_context(
-                        config,
-                        model=model_alias,
+                        infer_cfg,
+                        model=infer_model,
                         messages=chat_messages,
                         tools=tools if include_tg_tools else None,
                         ctx_size=target_ctx,

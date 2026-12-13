@@ -203,7 +203,41 @@ def _probe_installed_version(timeout: float = 5.0) -> str:
         return __version__
 
 
-def update_local_llmctl(*, restart: bool = False, timeout: float = 180.0) -> UpdateActionResult:
+def schedule_detached_restart(*, delay_seconds: float = 1.0) -> bool:
+    """Spawn a detached `llmctl restart` after *delay_seconds* so HTTP/daemon callers survive."""
+    binary = shutil.which("llmctl")
+    if not binary:
+        return False
+    wait_s = max(0.0, float(delay_seconds))
+    helper = (
+        "import subprocess, sys, time; "
+        "time.sleep(float(sys.argv[1])); "
+        "subprocess.run([sys.argv[2], 'restart'], check=False)"
+    )
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        ) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([sys.executable, "-c", helper, f"{wait_s:.2f}", binary], **popen_kwargs)
+        return True
+    except OSError:
+        return False
+
+
+def update_local_llmctl(
+    *,
+    restart: bool = False,
+    detached_restart: bool = False,
+    timeout: float = 180.0,
+) -> UpdateActionResult:
     """Upgrade the local llmctl installation using its detected package manager."""
     prev = __version__
     method = detect_install_method()
@@ -239,19 +273,22 @@ def update_local_llmctl(*, restart: bool = False, timeout: float = 180.0) -> Upd
     new_ver = _probe_installed_version()
     restarted = False
     if restart:
-        binary = shutil.which("llmctl")
-        if binary:
-            try:
-                rproc = subprocess.run(
-                    [binary, "restart"],
-                    capture_output=True,
-                    text=True,
-                    timeout=30.0,
-                    check=False,
-                )
-                restarted = rproc.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                restarted = False
+        if detached_restart:
+            restarted = schedule_detached_restart(delay_seconds=1.2)
+        else:
+            binary = shutil.which("llmctl")
+            if binary:
+                try:
+                    rproc = subprocess.run(
+                        [binary, "restart"],
+                        capture_output=True,
+                        text=True,
+                        timeout=30.0,
+                        check=False,
+                    )
+                    restarted = rproc.returncode == 0
+                except (OSError, subprocess.SubprocessError):
+                    restarted = False
 
     return UpdateActionResult(
         ok=True,
