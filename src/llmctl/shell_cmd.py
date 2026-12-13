@@ -61,6 +61,9 @@ def run_shell_cmd_assistant(
         )
         return 1
 
+    from llmctl.nodes import resolve_inference_target
+
+    infer_cfg, infer_model, _ = resolve_inference_target(config, alias)
     os_lbl, shell_name = detect_shell_context(config.sys_platform)
     system_msg = (
         f"You are a concise {os_lbl} {shell_name} CLI expert. "
@@ -68,7 +71,7 @@ def run_shell_cmd_assistant(
         "No markdown prose, no explanations unless asked, no leading '$ '."
     )
     payload = {
-        "model": alias,
+        "model": infer_model,
         "messages": [
             {"role": "system", "content": system_msg},
             {"role": "user", "content": clean_task},
@@ -88,10 +91,10 @@ def run_shell_cmd_assistant(
             )
         ):
             data = request_json(
-                config.chat_completions_url,
+                infer_cfg.chat_completions_url,
                 method="POST",
                 payload=payload,
-                token=config.api_key,
+                token=infer_cfg.api_key,
                 timeout=120.0,
             )
     except HttpError as exc:

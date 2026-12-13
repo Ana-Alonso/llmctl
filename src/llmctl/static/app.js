@@ -154,6 +154,9 @@ function cleanUiError(raw) {
     const idx = txt.indexOf(marker);
     if (idx > 0) txt = txt.slice(0, idx).trim();
   }
+  txt = txt.replace(/^\*{0,2}Error ejecutando tarea:\*{0,2}\s*/i, '').trim();
+  const embMatch = txt.match(/HTTP\s+\d{3}\s*:\s*(\{[\s\S]*\})\s*$/i);
+  if (embMatch) txt = embMatch[1].trim();
   txt = txt.replace(/^HTTP\s+\d{3}\s*:\s*/i, '').trim();
   if (txt.startsWith('{') && txt.endsWith('}')) {
     try {
@@ -166,7 +169,15 @@ function cleanUiError(raw) {
       }
     } catch (_) {}
   }
+  const ctxMatch = txt.match(/request\s*\((\d+)\s*tokens?\)\s*exceeds\s*(?:the\s*)?available\s*context\s*size\s*\((\d+)\s*tokens?\)/i);
+  if (ctxMatch) {
+    return `La petición (${ctxMatch[1]} tokens) supera la ventana de contexto del modelo (${ctxMatch[2]} tokens). Sube ctx-size en Ajustes → Modelos o usa un modelo con más contexto.`;
+  }
   const low = txt.toLowerCase();
+  if (low.includes('exceed_context_size') || low.includes('exceeds the available context')) {
+    return 'La petición supera la ventana de contexto del modelo. Sube ctx-size en Ajustes → Modelos o usa un modelo con más contexto.';
+  }
+  if (low.includes('loading model')) return 'El modelo aún se está cargando en memoria. Espera unos segundos e inténtalo de nuevo.';
   if (low.includes('model limit reached')) return 'Límite de modelos en memoria alcanzado. Libera el modelo actual e inténtalo de nuevo.';
   if (low.includes('connection refused') || low.includes('errno 111') || low.includes('winerror 10061')) return 'No se pudo conectar con el servidor.';
   if (low.includes('timed out') || low.includes('timeout')) return 'El servidor tardó demasiado en responder.';
@@ -174,7 +185,7 @@ function cleanUiError(raw) {
   txt = txt.replace(/^(?:Error de conexión con|Connection error (?:to|with))\s+https?:\/\/\S+\s*:\s*/i, '').trim();
   txt = txt.replace(/\[Errno\s+\d+\]\s*/ig, '').trim();
   const firstLine = txt.split('\n').map(l => l.trim()).find(Boolean) || txt;
-  return firstLine.length > 200 ? `${firstLine.slice(0, 197).trimEnd()}...` : firstLine;
+  return firstLine.length > 220 ? `${firstLine.slice(0, 217).trimEnd()}...` : firstLine;
 }
 
 const $ = (id) => document.getElementById(id);
@@ -1431,6 +1442,7 @@ async function startDeepResearchFlow(topic) {
     let rawDraft = '';
     const es = new EventSource(`/api/research/${startData.job_id}/events`);
     state.researchEs = es;
+    state.researchJobId = startData.job_id;
     setGenerating(true);
     es.addEventListener('progress', (ev) => {
       const d = JSON.parse(ev.data);
@@ -1449,6 +1461,7 @@ async function startDeepResearchFlow(topic) {
     es.addEventListener('done', (ev) => {
       es.close();
       state.researchEs = null;
+      state.researchJobId = null;
       setGenerating(false);
       const report = JSON.parse(ev.data);
       planCard.remove();
@@ -1457,9 +1470,18 @@ async function startDeepResearchFlow(topic) {
       refreshVramAndStatus();
       showToast('Investigación completada');
     });
+    es.addEventListener('cancelled', () => {
+      es.close();
+      state.researchEs = null;
+      state.researchJobId = null;
+      setGenerating(false);
+      live.classList.remove('streaming-md');
+      planCard.insertAdjacentHTML('beforeend', '<div class="dr-cap-bar warn" style="margin-top:8px;">Investigación cancelada por el usuario.</div>');
+    });
     es.addEventListener('error', (ev) => {
       es.close();
       state.researchEs = null;
+      state.researchJobId = null;
       setGenerating(false);
       live.classList.remove('streaming-md');
       const rawMsg = ev.data ? (JSON.parse(ev.data).message || 'Error') : 'Conexión cerrada';
@@ -1493,6 +1515,11 @@ function cancelActiveGeneration() {
   if (state.researchEs) {
     try { state.researchEs.close(); } catch (_) {}
     state.researchEs = null;
+    if (state.researchJobId) {
+      const cancelId = state.researchJobId;
+      state.researchJobId = null;
+      fetch(`/api/research/${encodeURIComponent(cancelId)}/cancel`, { method: 'POST' }).catch(() => {});
+    }
     showToast('Investigación cancelada');
   }
   setGenerating(false);
@@ -2690,8 +2717,12 @@ function renderTaskRunsDrawer(task, drawer, runs) {
   for (const r of runs) {
     const det = document.createElement('details');
     det.className = 'run-item';
-    const preview = String(r.output_md || '').replace(/[#*`>_~]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
-    const badgeCls = r.status === 'ok' ? 'ok' : 'err';
+    const isErr = (r.status || 'ok') !== 'ok';
+    const displayMd = isErr ? `**Error ejecutando tarea:** ${cleanUiError(r.output_md || '')}` : (r.output_md || '');
+    const preview = isErr
+      ? cleanUiError(r.output_md || '').slice(0, 110)
+      : String(r.output_md || '').replace(/[#*`>_~]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
+    const badgeCls = isErr ? 'err' : 'ok';
     det.innerHTML = `
       <summary class="run-summary">
         <span class="run-sum-left">
@@ -2708,7 +2739,7 @@ function renderTaskRunsDrawer(task, drawer, runs) {
           <button type="button" class="btn btn-sm exp-md">${ICONS.download}<span>.md</span></button>
           <button type="button" class="btn btn-sm btn-primary exp-docx">${ICONS.download}<span>.docx</span></button>
         </div>
-        <div class="md">${renderMarkdown(r.output_md || '')}</div>
+        <div class="md">${renderMarkdown(displayMd)}</div>
       </div>`;
     det.querySelector('.del-run-btn').onclick = async (e) => {
       e.preventDefault();
@@ -5734,22 +5765,29 @@ function renderUsersView() {
         });
         if (!r.ok) return showToast('No se pudo cambiar de usuario', 'err');
         showToast(`Espacio cambiado a ${u.display_name || u.username} (datos aislados)`, 'ok');
-        state.messages = [];
-        state.currentConvId = null;
-        state.currentConvMeta = null;
-        state.activeProjectId = '';
+        cancelActiveGeneration();
         state.projectConvsCache = {};
-        renderConvMetaBar();
+        state.openProjectFolders = {};
+        resetToEmptyState({ keepProject: false });
+        if (state.notifEs) {
+          try { state.notifEs.close(); } catch (_) {}
+          state.notifEs = null;
+        }
+        connectNotificationStream();
         await Promise.all([
           loadUsers(),
           loadProjects(),
           loadConversations(),
           loadHistory(),
           loadCustomCommands(),
+          loadCustomCommandsAndSkills(),
           loadSchedules(),
           loadMcps(),
           loadNodes(),
           loadMemory(),
+          loadNotifications(),
+          loadPrivacy(),
+          loadManagedModels(),
           refreshConfigOnly(),
         ]);
       };

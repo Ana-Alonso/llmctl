@@ -316,6 +316,117 @@ def _extract_message_images(msg: dict[str, Any]) -> list[dict[str, Any]]:
     return [item for item in content if isinstance(item, dict) and item.get("type") == "image_url"]
 
 
+def estimate_tools_tokens(tools: list[dict[str, Any]] | None) -> int:
+    """Conservatively estimate prompt tokens consumed by OpenAI tool schemas."""
+    if not tools:
+        return 0
+    total = 0
+    for tool in tools:
+        try:
+            raw = json.dumps(tool, ensure_ascii=False, separators=(",", ":"))
+            # Chat templates (Qwen3, Llama3, etc.) expand JSON tool definitions ~25%
+            total += 18 + max(1, int(len(raw) / 2.5) + 1)
+        except (TypeError, ValueError):
+            total += 400
+    return total
+
+
+def max_tool_result_chars(ctx_size: int) -> int:
+    """Compute a safe per-tool-response character cap proportional to *ctx_size*."""
+    eff = max(1024, int(ctx_size or DEFAULT_CTX_SIZE))
+    return max(1200, min(14_000, int(eff * 0.28 * 3.0)))
+
+
+def _compact_schema_node(node: Any, *, depth: int = 0) -> Any:
+    """Strip verbose descriptions/examples from a JSON Schema while keeping its structure."""
+    if depth > 5:
+        return {}
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k in {
+                "description",
+                "title",
+                "examples",
+                "default",
+                "$schema",
+                "additionalProperties",
+            }:
+                continue
+            if k == "properties" and isinstance(v, dict):
+                out[k] = {
+                    str(pk): _compact_schema_node(pv, depth=depth + 1) for pk, pv in v.items()
+                }
+            elif k in {"items", "anyOf", "oneOf", "allOf"}:
+                out[k] = _compact_schema_node(v, depth=depth + 1)
+            else:
+                out[k] = v
+        return out
+    if isinstance(node, list):
+        return [_compact_schema_node(item, depth=depth + 1) for item in node[:6]]
+    return node
+
+
+def _compact_tool_def(tool: dict[str, Any], *, max_desc_chars: int = 72) -> dict[str, Any]:
+    """Return a slimmed copy of one OpenAI function tool schema preserving name and parameters."""
+    if not isinstance(tool, dict):
+        return tool
+    fn = tool.get("function")
+    if not isinstance(fn, dict):
+        return dict(tool)
+    desc = str(fn.get("description") or "").strip()
+    if len(desc) > max_desc_chars:
+        desc = desc[: max(12, max_desc_chars - 1)].rstrip() + "…"
+    compact_fn: dict[str, Any] = {"name": fn.get("name", "")}
+    if desc:
+        compact_fn["description"] = desc
+    params = fn.get("parameters")
+    if isinstance(params, dict):
+        compact_fn["parameters"] = _compact_schema_node(params)
+    return {"type": tool.get("type", "function"), "function": compact_fn}
+
+
+def fit_tools_to_context(
+    tools: list[dict[str, Any]] | None,
+    ctx_size: int,
+    *,
+    max_fraction: float = 0.34,
+    aggressive: bool = False,
+) -> list[dict[str, Any]]:
+    """Trim/compact OpenAI tool schemas so they never starve or overflow *ctx_size*."""
+    if not tools:
+        return []
+    eff_ctx = max(1024, int(ctx_size or DEFAULT_CTX_SIZE))
+    frac = 0.22 if aggressive else max_fraction
+    budget = max(240, int(eff_ctx * frac))
+    if not aggressive and estimate_tools_tokens(tools) <= budget:
+        return list(tools)
+
+    compacted = [_compact_tool_def(t, max_desc_chars=48 if aggressive else 72) for t in tools]
+    if estimate_tools_tokens(compacted) <= budget:
+        return compacted
+
+    # Preserve tool order (already relevance-ranked by route_mcp_tools) and drop tail tools
+    kept: list[dict[str, Any]] = []
+    used = 0
+    for tool in compacted:
+        cost = estimate_tools_tokens([tool])
+        if kept and used + cost > budget:
+            continue
+        if not kept and cost > max(budget, int(eff_ctx * 0.42)):
+            # Strip even descriptions for the #1 tool so at least 1 tool fits on tiny contexts
+            bare = _compact_tool_def(tool, max_desc_chars=0)
+            if estimate_tools_tokens([bare]) <= int(eff_ctx * 0.45):
+                kept.append(bare)
+                used += estimate_tools_tokens([bare])
+            continue
+        kept.append(tool)
+        used += cost
+        if aggressive and len(kept) >= 4:
+            break
+    return kept
+
+
 def estimate_messages_tokens(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
@@ -324,13 +435,13 @@ def estimate_messages_tokens(
     total = 0
     for msg in messages:
         total += 6 + estimate_tokens(_extract_message_text(msg))
+        if isinstance(msg.get("tool_calls"), list):
+            with contextlib.suppress(TypeError, ValueError):
+                total += estimate_tokens(json.dumps(msg["tool_calls"], ensure_ascii=False))
         # Vision models typically consume 512-1024+ tokens per attached image
         total += IMAGE_TOKEN_ALLOWANCE * len(_extract_message_images(msg))
     if tools:
-        try:
-            total += estimate_tokens(json.dumps(tools, ensure_ascii=False))
-        except (TypeError, ValueError):
-            total += 400 * len(tools)
+        total += estimate_tools_tokens(tools)
     return total
 
 

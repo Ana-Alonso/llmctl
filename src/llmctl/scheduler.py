@@ -993,8 +993,11 @@ def execute_scheduled_task(
             )
             from llmctl.context_budget import (
                 fit_messages_to_context,
+                fit_tools_to_context,
+                max_tool_result_chars,
                 parse_ctx_overflow_error,
                 record_runtime_ctx_size,
+                resolve_model_ctx_size,
             )
             from llmctl.mcp_client import (
                 SEARCH_TOOLS_FN_NAME,
@@ -1028,6 +1031,9 @@ def execute_scheduled_task(
                 if n_name and n_name not in existing_tool_names:
                     sched_tools.append(nt)
 
+            sched_ctx = resolve_model_ctx_size(infer_cfg, infer_model, requester=request_json)
+            sched_tools = fit_tools_to_context(sched_tools, sched_ctx)
+
             sched_msgs: list[dict[str, Any]] = [
                 {"role": "system", "content": "\n\n".join(p for p in sys_parts if p)},
                 {"role": "user", "content": task.prompt},
@@ -1037,14 +1043,24 @@ def execute_scheduled_task(
                 model=infer_model,
                 messages=sched_msgs,
                 tools=sched_tools or None,
+                ctx_size=sched_ctx,
                 requester=request_json,
             )
 
             raw = ""
             tools_enabled = bool(sched_tools)
             for _tool_round in range(5):
+                if _tool_round > 0:
+                    sched_msgs, _ = fit_messages_to_context(
+                        infer_cfg,
+                        model=infer_model,
+                        messages=sched_msgs,
+                        tools=sched_tools if tools_enabled else None,
+                        ctx_size=sched_ctx,
+                        requester=request_json,
+                    )
                 data: Any = None
-                for ctx_retry in range(3):
+                for ctx_retry in range(4):
                     payload: dict[str, Any] = {
                         "model": infer_model,
                         "messages": sched_msgs,
@@ -1068,11 +1084,24 @@ def execute_scheduled_task(
                             tools_enabled = False
                             continue
                         ovf = parse_ctx_overflow_error(str(ctx_exc))
-                        if ovf is not None and ctx_retry < 2:
+                        if ovf is not None and ctx_retry < 3:
                             _req_t, avail_ctx = ovf
+                            sched_ctx = avail_ctx
                             record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
+                            if ctx_retry == 0 and tools_enabled:
+                                sched_tools = fit_tools_to_context(
+                                    sched_tools, avail_ctx, aggressive=True
+                                )
+                            elif ctx_retry == 1 and tools_enabled:
+                                sched_tools = fit_tools_to_context(
+                                    sched_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
+                                )
+                            elif ctx_retry >= 2:
+                                tools_enabled = False
                             target_ctx = (
-                                avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                                avail_ctx
+                                if ctx_retry == 0
+                                else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
                             )
                             sched_msgs, _ = fit_messages_to_context(
                                 infer_cfg,
@@ -1132,11 +1161,12 @@ def execute_scheduled_task(
                                     tool_out = call_mcp_tool(srv_obj, real_tool, parsed_args)
                                 except McpError as exc:
                                     tool_out = f"Error MCP ({srv_obj.name}): {exc}"
+                        tool_cap = max_tool_result_chars(sched_ctx)
                         sched_msgs.append(
                             {
                                 "role": "tool",
                                 "tool_call_id": tc_id,
-                                "content": str(tool_out)[:12000],
+                                "content": str(tool_out)[:tool_cap],
                             }
                         )
                     continue
@@ -1145,8 +1175,10 @@ def execute_scheduled_task(
             cleaned_out, _ = strip_thinking_tags(raw)
             output_md = f"{prefix_note}{cleaned_out}"
     except (HttpError, CapabilityGateError, ValueError, RuntimeError) as exc:
+        from llmctl.troubleshoot import simplify_error_message
+
         status = "error"
-        err_msg = str(exc)
+        err_msg = simplify_error_message(str(exc))
         output_md = f"**Error ejecutando tarea:** {err_msg}"
     finally:
         # Restore user's previously loaded VRAM model if this task evicted it
