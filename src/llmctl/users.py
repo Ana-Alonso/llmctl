@@ -345,49 +345,61 @@ def delete_user(base_config: AppConfig, user_id: str, *, purge_data: bool = Fals
     return True
 
 
-def _allowed_shared_bases(scoped_cfg: AppConfig) -> tuple[str, ...]:
-    """Return canonical root directories where user shared spaces may be created."""
+def _allowed_shared_bases(base_config: AppConfig) -> tuple[str, ...]:
+    """Return canonical untainted root directories where user shared spaces may be created."""
     candidates = [
-        scoped_cfg.state_dir,
+        base_config.state_dir,
         Path.home(),
         Path(tempfile.gettempdir()),
     ]
     roots: list[str] = []
     for base in candidates:
-        resolved = os.path.realpath(str(base))
+        resolved = os.path.normpath(os.path.realpath(str(base)))
         if resolved and resolved not in roots:
             roots.append(resolved)
     return tuple(roots)
 
 
+def _mkdir_if_contained(raw_path: str, allowed_roots: tuple[str, ...]) -> str | None:
+    """Create directory only if its normalized canonical path is strictly under *allowed_roots*."""
+    norm = os.path.normpath(os.path.realpath(os.path.expanduser(raw_path)))
+    for root in allowed_roots:
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if norm == root or norm.startswith(prefix):
+            with contextlib.suppress(OSError):
+                os.makedirs(norm, exist_ok=True)
+            return norm
+    return None
+
+
 def _ensure_safe_shared_dir(
-    scoped_cfg: AppConfig,
+    base_config: AppConfig,
+    uid: str,
     raw_location: str,
     *,
     default_subname: str = "",
 ) -> str:
-    """Validate and materialize a shared folder strictly under allowed base roots."""
+    """Validate and materialize a shared folder strictly under untainted allowed base roots."""
+    allowed = _allowed_shared_bases(base_config)
     clean = raw_location.strip()
     if not clean:
-        base_shared = os.path.realpath(str(scoped_cfg.state_dir / "shared"))
+        base_state = os.path.normpath(os.path.realpath(str(base_config.state_dir)))
+        safe_uid = slugify_user_id(uid)
         sub = slugify_user_id(default_subname or "space")
-        target = os.path.realpath(os.path.join(base_shared, sub))
-        if not (target == base_shared or target.startswith(base_shared + os.sep)):
+        rel_parts = (
+            ("shared", sub) if safe_uid == DEFAULT_USER_ID else ("users", safe_uid, "shared", sub)
+        )
+        candidate = os.path.normpath(os.path.join(base_state, *rel_parts))
+        prefix = base_state if base_state.endswith(os.sep) else base_state + os.sep
+        if not candidate.startswith(prefix):
             raise ValueError("Ubicación compartida inválida.")
         with contextlib.suppress(OSError):
-            os.makedirs(target, exist_ok=True)
-        return target
+            os.makedirs(candidate, exist_ok=True)
+        return candidate
 
     if "\x00" in clean or ".." in Path(clean).parts:
         raise ValueError("La ruta compartida no puede contener segmentos '..' ni caracteres nulos.")
-    expanded = os.path.expanduser(clean)
-    resolved = os.path.realpath(expanded)
-    allowed = _allowed_shared_bases(scoped_cfg)
-    for root in allowed:
-        if resolved == root or resolved.startswith(root + os.sep):
-            with contextlib.suppress(OSError):
-                os.makedirs(resolved, exist_ok=True)
-            return clean
+    _mkdir_if_contained(clean, allowed)
     return clean
 
 
@@ -425,8 +437,7 @@ def update_user_sharing_policy(
     if shared_root is not None:
         clean_root = shared_root.strip()
         if clean_root:
-            scoped_cfg = config_for_user(base_config, uid)
-            pol.shared_root = _ensure_safe_shared_dir(scoped_cfg, clean_root)
+            pol.shared_root = _ensure_safe_shared_dir(base_config, uid, clean_root)
         else:
             pol.shared_root = ""
     if target_node_ids is not None:
@@ -454,9 +465,9 @@ def add_user_shared_space(
     target = next((u for u in users if u.id == uid), None)
     if target is None:
         raise ValueError("Usuario no encontrado.")
-    scoped_cfg = config_for_user(base_config, uid)
     eff_loc = _ensure_safe_shared_dir(
-        scoped_cfg,
+        base_config,
+        uid,
         location,
         default_subname=clean_name,
     )
