@@ -2,6 +2,18 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.38.2] - 2026-12-13
+
+### Added
+- **Rename Users in Web UI, API & CLI (`users.py`, `web_ui.py`, `cli.py`, `cli_workspace.py`, `static/app.js`)**:
+  - Added `rename_user()`, `PUT /api/users/<id>`, `llmctl user rename <id> <name> [--username <alias>]`, and an inline **Renombrar** panel on every user card in **Ajustes → Cuenta y usuarios** (including the primary `default` account) while keeping storage vault IDs intact.
+
+### Fixed
+- **Coherent Central ↔ Child Node Status & Automatic Tailscale/LAN Reachability (`nodes.py`, `web_ui.py`, `privacy.py`, `static/app.js`)**:
+  - Added `resolve_reachable_child_api_url()` on `/api/nodes/register`: when a child node advertises a loopback URL (`127.0.0.1:18081`) without an active reverse SSH tunnel, the central server automatically probes the node's incoming LAN/Tailscale IP (`web_port` / `local_port`) so remote inference works automatically when reachable.
+  - Added the explicit `connected` status (**Conectado (sin túnel)**) whenever a node has a fresh heartbeat (`last_seen_at` within 180s) but its inference URL is not reachable from the central server, synchronizing the status across the hierarchy tree, node cards, and **Cuenta y usuarios** (eliminating contradictory `Online` tree vs `Offline` card badges).
+  - Moved post-sync FTS5 RAG reindexing in `POST /api/nodes/sync/bundle` to a background thread and raised sync timeouts (`12s` heartbeat / `30s` bundle) so Tailscale syncs no longer time out.
+
 ## [0.38.1] - 2026-12-13
 
 ### Fixed

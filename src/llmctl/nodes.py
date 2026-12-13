@@ -413,6 +413,67 @@ def probe_node_models(
         return False, [], str(exc)
 
 
+def is_heartbeat_fresh(last_seen_at: str, *, max_age_s: float = 180.0) -> bool:
+    """Return True if *last_seen_at* is an ISO-8601 UTC timestamp within *max_age_s* seconds."""
+    raw = (last_seen_at or "").strip()
+    if not raw:
+        return False
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        age = (datetime.now(UTC) - dt).total_seconds()
+        return -60.0 <= age <= max_age_s
+    except ValueError:
+        return False
+
+
+def _connected_no_tunnel_message(node: InferenceNode) -> str:
+    """Explain why a node is connected via heartbeat but unreachable for remote inference."""
+    return (
+        f"El nodo @{node.slug} está conectado (heartbeat activo), pero el servidor central no "
+        f"alcanza {node.api_url} para ejecutar modelos. Abre el puente SSH "
+        f"(`llmctl node bridge <usuario>@<central>`) o edita su URL a la IP LAN/Tailscale del nodo."
+    )
+
+
+def resolve_reachable_child_api_url(
+    advertised_url: str,
+    *,
+    client_ip: str = "",
+    local_port: int = 8081,
+    web_port: int = 8080,
+    api_key: str = "",
+) -> str:
+    """If a child advertises a loopback URL and tunnel is down, try its direct LAN/Tailscale IP."""
+    clean_adv = validate_http_url(advertised_url).rstrip("/")
+    parsed = urllib.parse.urlparse(clean_adv)
+    host = (parsed.hostname or "").strip().lower()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        return clean_adv
+    # 1. If the reverse SSH tunnel on loopback is active, keep it.
+    adv_probe = InferenceNode(id="adv", name="adv", api_url=clean_adv, api_key=api_key)
+    ok_adv, _m_adv, _e_adv = probe_node_models(adv_probe, timeout=0.8)
+    if ok_adv:
+        return clean_adv
+    # 2. Otherwise try reaching the child directly via its incoming network IP (LAN / Tailscale).
+    rip = (client_ip or "").strip()
+    if not rip or rip in {"127.0.0.1", "::1", "localhost"}:
+        return clean_adv
+    ip_host = f"[{rip}]" if ":" in rip and not rip.startswith("[") else rip
+    candidate_ports: list[int] = []
+    for p in (web_port, local_port):
+        if isinstance(p, int) and 1 <= p <= 65535 and p not in candidate_ports:
+            candidate_ports.append(p)
+    for port in candidate_ports:
+        cand_url = f"http://{ip_host}:{port}"
+        cand_probe = InferenceNode(id="cand", name="cand", api_url=cand_url, api_key=api_key)
+        ok_c, _m_c, _e_c = probe_node_models(cand_probe, timeout=0.9)
+        if ok_c:
+            return cand_url
+    return clean_adv
+
+
 def test_and_refresh_node(
     config: AppConfig,
     node_ref: str,
@@ -428,10 +489,16 @@ def test_and_refresh_node(
     for node in nodes:
         if node.id == target.id:
             ok, models, err = probe_node_models(node, timeout=timeout)
-            node.last_status = "online" if ok else "offline"
-            node.last_error = "" if ok else err
             if ok:
+                node.last_status = "online"
+                node.last_error = ""
                 node.cached_models = models
+            elif is_heartbeat_fresh(node.last_seen_at):
+                node.last_status = "connected"
+                node.last_error = _connected_no_tunnel_message(node)
+            else:
+                node.last_status = "offline"
+                node.last_error = err
             _save_all_nodes(config, nodes)
             return node
     raise KeyError(tr("Nodo '{ref}' no encontrado.", "Node '{ref}' not found.", ref=node_ref))
@@ -494,8 +561,15 @@ def collect_hybrid_models(
         pub = node.to_public_dict()
         if node.id in probe_results:
             ok, live_models, err = probe_results[node.id]
-            pub["last_status"] = "online" if ok else "offline"
-            pub["last_error"] = "" if ok else err
+            if ok:
+                pub["last_status"] = "online"
+                pub["last_error"] = ""
+            elif is_heartbeat_fresh(node.last_seen_at):
+                pub["last_status"] = "connected"
+                pub["last_error"] = _connected_no_tunnel_message(node)
+            else:
+                pub["last_status"] = "offline"
+                pub["last_error"] = err
             pub["models"] = live_models if ok else list(node.cached_models)
             pub["model_count"] = len(live_models) if ok else len(node.cached_models)
             if ok:
@@ -1614,7 +1688,7 @@ def register_node_with_central(
     config: AppConfig,
     link: NodeLinkConfig | None = None,
     *,
-    timeout: float = 4.0,
+    timeout: float = 10.0,
 ) -> dict[str, Any]:
     """Announce/heartbeat this child node to its central server so it appears automatically."""
     from llmctl import __version__
@@ -1630,6 +1704,8 @@ def register_node_with_central(
         {
             "node_name": eff_link.node_name,
             "api_url": adv_url,
+            "local_port": eff_link.local_port,
+            "web_port": int(getattr(config, "web_port", 8080) or 8080),
             "models": local_models,
             "central_user": eff_link.central_user or "default",
             "node_version": __version__,
@@ -1684,7 +1760,7 @@ def sync_node_with_central(
     force: bool = False,
     last_local_fp: str = "",
     last_central_fp: str = "",
-    timeout: float = 20.0,
+    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """Run one automatic bidirectional sync cycle between a child node and its central server.
 
@@ -1700,7 +1776,7 @@ def sync_node_with_central(
     if eff_link is None or not eff_link.enabled:
         return {"ok": False, "error": "Este dispositivo no está vinculado como nodo."}
 
-    reg = register_node_with_central(config, eff_link, timeout=min(timeout, 5.0))
+    reg = register_node_with_central(config, eff_link, timeout=min(timeout, 12.0))
     if not reg.get("ok"):
         eff_link.last_sync_status = "error"
         eff_link.last_sync_error = str(reg.get("error") or "Servidor central inalcanzable")

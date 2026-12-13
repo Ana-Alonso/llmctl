@@ -131,11 +131,13 @@ from llmctl.nodes import (
     collect_hybrid_models,
     compute_state_fingerprint,
     delete_node,
+    is_heartbeat_fresh,
     load_node_link,
     load_nodes,
     probe_central_server,
     register_node_with_central,
     resolve_inference_target,
+    resolve_reachable_child_api_url,
     save_node,
     save_node_link,
     sync_node_with_central,
@@ -235,6 +237,7 @@ from llmctl.users import (
     delete_user_shared_space,
     get_user,
     list_users,
+    rename_user,
     resolve_active_user_id,
     update_user_sharing_policy,
     user_shared_space_roots,
@@ -865,6 +868,37 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
+            m_user_put = re.match(r"^/api/users/([A-Za-z0-9_-]+)$", path)
+            if m_user_put:
+                target_uid = m_user_put.group(1)
+                active_uid = self._active_user_id()
+                active_u = get_user(state.config, active_uid)
+                if target_uid != active_uid and active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede renombrar a otros usuarios."},
+                    )
+                    return
+                new_display = str(body.get("display_name") or body.get("name") or "").strip()
+                raw_uname = body.get("username")
+                new_uname = (
+                    str(raw_uname).strip()
+                    if raw_uname is not None and str(raw_uname).strip()
+                    else None
+                )
+                try:
+                    renamed_u = rename_user(
+                        state.config,
+                        target_uid,
+                        display_name=new_display,
+                        username=new_uname,
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("users_updated", user_id=renamed_u.id)
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": renamed_u.to_dict()})
+                return
             m_sched_put = re.match(r"^/api/schedules/(\d+)$", path)
             if m_sched_put:
                 task_id = int(m_sched_put.group(1))
@@ -1274,6 +1308,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     with contextlib.suppress(Exception):
                         u_counts = dict(get_data_inventory(u_cfg).get("counts", {}))
                     u_nodes = load_nodes(u_cfg)
+                    u_node_rows: list[dict[str, Any]] = []
+                    for n in u_nodes:
+                        eff_st = n.last_status
+                        if eff_st != "online" and is_heartbeat_fresh(n.last_seen_at):
+                            eff_st = "connected"
+                        u_node_rows.append(
+                            {
+                                "id": n.id,
+                                "name": n.name,
+                                "slug": n.slug,
+                                "status": eff_st,
+                                "enabled": n.enabled,
+                                "api_url": n.api_url,
+                                "last_sync_at": n.last_sync_at,
+                                "sync_status": n.sync_status,
+                            }
+                        )
                     u_dict["stats"] = {
                         "conversations": int(
                             u_counts.get("conversations_total")
@@ -1286,22 +1337,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             u_counts.get("scheduled_tasks") or u_counts.get("schedules") or 0
                         ),
                         "mcps": int(u_counts.get("mcp_servers") or u_counts.get("mcps") or 0),
-                        "nodes": len(u_nodes),
-                        "online_nodes": sum(1 for n in u_nodes if n.last_status == "online"),
+                        "nodes": len(u_node_rows),
+                        "online_nodes": sum(1 for n in u_node_rows if n["status"] == "online"),
+                        "connected_nodes": sum(
+                            1 for n in u_node_rows if n["status"] in {"online", "connected"}
+                        ),
                     }
-                    u_dict["nodes"] = [
-                        {
-                            "id": n.id,
-                            "name": n.name,
-                            "slug": n.slug,
-                            "status": n.last_status,
-                            "enabled": n.enabled,
-                            "api_url": n.api_url,
-                            "last_sync_at": n.last_sync_at,
-                            "sync_status": n.sync_status,
-                        }
-                        for n in u_nodes
-                    ]
+                    u_dict["nodes"] = u_node_rows
                     u_dict["storage_scope"] = (
                         str(state.config.state_dir)
                         if usr.id == "default"
@@ -1410,6 +1452,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         ),
                     }
                 )
+                live_status_by_id = {
+                    str(ns.get("id") or ""): str(ns.get("last_status") or "")
+                    for ns in node_summaries
+                    if isinstance(ns, dict)
+                }
+                for rn in raw_nodes:
+                    live_st = live_status_by_id.get(rn.id)
+                    if live_st:
+                        rn.last_status = live_st
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -2864,10 +2915,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     else []
                 )
                 try:
+                    raw_adv_url = str(body.get("api_url") or body.get("url") or "").strip()
+                    client_ip = str(self.client_address[0] or "").strip()
+                    eff_api_url = resolve_reachable_child_api_url(
+                        raw_adv_url,
+                        client_ip=client_ip,
+                        local_port=int(body.get("local_port") or 8081),
+                        web_port=int(body.get("web_port") or 8080),
+                    )
                     reg_node = upsert_child_node_heartbeat(
                         target_cfg,
                         node_name=str(body.get("node_name") or body.get("name") or "").strip(),
-                        api_url=str(body.get("api_url") or body.get("url") or "").strip(),
+                        api_url=eff_api_url,
                         models=models_list,
                         owner_user_id=target_uid,
                         ssh_target=str(body.get("ssh_target") or "").strip(),
@@ -2910,10 +2969,26 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     raw_zip = base64.b64decode(b64, validate=True)
-                    imported = import_user_data_zip(target_cfg, raw_zip)
+                    imported = import_user_data_zip(target_cfg, raw_zip, reindex_rag=False)
                 except (ValueError, RuntimeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                if (
+                    imported.get("projects")
+                    or imported.get("project_files")
+                    or imported.get("conversations")
+                    or imported.get("memory_facts")
+                ):
+
+                    def _bg_reindex(cfg_ref: AppConfig = target_cfg) -> None:
+                        with contextlib.suppress(Exception):
+                            from llmctl.rag import reindex_workspace_rag
+
+                            reindex_workspace_rag(cfg_ref, compute_embeddings=False)
+
+                    threading.Thread(
+                        target=_bg_reindex, name="llmctl-sync-rag", daemon=True
+                    ).start()
                 # Mark syncing child node's sync timestamp if provided
                 sync_node_name = str(body.get("node_name") or "").strip()
                 now_sync_iso = datetime.now(UTC).isoformat(timespec="seconds")

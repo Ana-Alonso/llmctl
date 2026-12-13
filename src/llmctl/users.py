@@ -326,6 +326,37 @@ def create_user(
     return acc
 
 
+def rename_user(
+    base_config: AppConfig,
+    user_id: str,
+    *,
+    display_name: str,
+    username: str | None = None,
+) -> UserAccount:
+    """Rename a user's visible display name (and optionally their @username alias)."""
+    uid = resolve_active_user_id(base_config, user_id)
+    clean_display = display_name.strip()[:60]
+    if not clean_display:
+        raise ValueError("El nombre visible del usuario no puede estar vacío.")
+    users = list_users(base_config)
+    target = next((u for u in users if u.id == uid), None)
+    if target is None:
+        raise ValueError("Usuario no encontrado.")
+    if username is not None:
+        clean_uname = slugify_user_id(username)
+        if not clean_uname:
+            raise ValueError("El alias de usuario no puede estar vacío.")
+        if any(
+            u.id != target.id and (u.username.lower() == clean_uname.lower() or u.id == clean_uname)
+            for u in users
+        ):
+            raise ValueError(f"Ya existe otro usuario con el alias «@{clean_uname}».")
+        target.username = clean_uname
+    target.display_name = clean_display
+    _save_users(base_config, users)
+    return target
+
+
 def delete_user(base_config: AppConfig, user_id: str, *, purge_data: bool = False) -> bool:
     """Remove a non-default user account (optionally purging its isolated data directory)."""
     uid = slugify_user_id(user_id)

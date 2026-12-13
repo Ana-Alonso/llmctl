@@ -1096,3 +1096,104 @@ def test_round2_edge_cases_security_telegram_ctx_and_endpoints(tmp_path: Path) -
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_v0382_node_connected_no_tunnel_coherence_and_user_rename(tmp_path: Path) -> None:
+    """Verify heartbeat-fresh nodes show 'connected' (not contradictory Online/Offline) across
+    hierarchy, node list, and /api/users, and verify user rename via API and CLI."""
+    import argparse
+
+    import pytest
+
+    from llmctl.cli_workspace import run_user_cmd
+    from llmctl.nodes import (
+        is_heartbeat_fresh,
+        resolve_reachable_child_api_url,
+        upsert_child_node_heartbeat,
+    )
+    from llmctl.ui import Console
+    from llmctl.users import get_user, rename_user
+
+    cfg = _make_cfg(tmp_path / "v0382_central", port=18130)
+
+    # 1. Node with fresh heartbeat on unreachable loopback 127.0.0.1:19988 -> 'connected' everywhere
+    reg = upsert_child_node_heartbeat(
+        cfg,
+        node_name="fedora",
+        api_url="http://127.0.0.1:19988",
+        models=["qwen3-fit"],
+        node_version="0.38.2",
+    )
+    assert is_heartbeat_fresh(reg.last_seen_at) is True
+    assert is_heartbeat_fresh("2020-01-01T00:00:00+00:00") is False
+    assert is_heartbeat_fresh("not-a-date") is False
+
+    # resolve_reachable_child_api_url preserves non-loopback and probes client_ip fallback
+    assert (
+        resolve_reachable_child_api_url("http://100.73.1.2:8080", client_ip="100.73.1.2")
+        == "http://100.73.1.2:8080"
+    )
+    with patch(
+        "llmctl.nodes.probe_node_models",
+        side_effect=lambda n, **_k: (
+            (True, ["m1"], "") if "100.64.0.5:8080" in n.api_url else (False, [], "refused")
+        ),
+    ):
+        assert (
+            resolve_reachable_child_api_url(
+                "http://127.0.0.1:18081",
+                client_ip="100.64.0.5",
+                local_port=8081,
+                web_port=8080,
+            )
+            == "http://100.64.0.5:8080"
+        )
+
+    srv, base_url = _start_server(cfg)
+    try:
+        st_n, body_n = _http_json(f"{base_url}/api/nodes")
+        assert st_n == 200
+        nd_row = next(n for n in body_n["nodes"] if n["slug"] == "fedora")
+        tree_row = next(n for n in body_n["node_hierarchy"] if n["slug"] == "fedora")
+        assert nd_row["last_status"] == "connected"
+        assert tree_row["last_status"] == "connected"
+        assert "puente SSH" in nd_row["last_error"]
+
+        # 2. Rename default user & secondary user via PUT /api/users/<id>
+        u2 = create_user(cfg, username="invitado", display_name="Invitado", role="member")
+        st_ren, body_ren = _http_json(
+            f"{base_url}/api/users/default",
+            method="PUT",
+            payload={"display_name": "Ana Alonso", "username": "ana"},
+        )
+        assert st_ren == 200
+        assert body_ren["user"]["display_name"] == "Ana Alonso"
+        assert body_ren["user"]["username"] == "ana"
+        assert body_ren["user"]["id"] == "default"
+
+        # Duplicate username rejected
+        with pytest.raises(ValueError):
+            rename_user(cfg, u2.id, display_name="Otro", username="ana")
+
+        # CLI `llmctl user rename`
+        rc = run_user_cmd(
+            cfg,
+            Console(json_mode=True),
+            argparse.Namespace(
+                user_cmd="rename",
+                user_ref=u2.id,
+                display_name="Equipo Diseño",
+                username="diseno",
+            ),
+        )
+        assert rc == 0
+        u2_after = get_user(cfg, u2.id)
+        assert u2_after is not None
+        assert u2_after.display_name == "Equipo Diseño"
+        assert u2_after.username == "diseno"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    assert "user-rename-btn" in SPA_JS
+    assert "Conectado (sin túnel" in SPA_JS

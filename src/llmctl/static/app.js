@@ -4712,15 +4712,21 @@ function renderNodeLinkStatus() {
         : 'Este nodo no tiene datos locales pendientes de transferir.';
     }
   } else {
-    const onlineCnt = (state.nodes || []).filter(n => n.enabled && n.last_status === 'online').length;
+    const nodesArr = state.nodes || [];
+    const onlineCnt = nodesArr.filter(n => n.enabled && n.last_status === 'online').length;
+    const connCnt = nodesArr.filter(n => n.enabled && n.last_status === 'connected').length;
     if (sbBadge) sbBadge.style.display = 'none';
     if (roleBadge) {
       roleBadge.className = 'tag-soft ok';
       roleBadge.textContent = 'Servidor central';
     }
     if (autoBadge) {
-      autoBadge.className = `tag-soft ${onlineCnt > 0 ? 'ok' : ''}`;
-      autoBadge.textContent = `${onlineCnt}/${(state.nodes || []).length} nodos hijos online · Sync activa`;
+      autoBadge.className = `tag-soft ${(onlineCnt + connCnt) > 0 ? 'ok' : ''}`;
+      if (connCnt > 0) {
+        autoBadge.textContent = `${onlineCnt} online · ${connCnt} conectado (sin túnel) · Sync activa`;
+      } else {
+        autoBadge.textContent = `${onlineCnt}/${nodesArr.length} nodos hijos online · Sync activa`;
+      }
     }
     if (autoText) {
       autoText.textContent = 'Este equipo actúa como servidor central. Los nodos hijos vinculados se registran aquí automáticamente y sincronizan modelos y datos del usuario correspondiente en segundo plano.';
@@ -5045,9 +5051,16 @@ function renderNodeHierarchy() {
     for (const item of items) {
       const indent = '&nbsp;'.repeat(depth * 4);
       const branch = depth === 0 ? '├─' : '└─';
-      const st = item.last_status === 'online' ? 'ok' : (item.last_status === 'offline' ? 'warn' : '');
+      const st = item.last_status === 'online'
+        ? 'ok'
+        : (item.last_status === 'connected' ? 'warn' : (item.last_status === 'offline' ? 'warn' : ''));
+      const stLabel = item.last_status === 'online'
+        ? 'Online'
+        : (item.last_status === 'connected'
+          ? 'Conectado (sin túnel)'
+          : (item.last_status === 'offline' ? 'Offline' : 'Sin probar'));
       lines.push(
-        `<div class="node-tree-line">${indent}<span>${branch}</span><strong>${escHtml(item.name)}</strong><span class="tool-badge">@${escHtml(item.slug)}</span><span class="tag-soft ${st}">${item.last_status === 'online' ? 'Online' : (item.last_status === 'offline' ? 'Offline' : 'Sin probar')}</span></div>`
+        `<div class="node-tree-line">${indent}<span>${branch}</span><strong>${escHtml(item.name)}</strong><span class="tool-badge">@${escHtml(item.slug)}</span><span class="tag-soft ${st}">${stLabel}</span></div>`
       );
       if (item.children && item.children.length) walk(item.children, depth + 1);
     }
@@ -5165,10 +5178,13 @@ function renderNodes() {
     const row = document.createElement('div');
     row.className = 'item-row';
     const isOnline = n.last_status === 'online';
-    const dotCls = isOnline ? 'loaded' : (n.last_status === 'offline' ? 'err' : '');
+    const isConnected = n.last_status === 'connected';
+    const dotCls = isOnline ? 'loaded' : (isConnected ? 'warn' : (n.last_status === 'offline' ? 'err' : ''));
     const statusBadge = isOnline
       ? `<span class="tag-soft ok">Online · ${n.model_count || 0} modelos</span>`
-      : (n.last_status === 'offline' ? '<span class="tag-soft warn">Offline</span>' : '<span class="tag-soft">Sin probar</span>');
+      : (isConnected
+        ? `<span class="tag-soft warn">Conectado (sin túnel de inferencia) · ${n.model_count || 0} modelos</span>`
+        : (n.last_status === 'offline' ? '<span class="tag-soft warn">Offline</span>' : '<span class="tag-soft">Sin probar</span>'));
     const parentNode = n.parent_node_id ? byId.get(n.parent_node_id) : null;
     const parentBadge = parentNode
       ? `<span class="tag-soft" title="Sub-nodo conectado a través de otro nodo">Sub-nodo de @${escHtml(parentNode.slug)}</span>`
@@ -5492,39 +5508,92 @@ function renderUsersView() {
     const nodesChipsHtml = uNodes.length
       ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
           <span style="font-size:11px;color:var(--muted);">Nodos vinculados:</span>
-          ${uNodes.map(n => `<button type="button" class="user-stat-chip user-node-jump-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--bg-surface);" title="${escHtml(n.api_url || '')}"><span class="status-dot ${n.status === 'online' ? 'loaded' : 'warn'}"></span><span>@${escHtml(n.slug || n.name)}</span><span style="color:var(--muted);">${n.status === 'online' ? 'Online' : 'Offline'}</span></button>`).join('')}
+          ${uNodes.map(n => {
+            const stDot = n.status === 'online' ? 'loaded' : (n.status === 'connected' ? 'warn' : 'err');
+            const stTxt = n.status === 'online' ? 'Online' : (n.status === 'connected' ? 'Conectado (sin túnel)' : 'Offline');
+            return `<button type="button" class="user-stat-chip user-node-jump-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--bg-surface);" title="${escHtml(n.api_url || '')}"><span class="status-dot ${stDot}"></span><span>@${escHtml(n.slug || n.name)}</span><span style="color:var(--muted);">${stTxt}</span></button>`;
+          }).join('')}
         </div>`
       : '';
+    const canRename = (state.deviceRole !== 'node') && (isAct || (state.activeUser && state.activeUser.role === 'admin'));
     row.innerHTML = `
-      <div class="user-row-main">
-        <div class="user-avatar">${escHtml(initials)}</div>
-        <div style="min-width:0;flex:1;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong>${escHtml(u.display_name || u.username)}</strong>
-            <span class="tool-badge">@${escHtml(u.username)}</span>
-            <span class="tag-soft ${u.role === 'admin' || u.role === 'node' ? 'ok' : ''}">${roleLabel}</span>
-            ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
+      <div class="user-row-main" style="flex-direction:column;align-items:stretch;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+            <div class="user-avatar">${escHtml(initials)}</div>
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>${escHtml(u.display_name || u.username)}</strong>
+                <span class="tool-badge">@${escHtml(u.username)}</span>
+                <span class="tag-soft ${u.role === 'admin' || u.role === 'node' ? 'ok' : ''}">${roleLabel}</span>
+                ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
+              </div>
+              <div class="user-stats-strip">
+                <span class="user-stat-chip">${st.conversations ?? 0} chats</span>
+                <span class="user-stat-chip">${st.projects ?? 0} proyectos</span>
+                <span class="user-stat-chip">${st.memory_facts ?? 0} recuerdos</span>
+                <span class="user-stat-chip">${st.nodes ?? 0} nodos${st.online_nodes ? ` (${st.online_nodes} online)` : (st.connected_nodes ? ` (${st.connected_nodes} conectados)` : '')}</span>
+                <span class="user-stat-chip">${st.mcps ?? 0} MCPs</span>
+              </div>
+              ${nodesChipsHtml}
+              <div style="font-size:11px;color:var(--muted);margin-top:5px;">
+                Bóveda privada: <code>${escHtml(u.storage_scope || 'espacio aislado')}</code> · ${escHtml(sharingLabels[shareMode] || shareMode)}
+              </div>
+            </div>
           </div>
-          <div class="user-stats-strip">
-            <span class="user-stat-chip">${st.conversations ?? 0} chats</span>
-            <span class="user-stat-chip">${st.projects ?? 0} proyectos</span>
-            <span class="user-stat-chip">${st.memory_facts ?? 0} recuerdos</span>
-            <span class="user-stat-chip">${st.nodes ?? 0} nodos${st.online_nodes ? ` (${st.online_nodes} online)` : ''}</span>
-            <span class="user-stat-chip">${st.mcps ?? 0} MCPs</span>
-          </div>
-          ${nodesChipsHtml}
-          <div style="font-size:11px;color:var(--muted);margin-top:5px;">
-            Bóveda privada: <code>${escHtml(u.storage_scope || 'espacio aislado')}</code> · ${escHtml(sharingLabels[shareMode] || shareMode)}
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            ${canRename ? '<button type="button" class="btn btn-sm user-rename-btn" title="Cambiar nombre del usuario">Renombrar</button>' : ''}
+            ${!isAct ? '<button type="button" class="btn btn-sm btn-primary user-switch-btn">Cambiar a este usuario</button>' : ''}
+            ${u.id !== 'default' ? `<button type="button" class="btn btn-sm btn-danger user-del-btn" title="Eliminar usuario">${ICONS.trash}</button>` : ''}
           </div>
         </div>
-      </div>
-      <div style="display:flex;gap:6px;align-items:center;">
-        ${!isAct ? '<button type="button" class="btn btn-sm btn-primary user-switch-btn">Cambiar a este usuario</button>' : ''}
-        ${u.id !== 'default' ? `<button type="button" class="btn btn-sm btn-danger user-del-btn" title="Eliminar usuario">${ICONS.trash}</button>` : ''}
+        ${canRename ? `
+        <div class="user-rename-panel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 1fr auto;align-items:end;">
+            <div class="field">
+              <label>Nombre visible</label>
+              <input class="clean-input user-ren-display" value="${escHtml(u.display_name || u.username)}" placeholder="Nombre visible" />
+            </div>
+            <div class="field">
+              <label>Alias (@usuario)</label>
+              <input class="clean-input user-ren-username" value="${escHtml(u.username || u.id)}" placeholder="ej: ana" />
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-primary user-ren-save">Guardar</button>
+              <button type="button" class="btn btn-sm user-ren-cancel">Cancelar</button>
+            </div>
+          </div>
+        </div>` : ''}
       </div>`;
     row.querySelectorAll('.user-node-jump-btn').forEach(btn => {
       btn.onclick = () => switchView('nodes');
     });
+    const renBtn = row.querySelector('.user-rename-btn');
+    const renPanel = row.querySelector('.user-rename-panel');
+    if (renBtn && renPanel) {
+      renBtn.onclick = () => {
+        const opening = renPanel.style.display === 'none';
+        renPanel.style.display = opening ? 'block' : 'none';
+        if (opening) renPanel.querySelector('.user-ren-display')?.focus();
+      };
+      row.querySelector('.user-ren-cancel').onclick = () => { renPanel.style.display = 'none'; };
+      row.querySelector('.user-ren-save').onclick = async () => {
+        const display_name = (renPanel.querySelector('.user-ren-display')?.value || '').trim();
+        const username = (renPanel.querySelector('.user-ren-username')?.value || '').trim().replace(/^@+/, '');
+        if (!display_name) return showToast('El nombre visible no puede estar vacío', 'err');
+        const r = await fetch(`/api/users/${encodeURIComponent(u.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name, username }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return showToast(d.error || 'No se pudo renombrar el usuario', 'err');
+        renPanel.style.display = 'none';
+        showToast(`Usuario actualizado a «${d.user.display_name}» (@${d.user.username})`, 'ok');
+        await loadUsers();
+        renderMemoryView();
+      };
+    }
     const swBtn = row.querySelector('.user-switch-btn');
     if (swBtn) {
       swBtn.onclick = async () => {

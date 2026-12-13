@@ -2255,6 +2255,7 @@ def run_user_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         get_active_cli_user_id,
         get_user,
         list_users,
+        rename_user,
         set_active_cli_user_id,
         update_user_sharing_policy,
     )
@@ -2365,6 +2366,31 @@ def run_user_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                     "Active user switched to '{name}' ({id}).",
                     name=acc.display_name,
                     id=acc.id,
+                )
+            )
+        return 0
+
+    if action in {"rename", "edit"}:
+        try:
+            acc = rename_user(
+                config,
+                str(args.user_ref or ""),
+                display_name=str(getattr(args, "display_name", "") or ""),
+                username=getattr(args, "username", None),
+            )
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
+        if console.json_mode:
+            console.emit_json({"ok": True, "user": acc.to_dict()})
+        else:
+            console.ok(
+                tr(
+                    "Usuario «{id}» renombrado a «{name}» (@{u}).",
+                    "User '{id}' renamed to '{name}' (@{u}).",
+                    id=acc.id,
+                    name=acc.display_name,
+                    u=acc.username,
                 )
             )
         return 0
