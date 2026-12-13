@@ -53,6 +53,7 @@ from llmctl.nodes import (
     load_node_link,
     load_nodes,
     probe_central_server,
+    register_node_with_central,
     save_node,
     save_node_link,
     test_and_refresh_node,
@@ -931,7 +932,24 @@ def run_notify_cmd(config: AppConfig, console: Console, args: argparse.Namespace
 
 def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
     """Handler for `llmctl node [ls|add|test|on|off|rm|bridge]`."""
+    from llmctl.users import config_for_user, get_active_cli_user_id
+
     action = getattr(args, "node_cmd", None) or "ls"
+    # Device-level actions stay on base `config`; per-user node registry actions respect active user
+    if action not in {
+        "status",
+        "central",
+        "info",
+        "whoami",
+        "link",
+        "unlink",
+        "transfer",
+        "invite",
+        "bridge",
+    }:
+        uid = get_active_cli_user_id(config)
+        if uid != "default":
+            config = config_for_user(config, uid)
 
     if action in {"status", "central", "info", "whoami"}:
         link = load_node_link(config)
@@ -1204,10 +1222,16 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         except ValueError as exc:
             console.error(str(exc))
             return 1
+        reg_res = register_node_with_central(config, saved_link)
         status = probe_central_server(saved_link)
         if console.json_mode:
             console.emit_json(
-                {"ok": True, "node_link": saved_link.to_dict(), "central_status": status}
+                {
+                    "ok": True,
+                    "node_link": saved_link.to_dict(),
+                    "central_status": status,
+                    "registration": reg_res,
+                }
             )
             return 0
         if status["online"]:
@@ -1396,7 +1420,7 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
 
         def _persist_bridge_link(final_rport: int) -> None:
             with contextlib.suppress(ValueError, OSError):
-                save_node_link(
+                saved_b = save_node_link(
                     config,
                     NodeLinkConfig(
                         node_name=bridge_name,
@@ -1408,6 +1432,8 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                         remote_port=final_rport,
                     ),
                 )
+                with contextlib.suppress(Exception):
+                    register_node_with_central(config, saved_b, timeout=2.5)
 
         posix_bg = bg_mode and sys.platform != "win32"
 

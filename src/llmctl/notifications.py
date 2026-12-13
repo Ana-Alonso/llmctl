@@ -600,6 +600,14 @@ def publish_live_event(event_name: str, **payload: Any) -> int:
     return _GLOBAL_BUS.publish({"event": event_name, "ts": int(time.time()), **payload})
 
 
+def _infer_user_id_from_config(config: AppConfig) -> str:
+    """Infer user_id from isolated `.../users/<uid>/state` path, defaulting to `'default'`."""
+    parts = config.state_dir.parts
+    if len(parts) >= 3 and parts[-1] == "state" and parts[-3] == "users":
+        return parts[-2]
+    return "default"
+
+
 def dispatch_task_notifications(
     config: AppConfig,
     *,
@@ -608,11 +616,13 @@ def dispatch_task_notifications(
     output_md: str,
     status: str,
     ran_at: str,
+    user_id: str = "",
     bus: NotificationBus | None = None,
 ) -> dict[str, dict[str, object]]:
     """Notify all enabled channels (Browser SSE/Push, Telegram, Discord) after a task runs."""
     settings = load_notification_settings(config)
     active_bus = bus or _GLOBAL_BUS
+    eff_uid = user_id.strip() or _infer_user_id_from_config(config)
     preview = " ".join(_markdown_to_clean_plain(output_md).split())[:240]
     results: dict[str, dict[str, object]] = {}
 
@@ -620,6 +630,7 @@ def dispatch_task_notifications(
         delivered = active_bus.publish(
             {
                 "event": "scheduled_done",
+                "user_id": eff_uid,
                 "task_id": task_id,
                 "title": title,
                 "status": status,

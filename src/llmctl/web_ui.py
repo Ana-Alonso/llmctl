@@ -20,6 +20,7 @@ import uuid
 import webbrowser
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,10 +32,12 @@ from llmctl.assistant_tools import (
     CREATE_TASK_FN,
     assistant_tools_system_hint,
     build_builtin_assistant_tools,
+    build_project_and_web_tools,
     build_schedule_builder_system_prompt,
     execute_builtin_assistant_tool,
     fallback_create_scheduled_task_from_text,
     should_enable_assistant_tools,
+    should_enable_web_search_tool,
 )
 from llmctl.attachments import (
     SUPPORTED_EXTENSIONS_DISPLAY,
@@ -53,6 +56,8 @@ from llmctl.config import (
 from llmctl.context_budget import (
     compute_context_budget,
     fit_messages_to_context,
+    parse_ctx_overflow_error,
+    record_runtime_ctx_size,
     resolve_model_ctx_size,
 )
 from llmctl.context_paths import (
@@ -82,6 +87,7 @@ from llmctl.history import (
     list_projects,
     list_research_reports,
     list_web_conversations,
+    move_web_conversation,
     rename_web_conversation,
     save_web_conversation,
     search_web_conversations_rag,
@@ -95,7 +101,7 @@ from llmctl.http_client import (
     validate_http_url,
 )
 from llmctl.i18n import tr
-from llmctl.live_sync import StateWatcherDaemon
+from llmctl.live_sync import NodeSyncDaemon, StateWatcherDaemon
 from llmctl.mcp_client import (
     SEARCH_TOOLS_FN_NAME,
     McpDuplicateError,
@@ -121,18 +127,23 @@ from llmctl.nodes import (
     build_central_connect_info,
     build_node_hierarchy,
     clear_node_link,
+    collect_central_nodes_overview,
     collect_hybrid_models,
+    compute_state_fingerprint,
     delete_node,
     load_node_link,
     load_nodes,
     probe_central_server,
+    register_node_with_central,
     resolve_inference_target,
     save_node,
     save_node_link,
+    sync_node_with_central,
     test_and_refresh_node,
     toggle_node,
     transfer_node_data_to_central,
     update_node,
+    upsert_child_node_heartbeat,
 )
 from llmctl.notifications import (
     get_notification_bus,
@@ -185,6 +196,7 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
+from llmctl.skills import list_skills, remove_skill
 from llmctl.slash_commands import (
     delete_custom_slash_command,
     expand_custom_slash_command,
@@ -225,6 +237,7 @@ from llmctl.users import (
     list_users,
     resolve_active_user_id,
     update_user_sharing_policy,
+    user_shared_space_roots,
 )
 from llmctl.web_models import (
     add_preset_from_web,
@@ -395,6 +408,7 @@ def _safe_download_filename(stem: str, ext: str) -> str:
 @dataclass
 class _ResearchJob:
     job_id: str
+    owner_user_id: str = "default"
     events: queue.Queue[dict[str, Any] | None] = field(default_factory=queue.Queue)
     history_events: list[dict[str, Any]] = field(default_factory=list)
     done: bool = False
@@ -438,9 +452,9 @@ class WebUIState:
         self.default_model = default_model
         self.boot_id = uuid.uuid4().hex[:12]
         self._lock = threading.Lock()
-        self._attachments: OrderedDict[str, Attachment] = OrderedDict()
+        self._attachments: OrderedDict[str, tuple[str, Attachment]] = OrderedDict()
         self._plans: OrderedDict[
-            str, tuple[ResearchPlan, list[ResearchSource], list[Attachment]]
+            str, tuple[str, ResearchPlan, list[ResearchSource], list[Attachment]]
         ] = OrderedDict()
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
         self._sessions: dict[str, float] = {}
@@ -527,53 +541,77 @@ class WebUIState:
                 self._sessions.clear()
         return revoke_other_persistent_sessions(self.config, keep_token=clean)
 
-    def store_attachment(self, att: Attachment) -> str:
+    def store_attachment(self, att: Attachment, *, user_id: str = "default") -> str:
         att_id = uuid.uuid4().hex[:12]
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            self._attachments[att_id] = att
+            self._attachments[att_id] = (owner, att)
             while len(self._attachments) > MAX_STORED_ATTACHMENTS:
                 self._attachments.popitem(last=False)
         return att_id
 
-    def get_attachments(self, ids: list[str]) -> list[Attachment]:
+    def get_attachments(self, ids: list[str], *, user_id: str = "default") -> list[Attachment]:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return [self._attachments[aid] for aid in ids if aid in self._attachments]
+            out: list[Attachment] = []
+            for aid in ids:
+                entry = self._attachments.get(aid)
+                if entry is not None and entry[0] == owner:
+                    out.append(entry[1])
+            return out
 
-    def delete_attachment(self, att_id: str) -> bool:
+    def delete_attachment(self, att_id: str, *, user_id: str = "default") -> bool:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return self._attachments.pop(att_id, None) is not None
+            entry = self._attachments.get(att_id)
+            if entry is None or entry[0] != owner:
+                return False
+            self._attachments.pop(att_id, None)
+            return True
 
     def store_plan(
         self,
         plan: ResearchPlan,
         local_sources: list[ResearchSource],
         attachments: list[Attachment],
+        *,
+        user_id: str = "default",
     ) -> str:
         plan_id = uuid.uuid4().hex[:12]
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            self._plans[plan_id] = (plan, local_sources, attachments)
+            self._plans[plan_id] = (owner, plan, local_sources, attachments)
             while len(self._plans) > MAX_STORED_JOBS:
                 self._plans.popitem(last=False)
         return plan_id
 
     def get_plan(
-        self, plan_id: str
+        self, plan_id: str, *, user_id: str = "default"
     ) -> tuple[ResearchPlan, list[ResearchSource], list[Attachment]] | None:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return self._plans.get(plan_id)
+            entry = self._plans.get(plan_id)
+            if entry is None or entry[0] != owner:
+                return None
+            return entry[1], entry[2], entry[3]
 
-    def create_job(self) -> _ResearchJob:
+    def create_job(self, *, user_id: str = "default") -> _ResearchJob:
         job_id = uuid.uuid4().hex[:12]
-        job = _ResearchJob(job_id=job_id)
+        owner = (user_id or "default").strip() or "default"
+        job = _ResearchJob(job_id=job_id, owner_user_id=owner)
         with self._lock:
             self._jobs[job_id] = job
             while len(self._jobs) > MAX_STORED_JOBS:
                 self._jobs.popitem(last=False)
         return job
 
-    def get_job(self, job_id: str) -> _ResearchJob | None:
+    def get_job(self, job_id: str, *, user_id: str = "default") -> _ResearchJob | None:
+        owner = (user_id or "default").strip() or "default"
         with self._lock:
-            return self._jobs.get(job_id)
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_user_id != owner:
+                return None
+            return job
 
 
 def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
@@ -874,19 +912,42 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
             if m_conv_put:
-                new_title = str(body.get("title") or "").strip()
+                cid = m_conv_put.group(1)
+                has_title = "title" in body and bool(str(body.get("title") or "").strip())
+                has_project = "project_id" in body
+                if not has_title and not has_project:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Debes indicar 'title' o 'project_id'."},
+                    )
+                    return
+                updated_conv = None
                 try:
-                    renamed = rename_web_conversation(ucfg, m_conv_put.group(1), new_title)
+                    if has_project:
+                        updated_conv = move_web_conversation(
+                            ucfg, cid, str(body.get("project_id") or "")
+                        )
+                        if updated_conv is None:
+                            self._send_json(
+                                HTTPStatus.NOT_FOUND, {"error": "Conversación no encontrada."}
+                            )
+                            return
+                    if has_title:
+                        updated_conv = rename_web_conversation(
+                            ucfg, cid, str(body.get("title") or "").strip()
+                        )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                if renamed is None:
+                if updated_conv is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Conversación no encontrada."})
                     return
-                publish_live_event("conversations_updated", id=renamed.id)
+                publish_live_event("conversations_updated", id=updated_conv.id)
+                if has_project:
+                    publish_live_event("projects_updated", project_id=updated_conv.project_id)
                 self._send_json(
                     HTTPStatus.OK,
-                    {"conversation": renamed.to_dict(include_messages=False)},
+                    {"conversation": updated_conv.to_dict(include_messages=False)},
                 )
                 return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", path)
@@ -913,6 +974,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         ssh_port=int(raw_port) if raw_port not in (None, "") else None,
                         parent_node_id=(
                             str(body["parent_node_id"]) if "parent_node_id" in body else None
+                        ),
+                        can_host_subnodes=(
+                            bool(body["can_host_subnodes"]) if "can_host_subnodes" in body else None
                         ),
                         shared_scopes=(
                             [str(s) for s in body["shared_scopes"]]
@@ -1086,7 +1150,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/commands":
-                cmds = [c.to_dict() for c in load_custom_slash_commands(state.config)]
+                cmds = [c.to_dict() for c in load_custom_slash_commands(self._user_config())]
                 self._send_json(HTTPStatus.OK, {"commands": cmds})
                 return
 
@@ -1202,12 +1266,58 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 active_u = get_user(state.config, active_uid) or users_list[0]
                 cur_link = load_node_link(state.config)
                 is_node_dev = cur_link is not None and cur_link.enabled
+                enriched_users: list[dict[str, Any]] = []
+                for usr in users_list:
+                    u_dict = usr.to_dict()
+                    u_cfg = config_for_user(state.config, usr.id)
+                    u_counts: dict[str, Any] = {}
+                    with contextlib.suppress(Exception):
+                        u_counts = dict(get_data_inventory(u_cfg).get("counts", {}))
+                    u_nodes = load_nodes(u_cfg)
+                    u_dict["stats"] = {
+                        "conversations": int(
+                            u_counts.get("conversations_total")
+                            or u_counts.get("conversations")
+                            or 0
+                        ),
+                        "projects": int(u_counts.get("projects") or 0),
+                        "memory_facts": int(u_counts.get("memory_facts") or 0),
+                        "schedules": int(
+                            u_counts.get("scheduled_tasks") or u_counts.get("schedules") or 0
+                        ),
+                        "mcps": int(u_counts.get("mcp_servers") or u_counts.get("mcps") or 0),
+                        "nodes": len(u_nodes),
+                        "online_nodes": sum(1 for n in u_nodes if n.last_status == "online"),
+                    }
+                    u_dict["nodes"] = [
+                        {
+                            "id": n.id,
+                            "name": n.name,
+                            "slug": n.slug,
+                            "status": n.last_status,
+                            "enabled": n.enabled,
+                            "api_url": n.api_url,
+                            "last_sync_at": n.last_sync_at,
+                            "sync_status": n.sync_status,
+                        }
+                        for n in u_nodes
+                    ]
+                    u_dict["storage_scope"] = (
+                        str(state.config.state_dir)
+                        if usr.id == "default"
+                        else str(state.config.state_dir / "users" / usr.id)
+                    )
+                    enriched_users.append(u_dict)
+                active_dict = next(
+                    (u for u in enriched_users if u["id"] == active_u.id),
+                    active_u.to_dict(),
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "active_user_id": active_u.id,
-                        "active_user": active_u.to_dict(),
-                        "users": [u.to_dict() for u in users_list],
+                        "active_user": active_dict,
+                        "users": enriched_users,
                         "valid_scopes": list(VALID_SHARED_SCOPES),
                         "device_role": "node" if is_node_dev else "central",
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
@@ -1275,17 +1385,68 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 central_status = probe_central_server(cur_link) if cur_link is not None else None
                 inv_counts = get_data_inventory(ucfg).get("counts", {})
                 active_u = get_user(state.config, self._active_user_id())
+                is_node_dev = cur_link is not None and cur_link.enabled
+                central_overview = (
+                    collect_central_nodes_overview(state.config)
+                    if (not is_node_dev and active_u is not None and active_u.role == "admin")
+                    else []
+                )
+                sync_state = (
+                    {
+                        "auto_sync": cur_link.auto_sync,
+                        "sync_interval_s": cur_link.sync_interval_s,
+                        "last_heartbeat_at": cur_link.last_heartbeat_at,
+                        "last_sync_at": cur_link.last_sync_at,
+                        "last_sync_status": cur_link.last_sync_status,
+                        "last_sync_error": cur_link.last_sync_error,
+                    }
+                    if cur_link is not None
+                    else {
+                        "auto_sync": True,
+                        "mode": "central",
+                        "registered_children": len(raw_nodes),
+                        "online_children": sum(
+                            1 for n in node_summaries if n.get("last_status") == "online"
+                        ),
+                    }
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
+                        "device_role": "node" if is_node_dev else "central",
                         "nodes": node_summaries,
                         "node_hierarchy": build_node_hierarchy(raw_nodes),
+                        "central_nodes_overview": central_overview,
                         "node_sharing": (
                             active_u.node_sharing.to_dict() if active_u is not None else {}
                         ),
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
                         "central_status": central_status,
+                        "sync_state": sync_state,
                         "local_data_counts": inv_counts,
+                    },
+                )
+                return
+
+            if path == "/api/nodes/sync/bundle":
+                req_user = (qs.get("central_user", [""])[0] or "").strip() or self._active_user_id()
+                target_uid = resolve_active_user_id(state.config, req_user)
+                target_cfg = config_for_user(state.config, target_uid)
+                raw_scopes_qs = (qs.get("scopes", [""])[0] or "").strip()
+                req_scopes = (
+                    [s.strip().lower() for s in raw_scopes_qs.split(",") if s.strip()]
+                    if raw_scopes_qs
+                    else None
+                )
+                raw_zip = export_user_data_zip(target_cfg, include_secrets=False, scopes=req_scopes)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "user_id": target_uid,
+                        "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "zip_bytes": len(raw_zip),
+                        "content_b64": base64.b64encode(raw_zip).decode("ascii"),
                     },
                 )
                 return
@@ -1318,10 +1479,28 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     for a in srv.args
                     if a.startswith(("/", "~"))
                 ]
+                shared_roots = user_shared_space_roots(state.config, self._active_user_id())
                 entries = browse_filesystem_entries(
-                    q_str, limit=lim, allowed_roots=default_allowed_roots(mcp_roots)
+                    q_str,
+                    limit=lim,
+                    allowed_roots=default_allowed_roots([*mcp_roots, *shared_roots]),
                 )
                 self._send_json(HTTPStatus.OK, {"entries": entries, "query": q_str})
+                return
+
+            if path == "/api/skills":
+                skills_list = [
+                    {
+                        "name": sk.name,
+                        "description": sk.description,
+                        "path": str(sk.path),
+                    }
+                    for sk in list_skills(ucfg.skills_dir)
+                ]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"skills": skills_list, "skills_dir": str(ucfg.skills_dir)},
+                )
                 return
 
             if path == "/api/memory":
@@ -1330,9 +1509,34 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/rag/stats":
-                from llmctl.rag import get_rag_stats
+                from llmctl.rag import get_rag_stats, load_rag_config
 
-                self._send_json(HTTPStatus.OK, get_rag_stats(ucfg))
+                rag_data = get_rag_stats(ucfg)
+                rag_cfg = load_rag_config(ucfg)
+                raw_emb = rag_data.get("embeddings_total")
+                emb_count = int(raw_emb) if isinstance(raw_emb, int) else 0
+                rag_data["configured_embed_model"] = rag_cfg.get("embed_model", "")
+                rag_data["embeddings_enabled"] = bool(
+                    rag_cfg.get("embeddings_enabled") or emb_count > 0
+                )
+                self._send_json(HTTPStatus.OK, rag_data)
+                return
+
+            if path == "/api/ssh":
+                active_u = get_user(state.config, self._active_user_id())
+                if active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede consultar sesiones SSH."},
+                    )
+                    return
+                from llmctl.ssh_sessions import list_ssh_connections
+
+                conns = list_ssh_connections(include_incoming=False, tunnels_only=False)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"connections": [c.to_dict() for c in conns]},
+                )
                 return
 
             if path == "/api/projects":
@@ -1450,6 +1654,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/notifications/events":
+                sub_user_id = self._active_user_id()
                 self._send_sse_headers()
                 bus = get_notification_bus()
                 sub_q = bus.subscribe()
@@ -1460,6 +1665,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             "ts": int(time.time()),
                             "boot_id": state.boot_id,
                             "version": __version__,
+                            "user_id": sub_user_id,
                         },
                     ):
                         return
@@ -1469,6 +1675,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         except queue.Empty:
                             if not self._write_sse("ping", {"ts": int(time.time())}):
                                 return
+                            continue
+                        ev_uid = str(ev.get("user_id") or "").strip()
+                        if ev_uid and ev_uid != sub_user_id:
                             continue
                         ev_name = str(ev.get("event") or "scheduled_done")
                         if not self._write_sse(ev_name, ev):
@@ -1535,22 +1744,24 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     lines_n = max(10, min(200, int((qs.get("lines") or ["80"])[0])))
                 except ValueError:
                     lines_n = 80
-                self._send_json(
-                    HTTPStatus.OK, collect_system_health(state.config, log_lines=lines_n)
-                )
+                from llmctl.rag import get_rag_stats
+
+                health_payload = collect_system_health(state.config, log_lines=lines_n)
+                health_payload["rag"] = get_rag_stats(ucfg)
+                self._send_json(HTTPStatus.OK, health_payload)
                 return
 
             m_pfiles = re.match(r"^/api/projects/([A-Za-z0-9_-]+)/files$", path)
             if m_pfiles:
                 pid = m_pfiles.group(1)
-                files = list_project_files(state.config, pid)
+                files = list_project_files(ucfg, pid)
                 from llmctl.rag import get_rag_stats
 
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "files": [f.to_dict() for f in files],
-                        "rag": get_rag_stats(state.config),
+                        "rag": get_rag_stats(ucfg),
                     },
                 )
                 return
@@ -1562,10 +1773,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     offset = max(0, int(qs.get("offset", ["0"])[0]))
                 except ValueError:
                     limit, offset = 30, 0
-                entries = list_research_reports(
-                    state.config, limit=limit, offset=offset, search=q_term
-                )
-                total = count_research_reports(state.config, search=q_term)
+                entries = list_research_reports(ucfg, limit=limit, offset=offset, search=q_term)
+                total = count_research_reports(ucfg, search=q_term)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1578,7 +1787,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_hist = re.match(r"^/api/research/history/(\d+)$", path)
             if m_hist:
-                entry = get_research_report(state.config, int(m_hist.group(1)))
+                entry = get_research_report(ucfg, int(m_hist.group(1)))
                 if entry is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Report not found"})
                     return
@@ -1587,7 +1796,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_exp = re.match(r"^/api/research/export/(\d+)$", path)
             if m_exp:
-                entry = get_research_report(state.config, int(m_exp.group(1)))
+                entry = get_research_report(ucfg, int(m_exp.group(1)))
                 if entry is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Report not found"})
                     return
@@ -1602,7 +1811,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_ev = re.match(r"^/api/research/([a-f0-9]+)/events$", path)
             if m_ev:
-                job = state.get_job(m_ev.group(1))
+                job = state.get_job(m_ev.group(1), user_id=self._active_user_id())
                 if job is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Research job not found"})
                     return
@@ -1678,7 +1887,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
             if m_att:
-                removed = state.delete_attachment(m_att.group(1))
+                removed = state.delete_attachment(m_att.group(1), user_id=self._active_user_id())
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_cmd = re.match(r"^/api/commands/([A-Za-z0-9_-]+)$", parsed.path)
@@ -1688,8 +1897,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not removed:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Comando no encontrado"})
                     return
-                publish_live_event("commands_updated", name=name)
+                publish_live_event("commands_updated", name=name, user_id=self._active_user_id())
                 self._send_json(HTTPStatus.OK, {"deleted": True, "name": name})
+                return
+            m_sk = re.match(r"^/api/skills/([A-Za-z0-9._-]+)$", parsed.path)
+            if m_sk:
+                sk_name = urllib.parse.unquote(m_sk.group(1))
+                removed = remove_skill(ucfg.skills_dir, sk_name)
+                if not removed:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Skill no encontrada"})
+                    return
+                self._send_json(HTTPStatus.OK, {"deleted": True, "name": sk_name})
                 return
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
             if m_srun_del:
@@ -1770,8 +1988,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_rep = re.match(r"^/api/research/history/(\d+)$", parsed.path)
             if m_rep:
-                removed = delete_research_report(state.config, int(m_rep.group(1)))
+                removed = delete_research_report(ucfg, int(m_rep.group(1)))
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
+            m_ssh = re.match(r"^/api/ssh/(\d+)$", parsed.path)
+            if m_ssh:
+                active_u = get_user(state.config, self._active_user_id())
+                if active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede cerrar sesiones SSH."},
+                    )
+                    return
+                from llmctl.ssh_sessions import close_ssh_connection
+
+                result = close_ssh_connection(int(m_ssh.group(1)), force=False)
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(status, result)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
@@ -1888,7 +2121,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/commands":
                 try:
                     saved_cmd = save_custom_slash_command(
-                        state.config,
+                        self._user_config(),
                         name=str(body.get("name") or ""),
                         description=str(body.get("description") or ""),
                         prompt_template=str(body.get("prompt_template") or ""),
@@ -1923,7 +2156,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 for att in extracted:
                     summary = att.to_summary_dict()
                     if store_att:
-                        aid = state.store_attachment(att)
+                        aid = state.store_attachment(att, user_id=self._active_user_id())
                         summary["id"] = aid
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
@@ -1938,18 +2171,20 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not raw_p:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing path"})
                     return
+                ucfg_att = self._user_config()
                 mcp_roots = [
                     Path(a)
-                    for srv in load_mcp_servers(state.config)
+                    for srv in load_mcp_servers(ucfg_att)
                     if srv.transport == "stdio"
                     for a in srv.args
                     if a.startswith(("/", "~"))
                 ]
+                shared_roots = user_shared_space_roots(state.config, self._active_user_id())
                 try:
                     extracted = load_any_path_spec(
                         raw_p,
-                        nodes=load_nodes(state.config),
-                        allowed_roots=default_allowed_roots(mcp_roots),
+                        nodes=load_nodes(ucfg_att),
+                        allowed_roots=default_allowed_roots([*mcp_roots, *shared_roots]),
                     )
                 except (ValueError, OSError, AttachmentError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1957,7 +2192,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 items = []
                 for att in extracted:
                     summary = att.to_summary_dict()
-                    summary["id"] = state.store_attachment(att)
+                    summary["id"] = state.store_attachment(att, user_id=self._active_user_id())
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
                     items.append(summary)
@@ -1978,7 +2213,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 items = []
                 for att in extracted:
                     summary = att.to_summary_dict()
-                    summary["id"] = state.store_attachment(att)
+                    summary["id"] = state.store_attachment(att, user_id=self._active_user_id())
                     if att.kind == "image" and att.data_url:
                         summary["thumbnail_url"] = att.data_url
                     items.append(summary)
@@ -2320,12 +2555,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/rag/reindex":
-                from llmctl.rag import reindex_workspace_rag
+                from llmctl.rag import get_rag_stats, reindex_workspace_rag, save_rag_config
 
+                use_emb = bool(body.get("embeddings", False))
+                emb_model = str(body.get("embed_model") or "").strip()
+                if "embed_model" in body or "embeddings" in body:
+                    save_rag_config(ucfg, embed_model=emb_model, embeddings_enabled=use_emb)
                 stats = reindex_workspace_rag(
-                    ucfg, compute_embeddings=bool(body.get("embeddings", False))
+                    ucfg,
+                    compute_embeddings=use_emb,
+                    embed_model_override=emb_model,
                 )
-                self._send_json(HTTPStatus.OK, {"ok": True, **stats})
+                fresh = get_rag_stats(ucfg)
+                self._send_json(HTTPStatus.OK, {"ok": True, **stats, "rag": fresh})
                 return
 
             if path == "/api/memory/facts":
@@ -2522,6 +2764,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/node-link":
                 try:
+                    prev_link = load_node_link(state.config)
                     saved_link = save_node_link(
                         state.config,
                         NodeLinkConfig(
@@ -2532,11 +2775,39 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             ssh_port=int(body.get("ssh_port") or 22),
                             local_port=int(body.get("local_port") or 8081),
                             remote_port=int(body.get("remote_port") or 18081),
+                            central_user=str(
+                                body.get("central_user")
+                                or (prev_link.central_user if prev_link else "default")
+                            ).strip()
+                            or "default",
+                            auto_sync=bool(
+                                body.get(
+                                    "auto_sync",
+                                    prev_link.auto_sync if prev_link is not None else True,
+                                )
+                            ),
+                            sync_interval_s=int(
+                                body.get(
+                                    "sync_interval_s",
+                                    prev_link.sync_interval_s if prev_link is not None else 30,
+                                )
+                            ),
+                            node_api_url=str(
+                                body.get(
+                                    "node_api_url",
+                                    prev_link.node_api_url if prev_link is not None else "",
+                                )
+                                or ""
+                            ).strip(),
+                            central_api_key=str(body.get("central_api_key") or "").strip(),
                         ),
+                        clear_central_api_key=bool(body.get("clear_central_api_key", False)),
                     )
                 except (ValueError, TypeError, OSError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                reg_res = register_node_with_central(state.config, saved_link)
+                saved_link = load_node_link(state.config) or saved_link
                 central_status = probe_central_server(saved_link)
                 publish_live_event("nodes_updated")
                 self._send_json(
@@ -2545,6 +2816,133 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "ok": True,
                         "node_link": saved_link.to_dict(),
                         "central_status": central_status,
+                        "registration": reg_res,
+                    },
+                )
+                return
+
+            if path in {"/api/node-link/sync", "/api/nodes/sync"}:
+                cur_link = load_node_link(state.config)
+                if cur_link is not None and cur_link.enabled:
+                    res = sync_node_with_central(state.config, cur_link, force=True)
+                    publish_live_event("nodes_updated")
+                    if res.get("pulled"):
+                        publish_live_event("conversations_updated")
+                        publish_live_event("projects_updated")
+                        publish_live_event("memory_updated", added=0)
+                    status_code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+                    self._send_json(status_code, res)
+                    return
+                # Central mode: refresh all child nodes immediately
+                refreshed_nodes: list[dict[str, Any]] = []
+                for nd in load_nodes(ucfg):
+                    if not nd.enabled:
+                        continue
+                    with contextlib.suppress(Exception):
+                        rn = test_and_refresh_node(ucfg, nd.id, timeout=2.5)
+                        refreshed_nodes.append(rn.to_public_dict())
+                publish_live_event("nodes_updated")
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "mode": "central",
+                        "checked": len(refreshed_nodes),
+                        "nodes": refreshed_nodes,
+                    },
+                )
+                return
+
+            if path == "/api/nodes/register":
+                req_user = str(body.get("central_user") or "").strip() or self._active_user_id()
+                target_uid = resolve_active_user_id(state.config, req_user)
+                target_cfg = config_for_user(state.config, target_uid)
+                raw_models = body.get("models")
+                models_list = (
+                    [str(m).strip() for m in raw_models if str(m).strip()]
+                    if isinstance(raw_models, list)
+                    else []
+                )
+                try:
+                    reg_node = upsert_child_node_heartbeat(
+                        target_cfg,
+                        node_name=str(body.get("node_name") or body.get("name") or "").strip(),
+                        api_url=str(body.get("api_url") or body.get("url") or "").strip(),
+                        models=models_list,
+                        owner_user_id=target_uid,
+                        ssh_target=str(body.get("ssh_target") or "").strip(),
+                        ssh_port=int(body.get("ssh_port") or 22),
+                        parent_node_id=str(body.get("parent_node_id") or "").strip(),
+                        node_version=str(body.get("node_version") or "").strip(),
+                    )
+                except (ValueError, TypeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("nodes_updated", node_id=reg_node.id)
+                owner_acc = get_user(state.config, target_uid)
+                local_models = [
+                    m.get("alias", "")
+                    for m in list_managed_presets(state.config, check_router=False)
+                    if m.get("alias")
+                ]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "node": reg_node.to_public_dict(),
+                        "owner_user_id": target_uid,
+                        "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_models": local_models,
+                        "node_sharing": (
+                            owner_acc.node_sharing.to_dict() if owner_acc is not None else {}
+                        ),
+                    },
+                )
+                return
+
+            if path == "/api/nodes/sync/bundle":
+                req_user = str(body.get("central_user") or "").strip() or self._active_user_id()
+                target_uid = resolve_active_user_id(state.config, req_user)
+                target_cfg = config_for_user(state.config, target_uid)
+                b64 = str(body.get("content_b64") or "").strip()
+                if not b64:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing content_b64"})
+                    return
+                try:
+                    raw_zip = base64.b64decode(b64, validate=True)
+                    imported = import_user_data_zip(target_cfg, raw_zip)
+                except (ValueError, RuntimeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                # Mark syncing child node's sync timestamp if provided
+                sync_node_name = str(body.get("node_name") or "").strip()
+                now_sync_iso = datetime.now(UTC).isoformat(timespec="seconds")
+                if sync_node_name:
+                    with contextlib.suppress(Exception):
+                        for nd in load_nodes(target_cfg):
+                            if (
+                                nd.name.strip().lower() == sync_node_name.lower()
+                                or nd.slug == sync_node_name.lower()
+                            ):
+                                nd.last_sync_at = now_sync_iso
+                                nd.sync_status = "synced"
+                                nd.last_sync_error = ""
+                                nd.last_seen_at = now_sync_iso
+                                nd.last_status = "online"
+                                save_node(target_cfg, nd)
+                                break
+                publish_live_event("nodes_updated", user_id=target_uid)
+                publish_live_event("conversations_updated", user_id=target_uid)
+                publish_live_event("projects_updated", user_id=target_uid)
+                publish_live_event("memory_updated", user_id=target_uid, added=0)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "user_id": target_uid,
+                        "imported": imported,
+                        "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "synced_at": now_sync_iso,
                     },
                 )
                 return
@@ -2694,6 +3092,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         get_notification_bus().publish(
                             {
                                 "event": "memory_updated",
+                                "user_id": self._active_user_id(),
                                 "added": 1,
                                 "facts": [saved_fact.to_dict()],
                             }
@@ -2733,6 +3132,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             get_notification_bus().publish(
                                 {
                                     "event": "memory_updated",
+                                    "user_id": self._active_user_id(),
                                     "added": len(added),
                                     "facts": [f.to_dict() for f in added],
                                 }
@@ -2748,8 +3148,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             # Dynamic Context Budget Manager: allocate 15% system/memory, 25% project RAG,
-            # 45% history, 15% reply headroom based on the active model's real ctx-size.
-            ctx_budget = compute_context_budget(resolve_model_ctx_size(infer_cfg, infer_model))
+            # 45% history, 15% reply headroom based on the active model's real live ctx-size.
+            active_ctx_size = resolve_model_ctx_size(infer_cfg, infer_model, requester=request_json)
+            ctx_budget = compute_context_budget(active_ctx_size)
 
             custom_sys = str(body.get("system_prompt") or "").strip()
             custom_temp: float | None = None
@@ -2820,12 +3221,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 else:
                     messages.insert(0, {"role": "system", "content": combined_sys})
 
-            attachments = state.get_attachments(att_ids)
+            attachments = state.get_attachments(att_ids, user_id=self._active_user_id())
             if messages and messages[-1]["role"] == "user":
                 raw_last = str(messages[-1].get("content") or "")
                 at_paths, cleaned_last = extract_at_path_tokens(raw_last)
                 if at_paths:
-                    active_nodes = load_nodes(state.config)
+                    active_nodes = load_nodes(ucfg)
                     inline_atts: list[Attachment] = []
                     for pspec in at_paths:
                         with contextlib.suppress(AttachmentError, OSError, ValueError):
@@ -2925,6 +3326,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             messages[0]["content"] = f"{messages[0]['content']}\n\n{a_hint}"
                         else:
                             messages.insert(0, {"role": "system", "content": a_hint})
+                if not is_schedule_builder and should_enable_web_search_tool(
+                    messages, project_id=project_id
+                ):
+                    extra_tools = build_project_and_web_tools(project_id=project_id)
+                    existing_names = {
+                        str((t.get("function") or {}).get("name") or "") for t in mcp_tools
+                    }
+                    mcp_tools = [
+                        *[
+                            t
+                            for t in extra_tools
+                            if str((t.get("function") or {}).get("name") or "")
+                            not in existing_names
+                        ],
+                        *mcp_tools,
+                    ]
 
             self._send_sse_headers()
 
@@ -2957,12 +3374,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         elif load_info.get("unloaded"):
                             publish_live_event("models_updated")
 
-                # Silent auto-compaction/chunking ONLY if real token count exceeds model ctx_size
+                # Silent auto-compaction/chunking if real token count exceeds model ctx_size
                 messages, _ctx_info = fit_messages_to_context(
                     infer_cfg,
                     model=infer_model,
                     messages=messages,
                     tools=mcp_tools or None,
+                    ctx_size=active_ctx_size,
                     conv_id="" if ephemeral else conv_id,
                     on_progress=None,
                     cancel_check=_is_client_gone,
@@ -2970,6 +3388,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 if client_disconnected:
                     return
+                if _ctx_info.get("chunked"):
+                    self._write_sse(
+                        "status",
+                        {
+                            "text": (
+                                f"Contexto adaptado automáticamente al límite del modelo "
+                                f"({_ctx_info.get('ctx_size', active_ctx_size)} tokens)."
+                            )
+                        },
+                    )
 
                 full_reply_parts: list[str] = []
                 saw_thinking = False
@@ -2979,78 +3407,140 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 for round_idx in range(max_rounds):
                     if client_disconnected:
                         return
-                    req_payload: dict[str, Any] = {
-                        "model": infer_model,
-                        "messages": messages,
-                        "stream": True,
-                    }
-                    if custom_temp is not None:
-                        req_payload["temperature"] = custom_temp
-                    if reasoning_effort in VALID_REASONING_EFFORTS:
-                        req_payload["reasoning_effort"] = reasoning_effort
-                    # On the last round after tool loops, omit tools to force final answer
-                    if mcp_tools and round_idx < max_rounds - 1:
-                        req_payload["tools"] = mcp_tools
-                        req_payload["tool_choice"] = "auto"
+                    if round_idx > 0:
+                        messages, _ = fit_messages_to_context(
+                            infer_cfg,
+                            model=infer_model,
+                            messages=messages,
+                            tools=mcp_tools or None,
+                            ctx_size=active_ctx_size,
+                            conv_id="" if ephemeral else conv_id,
+                            on_progress=None,
+                            cancel_check=_is_client_gone,
+                            requester=request_json,
+                        )
 
                     round_content_parts: list[str] = []
                     tool_calls_acc: dict[int, dict[str, Any]] = {}
+                    include_tools_this_round = bool(mcp_tools and round_idx < max_rounds - 1)
 
-                    for chunk in stream_sse_json(
-                        infer_cfg.chat_completions_url,
-                        payload=req_payload,
-                        token=infer_cfg.api_key,
-                        timeout=300.0,
-                        cancel_check=_is_client_gone,
-                    ):
-                        choices = chunk.get("choices")
-                        if not isinstance(choices, list) or not choices:
-                            continue
-                        choice0 = choices[0] if isinstance(choices[0], dict) else {}
-                        delta = choice0.get("delta") or choice0.get("message")
-                        if not isinstance(delta, dict):
-                            continue
-                        r_tok = (
-                            delta.get("reasoning_content")
-                            or delta.get("reasoning")
-                            or delta.get("thinking")
-                        )
-                        if isinstance(r_tok, str) and r_tok:
-                            saw_thinking = True
-                            if not self._write_sse("thinking", {"text": r_tok}):
-                                return
-                        tc_deltas = delta.get("tool_calls")
-                        if isinstance(tc_deltas, list):
-                            for tc_d in tc_deltas:
-                                if not isinstance(tc_d, dict):
+                    for ctx_retry in range(3):
+                        req_payload: dict[str, Any] = {
+                            "model": infer_model,
+                            "messages": messages,
+                            "stream": True,
+                        }
+                        if custom_temp is not None:
+                            req_payload["temperature"] = custom_temp
+                        if reasoning_effort in VALID_REASONING_EFFORTS:
+                            req_payload["reasoning_effort"] = reasoning_effort
+                        # On the last round after tool loops, omit tools to force final answer
+                        if include_tools_this_round:
+                            req_payload["tools"] = mcp_tools
+                            req_payload["tool_choice"] = "auto"
+
+                        round_content_parts = []
+                        tool_calls_acc = {}
+                        try:
+                            for chunk in stream_sse_json(
+                                infer_cfg.chat_completions_url,
+                                payload=req_payload,
+                                token=infer_cfg.api_key,
+                                timeout=300.0,
+                                cancel_check=_is_client_gone,
+                            ):
+                                choices = chunk.get("choices")
+                                if not isinstance(choices, list) or not choices:
                                     continue
-                                raw_idx = tc_d.get("index")
-                                tc_idx = int(raw_idx) if isinstance(raw_idx, int) else 0
-                                slot = tool_calls_acc.setdefault(
-                                    tc_idx,
+                                choice0 = choices[0] if isinstance(choices[0], dict) else {}
+                                delta = choice0.get("delta") or choice0.get("message")
+                                if not isinstance(delta, dict):
+                                    continue
+                                r_tok = (
+                                    delta.get("reasoning_content")
+                                    or delta.get("reasoning")
+                                    or delta.get("thinking")
+                                )
+                                if isinstance(r_tok, str) and r_tok:
+                                    saw_thinking = True
+                                    if not self._write_sse("thinking", {"text": r_tok}):
+                                        return
+                                tc_deltas = delta.get("tool_calls")
+                                if isinstance(tc_deltas, list):
+                                    for tc_d in tc_deltas:
+                                        if not isinstance(tc_d, dict):
+                                            continue
+                                        raw_idx = tc_d.get("index")
+                                        tc_idx = int(raw_idx) if isinstance(raw_idx, int) else 0
+                                        slot = tool_calls_acc.setdefault(
+                                            tc_idx,
+                                            {
+                                                "id": "",
+                                                "type": "function",
+                                                "function": {"name": "", "arguments": ""},
+                                            },
+                                        )
+                                        if tc_d.get("id"):
+                                            slot["id"] = str(tc_d["id"])
+                                        if tc_d.get("type"):
+                                            slot["type"] = str(tc_d["type"])
+                                        fn_d = tc_d.get("function")
+                                        if isinstance(fn_d, dict):
+                                            if fn_d.get("name"):
+                                                slot["function"]["name"] += str(fn_d["name"])
+                                            if fn_d.get("arguments"):
+                                                slot["function"]["arguments"] += str(
+                                                    fn_d["arguments"]
+                                                )
+                                c_tok = delta.get("content")
+                                if isinstance(c_tok, str) and c_tok:
+                                    round_content_parts.append(c_tok)
+                                    if not tool_calls_acc:
+                                        full_reply_parts.append(c_tok)
+                                        if not self._write_sse("token", {"text": c_tok}):
+                                            return
+                            break
+                        except HttpError as ctx_exc:
+                            parsed_ovf = parse_ctx_overflow_error(str(ctx_exc))
+                            if (
+                                parsed_ovf is not None
+                                and ctx_retry < 2
+                                and not round_content_parts
+                                and not client_disconnected
+                            ):
+                                _req_tok, avail_ctx = parsed_ovf
+                                active_ctx_size = avail_ctx
+                                record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
+                                if ctx_retry >= 1:
+                                    include_tools_this_round = False
+                                target_ctx = (
+                                    avail_ctx
+                                    if ctx_retry == 0
+                                    else max(1024, int(avail_ctx * 0.75))
+                                )
+                                messages, _ = fit_messages_to_context(
+                                    infer_cfg,
+                                    model=infer_model,
+                                    messages=messages,
+                                    tools=mcp_tools if include_tools_this_round else None,
+                                    ctx_size=target_ctx,
+                                    conv_id="" if ephemeral else conv_id,
+                                    force_compact=True,
+                                    on_progress=None,
+                                    cancel_check=_is_client_gone,
+                                    requester=request_json,
+                                )
+                                self._write_sse(
+                                    "status",
                                     {
-                                        "id": "",
-                                        "type": "function",
-                                        "function": {"name": "", "arguments": ""},
+                                        "text": (
+                                            f"Ajustando contexto automáticamente a {avail_ctx} "
+                                            "tokens para continuar la conversación..."
+                                        )
                                     },
                                 )
-                                if tc_d.get("id"):
-                                    slot["id"] = str(tc_d["id"])
-                                if tc_d.get("type"):
-                                    slot["type"] = str(tc_d["type"])
-                                fn_d = tc_d.get("function")
-                                if isinstance(fn_d, dict):
-                                    if fn_d.get("name"):
-                                        slot["function"]["name"] += str(fn_d["name"])
-                                    if fn_d.get("arguments"):
-                                        slot["function"]["arguments"] += str(fn_d["arguments"])
-                        c_tok = delta.get("content")
-                        if isinstance(c_tok, str) and c_tok:
-                            round_content_parts.append(c_tok)
-                            if not tool_calls_acc:
-                                full_reply_parts.append(c_tok)
-                                if not self._write_sse("token", {"text": c_tok}):
-                                    return
+                                continue
+                            raise
 
                     if client_disconnected:
                         return
@@ -3106,6 +3596,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 parsed_args,
                                 default_model=infer_model,
                                 allow_stdio_mcp=allow_stdio,
+                                project_id=project_id,
+                                exclude_conv_id="" if ephemeral else conv_id,
                             )
                             if fn_name == CREATE_TASK_FN:
                                 with contextlib.suppress(json.JSONDecodeError, TypeError):
@@ -3319,6 +3811,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             get_notification_bus().publish(
                                 {
                                     "event": "memory_updated",
+                                    "user_id": self._active_user_id(),
                                     "added": len(added),
                                     "facts": [f.to_dict() for f in added],
                                 }
@@ -3529,17 +4022,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.OK, {"server": saved.to_public_dict()})
 
         def _handle_research_plan(self, body: dict[str, Any]) -> None:
+            ucfg = self._user_config()
             model = str(body.get("model") or state.default_model).strip()
             topic = str(body.get("topic") or "").strip()
-            depth = str(body.get("depth") or state.config.research_depth).strip().lower()
-            rigor = parse_rigor_level(body.get("rigor_level"), default=state.config.research_rigor)
+            depth = str(body.get("depth") or ucfg.research_depth).strip().lower()
+            rigor = parse_rigor_level(body.get("rigor_level"), default=ucfg.research_rigor)
             local_only = bool(body.get("local_only", False))
             att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
 
             if not model:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
                 return
-            infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, model)
+            infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, model)
             if infer_node is None:
                 try:
                     ensure_deep_research_eligible(
@@ -3557,7 +4051,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
-            attachments = state.get_attachments(att_ids)
+            uid = self._active_user_id()
+            attachments = state.get_attachments(att_ids, user_id=uid)
             try:
                 plan, local_sources, warnings = generate_research_plan(
                     infer_model,
@@ -3572,7 +4067,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            plan_id = state.store_plan(plan, local_sources, attachments)
+            plan_id = state.store_plan(plan, local_sources, attachments, user_id=uid)
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -3584,21 +4079,20 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             )
 
         def _handle_research_start(self, body: dict[str, Any]) -> None:
+            ucfg = self._user_config()
             model = str(body.get("model") or state.default_model).strip()
             plan_id = str(body.get("plan_id") or "").strip()
             plan_raw = body.get("plan")
-            depth = str(body.get("depth") or state.config.research_depth).strip().lower()
-            rigor = parse_rigor_level(body.get("rigor_level"), default=state.config.research_rigor)
-            provider_name = (
-                str(body.get("provider") or state.config.search_provider).strip().lower()
-            )
+            depth = str(body.get("depth") or ucfg.research_depth).strip().lower()
+            rigor = parse_rigor_level(body.get("rigor_level"), default=ucfg.research_rigor)
+            provider_name = str(body.get("provider") or ucfg.search_provider).strip().lower()
             local_only = bool(body.get("local_only", False))
             att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
 
             if not model:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
                 return
-            infer_cfg, infer_model, infer_node = resolve_inference_target(state.config, model)
+            infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, model)
             if infer_node is None:
                 try:
                     ensure_deep_research_eligible(
@@ -3616,7 +4110,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
-            stored = state.get_plan(plan_id) if plan_id else None
+            uid = self._active_user_id()
+            stored = state.get_plan(plan_id, user_id=uid) if plan_id else None
             if isinstance(plan_raw, dict):
                 approved_plan = ResearchPlan.from_dict(plan_raw)
             elif stored is not None:
@@ -3626,8 +4121,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             prepared_local = stored[1] if stored is not None else None
-            attachments = stored[2] if stored is not None else state.get_attachments(att_ids)
-            job = state.create_job()
+            attachments = (
+                stored[2] if stored is not None else state.get_attachments(att_ids, user_id=uid)
+            )
+            job = state.create_job(user_id=uid)
 
             def _worker() -> None:
                 try:
@@ -3950,12 +4447,15 @@ def run_web_server(
     telegram_daemon.start()
     watcher_daemon = StateWatcherDaemon(effective_daemon_cfg)
     watcher_daemon.start()
+    node_sync_daemon = NodeSyncDaemon(effective_daemon_cfg)
+    node_sync_daemon.start()
 
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         console.line("")
     finally:
+        node_sync_daemon.stop()
         watcher_daemon.stop()
         telegram_daemon.stop()
         scheduler_daemon.stop()

@@ -233,6 +233,55 @@ function startHeroTypewriter() {
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+function parseIsoDateSafe(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  // Normalize SQLite timestamps ("YYYY-MM-DD HH:MM:SS") to UTC ISO
+  const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s) ? `${s.replace(' ', 'T')}Z` : s;
+  const d = new Date(norm);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function formatConvShortTime(raw) {
+  const d = parseIsoDateSafe(raw);
+  if (!d) return '';
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((startToday - startDay) / 86400000);
+  const hhmm = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  if (diffDays === 0) return hhmm;
+  if (diffDays === 1) return `Ayer ${hhmm}`;
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+  }
+  return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function formatConvFullDate(raw) {
+  const d = parseIsoDateSafe(raw);
+  if (!d) return '';
+  return d.toLocaleString('es-ES', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+function getConvDateBucket(raw) {
+  const d = parseIsoDateSafe(raw);
+  if (!d) return 'Sin fecha';
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((startToday - startDay) / 86400000);
+  if (diffDays <= 0) return 'Hoy';
+  if (diffDays === 1) return 'Ayer';
+  if (diffDays <= 7) return 'Últimos 7 días';
+  if (diffDays <= 30) return 'Últimos 30 días';
+  const lbl = d.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  return lbl.charAt(0).toUpperCase() + lbl.slice(1);
+}
 function safeUrl(u) { return /^https?:\/\//i.test(u) ? escHtml(u) : '#'; }
 function fmtCtx(n) { if (!n || n <= 0) return ''; return n >= 1024 ? `${Math.round(n / 1024)}k ctx` : `${n} ctx`; }
 
@@ -359,6 +408,7 @@ function switchView(view) {
   $('mainEl').classList.toggle('subview', view !== 'chat');
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
+  renderConvMetaBar();
   if (view === 'account') withActivity(loadUsers);
   if (view === 'models') withActivity(loadManagedModels);
   if (view === 'health') withActivity(loadSystemHealth);
@@ -391,7 +441,9 @@ function resetToEmptyState(opts = {}) {
   }
   state.messages = [];
   state.currentConvId = null;
+  state.currentConvMeta = null;
   updateTempChatUI();
+  renderConvMetaBar();
   renderProjectsSidebar();
   renderConversationList();
   switchView('chat');
@@ -1626,6 +1678,109 @@ function exportCurrentChatMd() {
   showToast('Conversación exportada (.md)');
 }
 
+function renderConvMetaBar() {
+  const bar = $('convMetaBar');
+  if (!bar) return;
+  if (!state.messages.length || state.activeView !== 'chat') {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const meta = state.currentConvMeta || {};
+  const firstUser = state.messages.find(m => m.role === 'user');
+  const fallbackTitle = (firstUser ? String(firstUser.content || '') : 'Conversación')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 72) || 'Conversación';
+  const titleEl = $('convMetaTitle');
+  if (titleEl) titleEl.textContent = meta.title || fallbackTitle;
+
+  const projEl = $('convMetaProject');
+  const activeProj = getActiveProjectObj();
+  if (projEl) {
+    if (activeProj) {
+      projEl.style.display = 'inline-flex';
+      projEl.textContent = activeProj.name;
+      projEl.onclick = () => openProjectWorkspace(activeProj.id);
+    } else {
+      projEl.style.display = 'none';
+      projEl.onclick = null;
+    }
+  }
+
+  const dateEl = $('convMetaDate');
+  if (dateEl) {
+    if (state.tempChat) {
+      dateEl.textContent = 'Chat temporal (no guardado)';
+    } else {
+      const upd = formatConvFullDate(meta.updated_at || meta.created_at);
+      const cre = formatConvFullDate(meta.created_at);
+      if (cre && upd && cre !== upd) {
+        dateEl.textContent = `Creada ${cre} · Actualizada ${upd}`;
+      } else if (upd) {
+        dateEl.textContent = upd;
+      } else {
+        dateEl.textContent = 'Hoy';
+      }
+    }
+  }
+  const cntEl = $('convMetaCount');
+  if (cntEl) cntEl.textContent = `${state.messages.length} msgs`;
+
+  const moveSel = $('convMetaProjectSelect');
+  if (moveSel) {
+    const canMove = Boolean(!state.tempChat && state.currentConvId && ((state.projects || []).length > 0 || state.activeProjectId));
+    moveSel.style.display = canMove ? 'inline-block' : 'none';
+    if (canMove) {
+      const curPid = state.activeProjectId || meta.project_id || '';
+      moveSel.innerHTML = `<option value="">Sin proyecto</option>` + (state.projects || []).map(
+        p => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`
+      ).join('');
+      moveSel.value = curPid;
+      moveSel.onchange = async () => {
+        const targetPid = moveSel.value || '';
+        const cid = state.currentConvId;
+        if (!cid) return;
+        moveSel.disabled = true;
+        try {
+          const r = await fetch(`/api/conversations/${encodeURIComponent(cid)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: targetPid }),
+          });
+          const d = await r.json();
+          if (!r.ok) {
+            showToast(d.error || 'No se pudo mover la conversación', 'err');
+            moveSel.value = curPid;
+            return;
+          }
+          state.activeProjectId = targetPid || null;
+          if (state.currentConvMeta) state.currentConvMeta.project_id = targetPid;
+          renderConvMetaBar();
+          await Promise.all([loadProjects(), loadHistoryList()]);
+          const destObj = (state.projects || []).find(p => p.id === targetPid);
+          showToast(destObj ? `Movida a «${destObj.name}»` : 'Movida a conversaciones generales', 'ok');
+        } catch (_) {
+          moveSel.value = curPid;
+          showToast('Error al mover la conversación', 'err');
+        } finally {
+          moveSel.disabled = false;
+        }
+      };
+    }
+  }
+
+  const renBtn = $('convMetaRenameBtn');
+  if (renBtn) {
+    renBtn.style.display = (!state.tempChat && state.currentConvId) ? 'inline-grid' : 'none';
+    renBtn.onclick = () => {
+      if (state.currentConvId) {
+        renameConversation(state.currentConvId, meta.title || fallbackTitle, state.activeProjectId || '');
+      }
+    };
+  }
+}
+
 function renderFeedFromState() {
   const feed = $('feed');
   feed.innerHTML = '';
@@ -1634,11 +1789,13 @@ function renderFeedFromState() {
     feed.innerHTML = renderHeroHtml();
     bindHeroQuickPrompts();
     startHeroTypewriter();
+    renderConvMetaBar();
     updateCtxUsagePill();
     updateScrollBottomBtn();
     return;
   }
   exitEmptyState();
+  renderConvMetaBar();
   state.messages.forEach((m, idx) => {
     const isLast = idx === state.messages.length - 1;
     if (m.role === 'user') {
@@ -2017,7 +2174,15 @@ async function persistCurrentConversation(model) {
     });
     if (r.ok) {
       const d = await r.json();
-      if (d.conversation && d.conversation.id) state.currentConvId = d.conversation.id;
+      if (d.conversation && d.conversation.id) {
+        state.currentConvId = d.conversation.id;
+        state.currentConvMeta = {
+          title: d.conversation.title || title,
+          created_at: d.conversation.created_at || '',
+          updated_at: d.conversation.updated_at || '',
+        };
+        renderConvMetaBar();
+      }
       loadConversations();
       if (state.activeProjectId) {
         state.openProjectFolders[state.activeProjectId] = true;
@@ -2041,6 +2206,10 @@ async function renameConversation(convId, currentTitle, projectId = '') {
     });
     const d = await res.json();
     if (!res.ok) return showToast(d.error || 'No se pudo renombrar la conversación', 'err');
+    if (state.currentConvId === convId && state.currentConvMeta) {
+      state.currentConvMeta.title = clean;
+      renderConvMetaBar();
+    }
     showToast('Conversación renombrada');
     loadConversations();
     if (projectId) {
@@ -2077,14 +2246,35 @@ function renderConversationList() {
     list.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:6px 8px;">${hasSearch ? 'Sin coincidencias por nombre o contenido' : 'Sin conversaciones guardadas'}</div>`;
     return;
   }
+  let lastBucket = '';
   for (const c of items) {
+    const stamp = c.updated_at || c.created_at || '';
+    if (!hasSearch) {
+      const bucket = getConvDateBucket(stamp);
+      if (bucket !== lastBucket) {
+        lastBucket = bucket;
+        const grp = document.createElement('div');
+        grp.className = 'conv-date-group';
+        grp.textContent = bucket;
+        list.appendChild(grp);
+      }
+    }
     const item = document.createElement('div');
     item.className = `history-item ${c.id === state.currentConvId ? 'active' : ''}`;
     const body = document.createElement('div');
     body.className = 'history-body';
+    const shortDate = formatConvShortTime(stamp);
+    const fullDate = formatConvFullDate(stamp);
     const srcBadge = c.match_source === 'rag' ? ' · RAG' : (c.match_source === 'content' ? ' · texto' : '');
     const snippetHtml = c.match_snippet ? `<div class="history-snippet">${escHtml(c.match_snippet)}</div>` : '';
-    body.innerHTML = `<div class="history-title">${escHtml(c.title)}</div><div class="history-meta">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs${srcBadge}</div>${snippetHtml}`;
+    body.title = fullDate ? `${c.title}\n${fullDate}` : c.title;
+    body.innerHTML = `
+      <div class="conv-row-head">
+        <div class="history-title">${escHtml(c.title)}</div>
+        ${shortDate ? `<span class="conv-time-tag" title="${escHtml(fullDate)}">${escHtml(shortDate)}</span>` : ''}
+      </div>
+      <div class="history-meta"><span class="conv-model-dot"></span><span>${escHtml(c.model || 'chat')}</span><span>·</span><span>${c.message_count || 0} msgs${srcBadge}</span></div>
+      ${snippetHtml}`;
     body.onclick = () => openConversation(c.id);
     const acts = document.createElement('div');
     acts.className = 'history-actions';
@@ -2145,6 +2335,11 @@ async function openConversation(convId) {
   const conv = await res.json();
   state.tempChat = false;
   state.currentConvId = conv.id;
+  state.currentConvMeta = {
+    title: conv.title || 'Conversación',
+    created_at: conv.created_at || '',
+    updated_at: conv.updated_at || '',
+  };
   state.activeProjectId = conv.project_id || '';
   state.messages = (conv.messages || []).map(m => ({ ...m, model: m.model || conv.model || state.selectedModel }));
   if (conv.model) state.selectedModel = conv.model;
@@ -2868,6 +3063,9 @@ function connectNotificationStream() {
         refreshConfigOnly();
       }, 120);
     });
+    es.addEventListener('users_updated', () => {
+      scheduleLiveRefresh('users', () => loadUsers(), 140);
+    });
     es.addEventListener('conversations_updated', () => {
       scheduleLiveRefresh('sidebar_convs', () => loadConversations(), 150);
     });
@@ -3349,7 +3547,10 @@ function renderHistoryList() {
     item.className = 'history-item';
     const body = document.createElement('div');
     body.className = 'history-body';
-    body.innerHTML = `<div class="history-title">${escHtml(r.topic)}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
+    const rDate = formatConvShortTime(r.created_at);
+    const rFull = formatConvFullDate(r.created_at);
+    body.title = rFull ? `${r.topic}\n${rFull}` : r.topic;
+    body.innerHTML = `<div class="conv-row-head"><div class="history-title">${escHtml(r.topic)}</div>${rDate ? `<span class="conv-time-tag" title="${escHtml(rFull)}">${escHtml(rDate)}</span>` : ''}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
     body.onclick = async () => {
       const fullRes = await fetch(`/api/research/history/${r.id}`);
       const full = await fullRes.json();
@@ -3526,7 +3727,9 @@ function renderProjectsSidebar() {
         for (const c of cached) {
           const ci = document.createElement('div');
           ci.className = `proj-child-item ${c.id === state.currentConvId ? 'active' : ''}`;
-          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(c.title)}">${escHtml(c.title)}</span><span class="history-actions"><button type="button" class="history-act" title="Renombrar conversación">${ICONS.edit}</button><button type="button" class="history-del" title="Eliminar conversación">${ICONS.trash}</button></span>`;
+          const pDate = formatConvShortTime(c.updated_at || c.created_at);
+          const pFull = formatConvFullDate(c.updated_at || c.created_at);
+          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(pFull ? `${c.title} · ${pFull}` : c.title)}">${escHtml(c.title)}</span>${pDate ? `<span class="proj-child-date" title="${escHtml(pFull)}">${escHtml(pDate)}</span>` : ''}<span class="history-actions"><button type="button" class="history-act" title="Renombrar conversación">${ICONS.edit}</button><button type="button" class="history-del" title="Eliminar conversación">${ICONS.trash}</button></span>`;
           ci.onclick = () => openConversation(c.id);
           ci.querySelector('.history-act').onclick = (e) => {
             e.stopPropagation();
@@ -3624,7 +3827,7 @@ async function openProjectWorkspace(projectId) {
       <div class="item-top" style="align-items:center;">
         <div>
           <div style="font-size:14px;font-weight:500;">${escHtml(c.title)}</div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs · ${escHtml(c.updated_at || '')}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs · ${escHtml(formatConvFullDate(c.updated_at || c.created_at) || c.updated_at || '')}</div>
         </div>
         <button type="button" class="btn btn-sm btn-danger pconv-del">${ICONS.trash}</button>
       </div>`;
@@ -3937,10 +4140,172 @@ async function loadMemory() {
     $('memoryCount').classList.toggle('ok', state.memoryEnabled && state.memoryFacts.length > 0);
     if ($('memEnabledChk')) $('memEnabledChk').checked = state.memoryEnabled;
     renderMemoryView();
+    loadCustomCommandsAndSkills();
   } catch (_) {}
 }
 
+async function loadCustomCommandsAndSkills() {
+  try {
+    const [cmdRes, skRes, ragRes] = await Promise.all([
+      fetch('/api/commands'),
+      fetch('/api/skills'),
+      fetch('/api/rag/stats'),
+    ]);
+    if (cmdRes.ok) {
+      const cd = await cmdRes.json();
+      state.customCommands = cd.commands || [];
+      renderCustomCommandsCard();
+    }
+    if (skRes.ok) {
+      const sd = await skRes.json();
+      renderSkillsCard(sd.skills || []);
+    }
+    if (ragRes.ok) {
+      const rd = await ragRes.json();
+      const isHybrid = rd.mode === 'hybrid_rrf' || (rd.embeddings_total || 0) > 0;
+      const lvl = isHybrid ? 'Nivel 2 · Híbrido (FTS5 + Embeddings)' : 'Nivel 1 · FTS5 BM25';
+      const chunksN = rd.chunks_total ?? rd.chunks ?? 0;
+      const sourcesN = Object.keys(rd.by_source || {}).length;
+      const embN = rd.embeddings_total || 0;
+      const embModel = rd.embed_model || rd.configured_embed_model || '';
+      if ($('ragLevelBadge')) $('ragLevelBadge').textContent = isHybrid ? 'RAG Híbrido' : 'RAG FTS5';
+      if ($('memRagStatsText')) {
+        $('memRagStatsText').textContent = `${lvl} · ${chunksN} fragmentos (${sourcesN} tipos${embN ? `, ${embN} vectores` : ''})${embModel ? ` · Modelo: ${embModel}` : ''}`;
+      }
+      if ($('memRagEmbedInput') && document.activeElement !== $('memRagEmbedInput')) {
+        $('memRagEmbedInput').value = rd.configured_embed_model || rd.embed_model || '';
+      }
+      if ($('memRagUseEmbChk')) {
+        $('memRagUseEmbChk').checked = Boolean(rd.embeddings_enabled || isHybrid);
+      }
+    }
+  } catch (_) {}
+}
+
+function renderCustomCommandsCard() {
+  const list = $('customCommandsList');
+  const badge = $('customCmdCountBadge');
+  const cmds = state.customCommands || [];
+  if (badge) badge.textContent = String(cmds.length);
+  if (!list) return;
+  list.innerHTML = '';
+  if (!cmds.length) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--muted);">Aún no tienes comandos <code>/</code> personalizados. Crea uno abajo para usarlo desde el chat o Telegram.</div>';
+    return;
+  }
+  for (const c of cmds) {
+    const row = document.createElement('div');
+    row.className = 'user-row';
+    row.innerHTML = `
+      <div style="min-width:0;flex:1;">
+        <div style="font-weight:600;font-size:13px;"><code>/${escHtml(c.name)}</code>${c.description ? ` <span style="font-weight:400;color:var(--text-soft);">— ${escHtml(c.description)}</span>` : ''}</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(c.prompt_template || '')}</div>
+      </div>
+      <button type="button" class="btn btn-sm btn-danger cmd-del-btn" title="Eliminar comando">${ICONS.trash}</button>`;
+    row.querySelector('.cmd-del-btn').onclick = async () => {
+      await fetch(`/api/commands/${encodeURIComponent(c.name)}`, { method: 'DELETE' });
+      showToast(`Comando /${c.name} eliminado`);
+      await loadCustomCommandsAndSkills();
+    };
+    list.appendChild(row);
+  }
+}
+
+function renderSkillsCard(skills) {
+  const box = $('skillsListBox');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!skills.length) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--muted);">No hay skills instaladas para este usuario. Puedes instalarlas con <code>llmctl skill install &lt;repo-o-ruta&gt;</code>.</div>';
+    return;
+  }
+  for (const sk of skills) {
+    const row = document.createElement('div');
+    row.className = 'user-row';
+    row.innerHTML = `
+      <div style="min-width:0;flex:1;">
+        <div style="font-weight:600;font-size:13px;">${escHtml(sk.name)}</div>
+        ${sk.description ? `<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escHtml(sk.description)}</div>` : ''}
+      </div>
+      <button type="button" class="btn btn-sm btn-danger sk-del-btn" title="Eliminar skill">${ICONS.trash}</button>`;
+    row.querySelector('.sk-del-btn').onclick = async () => {
+      if (!await uiConfirm(`¿Eliminar la skill «${sk.name}» de este usuario?`, { title: 'Eliminar skill', confirmLabel: 'Eliminar', danger: true })) return;
+      await fetch(`/api/skills/${encodeURIComponent(sk.name)}`, { method: 'DELETE' });
+      showToast(`Skill «${sk.name}» eliminada`);
+      await loadCustomCommandsAndSkills();
+    };
+    box.appendChild(row);
+  }
+}
+
+if ($('saveSlashCmdBtn')) {
+  $('saveSlashCmdBtn').onclick = async () => {
+    const name = ($('newSlashCmdName')?.value || '').trim().replace(/^\/+/, '');
+    const description = ($('newSlashCmdDesc')?.value || '').trim();
+    const prompt_template = ($('newSlashCmdTpl')?.value || '').trim();
+    if (!name || !prompt_template) return showToast('Indica nombre y plantilla del comando /', 'err');
+    const r = await fetch('/api/commands', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, description, prompt_template }),
+    });
+    const d = await r.json();
+    if (!r.ok) return showToast(d.error || 'No se pudo guardar el comando', 'err');
+    if ($('newSlashCmdName')) $('newSlashCmdName').value = '';
+    if ($('newSlashCmdDesc')) $('newSlashCmdDesc').value = '';
+    if ($('newSlashCmdTpl')) $('newSlashCmdTpl').value = '';
+    showToast(`Comando /${d.command.name} guardado`, 'ok');
+    await loadCustomCommandsAndSkills();
+  };
+}
+if ($('memRagReindexBtn')) {
+  $('memRagReindexBtn').onclick = async () => {
+    const btn = $('memRagReindexBtn');
+    const useEmb = Boolean($('memRagUseEmbChk')?.checked);
+    const embedModel = ($('memRagEmbedInput')?.value || '').trim();
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/rag/reindex', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ embeddings: useEmb, embed_model: embedModel }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        showToast(`Índice RAG reindexado (${d.total_chunks ?? 0} fragmentos)`, 'ok');
+      } else {
+        showToast('No se pudo reindexar el RAG', 'err');
+      }
+      await loadCustomCommandsAndSkills();
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
 function renderMemoryView() {
+  const ownerBadge = $('memOwnerBadge');
+  const scopeBadge = $('memShareScopeBadge');
+  const au = state.activeUser || { id: 'default', username: 'principal', display_name: 'Usuario principal' };
+  if (ownerBadge) {
+    ownerBadge.textContent = `Propietario: ${au.display_name || au.username} (@${au.username || au.id}) · Privada`;
+  }
+  if (scopeBadge) {
+    const link = state.nodeLink;
+    const share = (au.node_sharing || state.nodeSharing || {});
+    const scopes = Array.isArray(share.scopes) ? share.scopes : [];
+    const userNodes = Array.isArray(au.nodes) ? au.nodes : (state.nodes || []);
+    if (link && link.enabled) {
+      scopeBadge.textContent = `Nodo @${link.slug || link.node_name} → central (${link.central_user || 'default'})`;
+    } else if (share.mode && share.mode !== 'none' && scopes.includes('memory') && userNodes.length) {
+      const names = userNodes.slice(0, 3).map(n => `@${n.slug || n.name}`).join(', ');
+      scopeBadge.textContent = `Sincroniza memoria con: ${names}${userNodes.length > 3 ? ` +${userNodes.length - 3}` : ''}`;
+    } else if (userNodes.length) {
+      scopeBadge.textContent = `Solo en este servidor · ${userNodes.length} nodo(s) vinculados sin compartir memoria`;
+    } else {
+      scopeBadge.textContent = 'Solo en este usuario · Aislada de otros usuarios';
+    }
+  }
   const box = $('memFactList');
   if (!box) return;
   box.innerHTML = '';
@@ -3974,12 +4339,65 @@ function fmtBytes(n) {
   return `${(v / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
+async function loadAuthSessions() {
+  const list = $('authSessionsList');
+  const revBtn = $('revokeOtherSessionsBtn');
+  if (!list) return;
+  try {
+    const res = await fetch('/api/auth/sessions');
+    if (!res.ok) {
+      list.textContent = 'No se pudieron consultar las sesiones activas.';
+      if (revBtn) revBtn.style.display = 'none';
+      return;
+    }
+    const d = await res.json();
+    const sessions = d.sessions || [];
+    if (!sessions.length) {
+      list.textContent = 'No hay sesiones persistentes activas (modo acceso local sin contraseña o sin sesiones guardadas).';
+      if (revBtn) revBtn.style.display = 'none';
+      return;
+    }
+    const othersCount = sessions.filter(s => !s.current).length;
+    if (revBtn) {
+      revBtn.style.display = othersCount > 0 ? 'inline-flex' : 'none';
+      revBtn.onclick = async () => {
+        if (!await uiConfirm(`¿Cerrar las otras ${othersCount} sesión(es) activas en otros navegadores o dispositivos?`, { title: 'Cerrar otras sesiones', confirmLabel: 'Cerrar sesiones', danger: true })) return;
+        const rr = await fetch('/api/auth/sessions/revoke-others', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (rr.ok) {
+          const rd = await rr.json();
+          showToast(`Se cerraron ${rd.revoked || 0} sesión(es)`);
+          await loadAuthSessions();
+        }
+      };
+    }
+    list.innerHTML = '';
+    for (const s of sessions) {
+      const row = document.createElement('div');
+      row.className = 'priv-row';
+      const created = formatConvFullDate(s.created_at) || String(s.created_at || '');
+      const expires = formatConvFullDate(s.expires_at) || String(s.expires_at || '');
+      row.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px;">
+            <span>Sesión <code>${escHtml(s.id || 'web')}</code></span>
+            ${s.current ? '<span class="tag-soft ok">Sesión actual</span>' : '<span class="tag-soft">Otro dispositivo</span>'}
+          </div>
+          <div class="priv-path">Iniciada: ${escHtml(created || '—')} · Expira: ${escHtml(expires || '—')}</div>
+        </div>`;
+      list.appendChild(row);
+    }
+  } catch (_) {
+    list.textContent = 'Sin información de sesiones.';
+  }
+}
+
 async function loadPrivacy() {
   try {
     const res = await fetch('/api/privacy/inventory');
     if (!res.ok) return;
     const inv = await res.json();
     renderPrivacyView(inv);
+    loadAuthSessions();
   } catch (_) {}
 }
 
@@ -4124,6 +4542,8 @@ async function loadNodes() {
     const d = await r.json();
     state.nodes = d.nodes || [];
     state.nodeHierarchy = d.node_hierarchy || [];
+    state.centralNodesOverview = d.central_nodes_overview || [];
+    state.nodeSyncState = d.sync_state || null;
     state.nodeSharing = d.node_sharing || null;
     state.nodeLink = d.node_link || null;
     state.centralStatus = d.central_status || null;
@@ -4137,35 +4557,110 @@ async function loadNodes() {
     renderNodeHierarchy();
     renderNodeSharingPolicy();
     renderNodes();
+    loadSshSessions();
   } catch (_) {}
+}
+
+async function loadSshSessions() {
+  const card = $('sshSessionsCard');
+  const list = $('sshSessionsList');
+  const badge = $('sshSessionsCountBadge');
+  if (!card || !list) return;
+  try {
+    const r = await fetch('/api/ssh');
+    if (r.status === 403 || r.status === 401) {
+      card.style.display = 'none';
+      return;
+    }
+    if (!r.ok) return;
+    card.style.display = '';
+    const d = await r.json();
+    const conns = d.connections || [];
+    if (badge) badge.textContent = String(conns.length);
+    list.innerHTML = '';
+    if (!conns.length) {
+      list.innerHTML = '<div style="font-size:12px;color:var(--muted);">No hay túneles ni conexiones SSH salientes activas en este equipo.</div>';
+      return;
+    }
+    for (const c of conns) {
+      const row = document.createElement('div');
+      row.className = 'user-row';
+      const fwdTxt = (c.forwards || []).length ? ` · ${c.forwards.join(', ')}` : '';
+      const kindLabel = c.kind === 'bridge' ? 'Puente -R' : (c.kind === 'tunnel' ? 'Túnel' : 'Cliente');
+      row.innerHTML = `
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="tag-soft ${c.is_tunnel ? 'ok' : ''}">${escHtml(kindLabel)}</span>
+            <strong style="font-size:12.5px;">${escHtml(c.target || '-')}</strong>
+            <span style="font-size:11px;color:var(--muted);">PID ${escHtml(String(c.pid))} · ${escHtml(c.elapsed || '-')}</span>
+          </div>
+          ${fwdTxt ? `<div style="font-size:11px;color:var(--text-soft);font-family:var(--font-mono);margin-top:3px;">${escHtml(fwdTxt.slice(3))}</div>` : ''}
+        </div>
+        ${c.is_current_session
+          ? '<span class="tag-soft">Sesión actual</span>'
+          : '<button type="button" class="btn btn-sm btn-danger ssh-close-btn">Cerrar</button>'}`;
+      const closeBtn = row.querySelector('.ssh-close-btn');
+      if (closeBtn) {
+        closeBtn.onclick = async () => {
+          if (!(await uiConfirm(`¿Cerrar la conexión SSH PID ${c.pid} (${c.target})?`, { title: 'Cerrar túnel SSH', confirmLabel: 'Cerrar', danger: true }))) return;
+          const delR = await fetch(`/api/ssh/${encodeURIComponent(c.pid)}`, { method: 'DELETE' });
+          const delD = await delR.json();
+          if (!delR.ok || !delD.ok) {
+            return showToast(delD.error || 'No se pudo cerrar el túnel SSH', 'err');
+          }
+          showToast(`Conexión SSH PID ${c.pid} cerrada`, 'ok');
+          await loadSshSessions();
+        };
+      }
+      list.appendChild(row);
+    }
+  } catch (_) {}
+}
+if ($('refreshSshSessionsBtn')) {
+  $('refreshSshSessionsBtn').onclick = () => { loadSshSessions(); showToast('Túneles SSH actualizados'); };
 }
 
 function renderNodeLinkStatus() {
   const link = state.nodeLink;
   const st = state.centralStatus || {};
   const counts = state.localDataCounts || {};
+  const syncSt = state.nodeSyncState || {};
   const sbBadge = $('sidebarNodeBadge');
   const roleBadge = $('thisDeviceRoleBadge');
   const linkedBox = $('nodeLinkedStatusBox');
   const unlinkedBox = $('nodeUnlinkedBox');
   const summaryEl = $('nodeLinkedSummary');
+  const syncLineEl = $('nodeSyncStatusLine');
   const dataEl = $('nodeLocalDataSummary');
   const openLink = $('openCentralServerLink');
+  const autoBadge = $('nodeAutoSyncBadge');
+  const autoText = $('nodeSyncOverviewText');
 
   if (link && link.enabled) {
     const isOnline = st.online === true;
+    const lastSyncFmt = formatConvShortTime(link.last_sync_at || syncSt.last_sync_at);
+    const syncOk = link.last_sync_status === 'synced';
     if (sbBadge) {
       const centralDisp = String(link.central_url || '').replace(/^https?:\/\//, '');
       sbBadge.style.display = 'block';
       sbBadge.style.borderColor = isOnline ? 'rgba(16,185,129,0.5)' : 'rgba(245,158,11,0.5)';
       sbBadge.style.background = isOnline ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)';
-      sbBadge.innerHTML = `<div style="font-weight:600;display:flex;align-items:center;gap:6px;"><span class="status-dot ${isOnline ? 'loaded' : 'warn'}"></span><span>NODO · @${escHtml(link.slug || link.node_name)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isOnline ? 'Central:' : 'Sin conexión:'} ${escHtml(centralDisp || 'servidor central')}</div>`;
+      sbBadge.innerHTML = `<div style="font-weight:600;display:flex;align-items:center;gap:6px;"><span class="status-dot ${isOnline ? 'loaded' : 'warn'}"></span><span>NODO · @${escHtml(link.slug || link.node_name)}</span></div><div style="font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isOnline ? (lastSyncFmt ? `Sync ${lastSyncFmt}` : `Central: ${escHtml(centralDisp)}`) : `Sin conexión: ${escHtml(centralDisp || 'servidor central')}`}</div>`;
     }
     if (roleBadge) {
       roleBadge.className = `tag-soft ${isOnline ? 'ok' : 'warn'}`;
       roleBadge.textContent = isOnline
         ? `NODO @${link.slug || link.node_name} · Conectado`
         : `NODO @${link.slug || link.node_name} · Central sin conexión`;
+    }
+    if (autoBadge) {
+      autoBadge.className = `tag-soft ${link.auto_sync ? (syncOk ? 'ok' : '') : 'warn'}`;
+      autoBadge.textContent = link.auto_sync
+        ? (lastSyncFmt ? `Auto-sync activa · ${lastSyncFmt}` : 'Auto-sync activa')
+        : 'Auto-sync pausada';
+    }
+    if (autoText) {
+      autoText.textContent = `Este nodo se anuncia y sincroniza automáticamente con ${link.central_url} (usuario: ${link.central_user || 'default'}).`;
     }
     if (linkedBox) linkedBox.style.display = 'block';
     if (unlinkedBox) unlinkedBox.style.display = 'none';
@@ -4174,9 +4669,15 @@ function renderNodeLinkStatus() {
       const regNote = st.registered_on_central === true
         ? ' · <span style="color:var(--ok,#10b981);">Registrado en el servidor central</span>'
         : (st.registered_on_central === false
-          ? ' · <span style="color:var(--warn,#f59e0b);">Aún no registrado en el central</span>'
+          ? ' · <span style="color:var(--warn,#f59e0b);">Pendiente de registro en central</span>'
           : '');
-      summaryEl.innerHTML = `Este equipo actúa como <strong>Nodo híbrido</strong> (<code>@${escHtml(link.slug || link.node_name)}</code>) conectado al servidor central <code>${escHtml(link.central_url)}</code>${regNote}.`;
+      summaryEl.innerHTML = `Este equipo actúa como <strong>Nodo híbrido</strong> (<code>@${escHtml(link.slug || link.node_name)}</code>) conectado al servidor central <code>${escHtml(link.central_url)}</code> (usuario: <code>${escHtml(link.central_user || 'default')}</code>)${regNote}.`;
+    }
+    if (syncLineEl) {
+      const hb = formatConvFullDate(link.last_heartbeat_at);
+      const ls = formatConvFullDate(link.last_sync_at);
+      const errTxt = link.last_sync_error ? ` · <span style="color:var(--warn);">${escHtml(link.last_sync_error)}</span>` : '';
+      syncLineEl.innerHTML = `Sincronización automática: <strong>${link.auto_sync ? `ON (cada ${link.sync_interval_s || 30}s)` : 'OFF'}</strong>${ls ? ` · Última sync: ${escHtml(ls)}` : ''}${hb ? ` · Último latido: ${escHtml(hb)}` : ''}${errTxt}`;
     }
     const errBox = $('nodeLinkErrorBox');
     if (errBox) {
@@ -4190,7 +4691,7 @@ function renderNodeLinkStatus() {
         const sugBtn = $('applySuggestedCentralUrlBtn');
         if (sugBtn && sug) {
           sugBtn.onclick = async () => {
-            await saveNodeLinkFields(link.node_name, sug, link.central_ssh || '');
+            await saveNodeLinkFields(link.node_name, sug, link.central_ssh || '', link.central_user || 'default', link.auto_sync !== false);
           };
         }
       } else {
@@ -4207,14 +4708,22 @@ function renderNodeLinkStatus() {
       const cCmd = Number(counts.slash_commands || 0);
       const totalLocal = cConv + cProj + cMem + cSch + cMcp + cCmd;
       dataEl.textContent = totalLocal > 0
-        ? `Datos locales en este nodo listos para transferir: ${cConv} chats · ${cProj} proyectos · ${cMem} recuerdos · ${cSch} tareas · ${cCmd} comandos / · ${cMcp} MCPs.`
+        ? `Datos locales en este nodo listos para sincronizar/transferir: ${cConv} chats · ${cProj} proyectos · ${cMem} recuerdos · ${cSch} tareas · ${cCmd} comandos / · ${cMcp} MCPs.`
         : 'Este nodo no tiene datos locales pendientes de transferir.';
     }
   } else {
+    const onlineCnt = (state.nodes || []).filter(n => n.enabled && n.last_status === 'online').length;
     if (sbBadge) sbBadge.style.display = 'none';
     if (roleBadge) {
-      roleBadge.className = 'tag-soft';
-      roleBadge.textContent = 'Servidor central / independiente';
+      roleBadge.className = 'tag-soft ok';
+      roleBadge.textContent = 'Servidor central';
+    }
+    if (autoBadge) {
+      autoBadge.className = `tag-soft ${onlineCnt > 0 ? 'ok' : ''}`;
+      autoBadge.textContent = `${onlineCnt}/${(state.nodes || []).length} nodos hijos online · Sync activa`;
+    }
+    if (autoText) {
+      autoText.textContent = 'Este equipo actúa como servidor central. Los nodos hijos vinculados se registran aquí automáticamente y sincronizan modelos y datos del usuario correspondiente en segundo plano.';
     }
     if (linkedBox) linkedBox.style.display = 'none';
     if (unlinkedBox) unlinkedBox.style.display = 'block';
@@ -4335,7 +4844,7 @@ if ($('detectConnectInfoBtn')) {
   };
 }
 
-async function saveNodeLinkFields(node_name, central_url, central_ssh, btnEl) {
+async function saveNodeLinkFields(node_name, central_url, central_ssh, central_user = 'default', auto_sync = true, btnEl = null, central_api_key = '') {
   if (!node_name || !central_url) {
     showToast('Indica el alias de este nodo y la URL del servidor central', 'err');
     return false;
@@ -4343,10 +4852,12 @@ async function saveNodeLinkFields(node_name, central_url, central_ssh, btnEl) {
   const prevTxt = btnEl ? btnEl.textContent : '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Guardando...'; }
   try {
+    const payload = { node_name, central_url, central_ssh, central_user: central_user || 'default', auto_sync: Boolean(auto_sync) };
+    if (central_api_key) payload.central_api_key = central_api_key;
     const r = await fetch('/api/node-link', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ node_name, central_url, central_ssh }),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     if (!r.ok) {
@@ -4356,9 +4867,10 @@ async function saveNodeLinkFields(node_name, central_url, central_ssh, btnEl) {
     const editPanel = $('nodeEditLinkPanel');
     if (editPanel) editPanel.style.display = 'none';
     await loadNodes();
+    const autoReg = d.registration && d.registration.ok;
     showToast(
       d.central_status?.online
-        ? `Vinculado como nodo @${d.node_link.slug} (conectado al central)`
+        ? `Vinculado como nodo @${d.node_link.slug}${autoReg ? ' y registrado automáticamente en el central' : ' (conectado al central)'}`
         : `Vínculo actualizado como nodo @${d.node_link.slug} (revisa el aviso de conexión)`,
       d.central_status?.online ? 'ok' : 'warn'
     );
@@ -4371,6 +4883,31 @@ async function saveNodeLinkFields(node_name, central_url, central_ssh, btnEl) {
   }
 }
 
+if ($('syncNodesNowBtn')) {
+  $('syncNodesNowBtn').onclick = async () => {
+    const btn = $('syncNodesNowBtn');
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = 'Sincronizando...';
+    try {
+      const r = await fetch('/api/nodes/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      if (!r.ok || d.ok === false) {
+        showToast(d.error || 'No se pudo completar la sincronización', 'err');
+      } else if (d.mode === 'central') {
+        showToast(`Comprobación y sincronización completada (${d.checked || 0} nodos hijos)`, 'ok');
+      } else {
+        showToast(`Sincronizado con el servidor central${d.pushed ? ' · enviados' : ''}${d.pulled ? ' · recibidos' : ''}`, 'ok');
+      }
+      await Promise.all([loadNodes(), refreshConfigOnly(), loadConversations(), loadProjects()]);
+    } catch (_) {
+      showToast('Error de red al sincronizar', 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  };
+}
 if ($('sidebarNodeBadge')) {
   $('sidebarNodeBadge').onclick = () => switchView('nodes');
 }
@@ -4379,7 +4916,10 @@ if ($('saveNodeLinkBtn')) {
     const node_name = ($('nodeLinkNameInput')?.value || '').trim();
     const central_url = ($('nodeLinkCentralUrlInput')?.value || '').trim();
     const central_ssh = ($('nodeLinkCentralSshInput')?.value || '').trim();
-    await saveNodeLinkFields(node_name, central_url, central_ssh, $('saveNodeLinkBtn'));
+    const central_user = ($('nodeLinkCentralUserInput')?.value || 'default').trim() || 'default';
+    const central_api_key = ($('nodeLinkCentralKeyInput')?.value || '').trim();
+    const auto_sync = $('nodeLinkAutoSyncChk') ? Boolean($('nodeLinkAutoSyncChk').checked) : true;
+    await saveNodeLinkFields(node_name, central_url, central_ssh, central_user, auto_sync, $('saveNodeLinkBtn'), central_api_key);
   };
 }
 if ($('editNodeLinkBtn')) {
@@ -4391,7 +4931,13 @@ if ($('editNodeLinkBtn')) {
     if (willShow) {
       if ($('nodeEditNameInput')) $('nodeEditNameInput').value = link.node_name || '';
       if ($('nodeEditCentralUrlInput')) $('nodeEditCentralUrlInput').value = link.central_url || '';
+      if ($('nodeEditCentralUserInput')) $('nodeEditCentralUserInput').value = link.central_user || 'default';
       if ($('nodeEditCentralSshInput')) $('nodeEditCentralSshInput').value = link.central_ssh || '';
+      if ($('nodeEditCentralKeyInput')) {
+        $('nodeEditCentralKeyInput').value = '';
+        $('nodeEditCentralKeyInput').placeholder = link.has_central_api_key ? 'Clave guardada (vacío conserva)' : 'Vacío si no exige autenticación';
+      }
+      if ($('nodeEditAutoSyncChk')) $('nodeEditAutoSyncChk').checked = link.auto_sync !== false;
     }
     panel.style.display = willShow ? 'block' : 'none';
   };
@@ -4406,13 +4952,16 @@ if ($('saveEditNodeLinkBtn')) {
   $('saveEditNodeLinkBtn').onclick = async () => {
     const node_name = ($('nodeEditNameInput')?.value || '').trim();
     const central_url = ($('nodeEditCentralUrlInput')?.value || '').trim();
+    const central_user = ($('nodeEditCentralUserInput')?.value || 'default').trim() || 'default';
     const central_ssh = ($('nodeEditCentralSshInput')?.value || '').trim();
-    await saveNodeLinkFields(node_name, central_url, central_ssh, $('saveEditNodeLinkBtn'));
+    const central_api_key = ($('nodeEditCentralKeyInput')?.value || '').trim();
+    const auto_sync = $('nodeEditAutoSyncChk') ? Boolean($('nodeEditAutoSyncChk').checked) : true;
+    await saveNodeLinkFields(node_name, central_url, central_ssh, central_user, auto_sync, $('saveEditNodeLinkBtn'), central_api_key);
   };
 }
 if ($('unlinkNodeBtn')) {
   $('unlinkNodeBtn').onclick = async () => {
-    if (!(await uiConfirm('Desvincular nodo', '¿Desvincular este equipo del servidor central? Volverá a mostrarse como equipo independiente.', 'Desvincular'))) return;
+    if (!(await uiConfirm('¿Desvincular este equipo del servidor central? Volverá a mostrarse como equipo independiente.', { title: 'Desvincular nodo', confirmLabel: 'Desvincular', danger: true }))) return;
     await fetch('/api/node-link', { method: 'DELETE' });
     await loadNodes();
     showToast('Equipo desvinculado del servidor central');
@@ -4437,7 +4986,7 @@ if ($('confirmTransferNodeDataBtn')) {
     const msg = purge_local
       ? 'Se transferirán todas las BBDD y JSON locales al servidor central y después se limpiará la copia local en este nodo. ¿Continuar?'
       : 'Se empaquetarán y transferirán todas las BBDD y JSON locales de este nodo al servidor central (conservando copia local). ¿Continuar?';
-    if (!(await uiConfirm('Transferir datos al servidor central', msg, 'Transferir'))) return;
+    if (!(await uiConfirm(msg, { title: 'Transferir datos al servidor central', confirmLabel: 'Transferir' }))) return;
     const btn = $('confirmTransferNodeDataBtn');
     const out = $('nodeTransferResult');
     btn.disabled = true; btn.textContent = 'Transfiriendo...';
@@ -4584,8 +5133,25 @@ function renderNodes() {
   const box = $('nodesList');
   if (!box) return;
   box.innerHTML = '';
+  const overviewBox = $('centralNodesOverviewBox');
+  const activeUid = (state.activeUser && state.activeUser.id) || 'default';
+  const otherUserNodes = (state.centralNodesOverview || []).filter(n => n.owner_user_id && n.owner_user_id !== activeUid);
+  if (overviewBox) {
+    if (otherUserNodes.length) {
+      overviewBox.style.display = 'block';
+      overviewBox.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:8px;">Otros nodos hijos registrados en este servidor central (${otherUserNodes.length} de otros usuarios — solo estado, datos privados aislados)</div>`
+        + otherUserNodes.map(on => {
+          const stCls = on.last_status === 'online' ? 'ok' : (on.last_status === 'offline' ? 'warn' : '');
+          const seen = formatConvShortTime(on.last_seen_at);
+          return `<div class="node-tree-line" style="padding:4px 0;"><strong>${escHtml(on.name)}</strong><span class="tool-badge">@${escHtml(on.slug)}</span><span class="tag-soft">Usuario: ${escHtml(on.owner_display_name || on.owner_user_id)}</span><span class="tag-soft ${stCls}">${on.last_status === 'online' ? `Online · ${on.model_count || 0} modelos` : 'Offline'}</span>${seen ? `<span style="font-size:11px;color:var(--muted);">Visto ${escHtml(seen)}</span>` : ''}</div>`;
+        }).join('');
+    } else {
+      overviewBox.style.display = 'none';
+      overviewBox.innerHTML = '';
+    }
+  }
   if (!state.nodes.length) {
-    box.innerHTML = '<div class="card" style="text-align:center;color:var(--muted);font-size:13px;">Aún no hay nodos híbridos registrados. Añade tu portátil o PC con GPU arriba para correr modelos pesados en local guardando todo en este servidor.</div>';
+    box.innerHTML = '<div style="text-align:center;color:var(--muted);font-size:12.5px;padding:10px 8px;">Aún no hay nodos hijos conectados en este usuario. Vincula un equipo secundario con <code>llmctl node link</code> o añádelo abajo en «Conectar o registrar un nodo hijo».</div>';
     return;
   }
   const byId = new Map(state.nodes.map(x => [x.id, x]));
@@ -4600,7 +5166,17 @@ function renderNodes() {
     const parentNode = n.parent_node_id ? byId.get(n.parent_node_id) : null;
     const parentBadge = parentNode
       ? `<span class="tag-soft" title="Sub-nodo conectado a través de otro nodo">Sub-nodo de @${escHtml(parentNode.slug)}</span>`
-      : '<span class="tag-soft">Raíz (central)</span>';
+      : '<span class="tag-soft">Hijo del central</span>';
+    const autoBadge = n.auto_registered ? '<span class="tag-soft ok">Auto-registrado</span>' : '';
+    const seenLabel = formatConvShortTime(n.last_seen_at);
+    const syncLabel = formatConvShortTime(n.last_sync_at);
+    const metaParts = [
+      escHtml(n.api_url),
+      n.ssh_target ? `SSH: ${escHtml(n.ssh_target)}` : '',
+      n.node_version ? `v${escHtml(n.node_version)}` : '',
+      seenLabel ? `Visto: ${escHtml(seenLabel)}` : '',
+      syncLabel ? `Sync: ${escHtml(syncLabel)}` : '',
+    ].filter(Boolean).join(' · ');
     const modelsHtml = (n.models && n.models.length)
       ? `<div class="tool-list">${n.models.map(m => `<span class="tool-badge">${escHtml(m)}@${escHtml(n.slug)}</span>`).join('')}</div>`
       : '';
@@ -4617,6 +5193,7 @@ function renderNodes() {
           <strong>${escHtml(n.name)}</strong>
           <span class="tool-badge">@${escHtml(n.slug)}</span>
           ${parentBadge}
+          ${autoBadge}
           ${statusBadge}
         </div>
         <div class="item-row-actions">
@@ -4629,7 +5206,7 @@ function renderNodes() {
           <button type="button" class="btn btn-sm btn-danger node-del-btn" title="Eliminar">${ICONS.trash}</button>
         </div>
       </div>
-      <div class="item-row-sub">${escHtml(n.api_url)}${n.ssh_target ? ` · SSH: ${escHtml(n.ssh_target)}` : ''}</div>
+      <div class="item-row-sub">${metaParts}</div>
       ${n.last_error ? formatErrorBoxHtml(n.last_error) : ''}
       ${modelsHtml}
       <div class="mcp-edit-panel node-edit-panel" style="display:none;margin-top:10px;">
@@ -4640,6 +5217,7 @@ function renderNodes() {
           <div class="field"><label>API Key (opcional · vacío conserva actual)</label><input class="clean-input node-ed-key" type="password" placeholder="${n.has_api_key ? 'Clave guardada (vacío conserva)' : 'Sin clave (opcional)'}" /></div>
           <div class="field"><label>SSH (opcional)</label><input class="clean-input node-ed-ssh" value="${escHtml(n.ssh_target || '')}" placeholder="ej: <usuario>@<nodo>" /></div>
         </div>
+        <label class="chk-label" style="margin-top:6px;"><input type="checkbox" class="node-ed-subnodes" ${n.can_host_subnodes !== false ? 'checked' : ''} /><span>Permitir alojar sub-nodos bajo este nodo</span></label>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
           <button type="button" class="btn btn-sm node-ed-cancel">Cancelar</button>
           <button type="button" class="btn btn-sm btn-primary node-ed-save">Guardar cambios</button>
@@ -4660,6 +5238,7 @@ function renderNodes() {
         name: row.querySelector('.node-ed-name').value.trim(),
         api_url: row.querySelector('.node-ed-url').value.trim(),
         parent_node_id: row.querySelector('.node-ed-parent')?.value || '',
+        can_host_subnodes: Boolean(row.querySelector('.node-ed-subnodes')?.checked),
         ssh_target: row.querySelector('.node-ed-ssh').value.trim(),
         auto_test: true,
       };
@@ -4832,8 +5411,13 @@ async function loadUsers() {
     state.users = d.users || [];
     state.activeUser = d.active_user || null;
     state.deviceRole = d.device_role || 'central';
-    const uname = (state.activeUser && (state.activeUser.display_name || state.activeUser.username)) || 'Usuario';
-    if ($('sidebarUserLabel')) $('sidebarUserLabel').textContent = (state.deviceRole === 'node' || state.users.length > 1) ? uname : 'Usuario';
+    const uname = (state.activeUser && (state.activeUser.display_name || state.activeUser.username)) || 'Ajustes';
+    if ($('sidebarUserLabel')) $('sidebarUserLabel').textContent = (state.deviceRole === 'node' || state.users.length > 1) ? `Ajustes · ${uname}` : 'Ajustes';
+    if ($('hubActiveUserChip')) {
+      $('hubActiveUserChip').textContent = state.deviceRole === 'node'
+        ? `Nodo: ${uname}`
+        : `Espacio activo: ${uname}`;
+    }
     if ($('usersNavCount')) $('usersNavCount').textContent = String(state.users.length || 1);
     if ($('accountActiveBadge')) {
       $('accountActiveBadge').textContent = state.deviceRole === 'node'
@@ -4862,27 +5446,56 @@ function renderUsersView() {
   if (!list) return;
   list.innerHTML = '';
   const activeId = (state.activeUser && state.activeUser.id) || 'default';
+  const sharingLabels = {
+    none: 'Nodos privados (sin compartir)',
+    all: 'Comparte con todos sus nodos',
+    selected: 'Comparte con nodos seleccionados',
+  };
   for (const u of state.users) {
     const isAct = u.id === activeId;
     const row = document.createElement('div');
     row.className = `user-row ${isAct ? 'is-active' : ''}`;
     const roleLabel = u.role === 'node' ? 'Nodo secundario' : (u.role === 'admin' ? 'Admin' : 'Miembro');
+    const st = u.stats || {};
+    const shareMode = (u.node_sharing && u.node_sharing.mode) || 'none';
+    const initials = String(u.display_name || u.username || 'U').trim().slice(0, 2);
+    const uNodes = Array.isArray(u.nodes) ? u.nodes : [];
+    const nodesChipsHtml = uNodes.length
+      ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+          <span style="font-size:11px;color:var(--muted);">Nodos vinculados:</span>
+          ${uNodes.map(n => `<button type="button" class="user-stat-chip user-node-jump-btn" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--bg-surface);" title="${escHtml(n.api_url || '')}"><span class="status-dot ${n.status === 'online' ? 'loaded' : 'warn'}"></span><span>@${escHtml(n.slug || n.name)}</span><span style="color:var(--muted);">${n.status === 'online' ? 'Online' : 'Offline'}</span></button>`).join('')}
+        </div>`
+      : '';
     row.innerHTML = `
-      <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong>${escHtml(u.display_name || u.username)}</strong>
-          <span class="tool-badge">@${escHtml(u.username)}</span>
-          <span class="tag-soft ${u.role === 'admin' || u.role === 'node' ? 'ok' : ''}">${roleLabel}</span>
-          ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
-        </div>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">
-          Espacio privado aislado · Compartición entre sus nodos: <strong>${escHtml((u.node_sharing && u.node_sharing.mode) || 'none')}</strong>
+      <div class="user-row-main">
+        <div class="user-avatar">${escHtml(initials)}</div>
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong>${escHtml(u.display_name || u.username)}</strong>
+            <span class="tool-badge">@${escHtml(u.username)}</span>
+            <span class="tag-soft ${u.role === 'admin' || u.role === 'node' ? 'ok' : ''}">${roleLabel}</span>
+            ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
+          </div>
+          <div class="user-stats-strip">
+            <span class="user-stat-chip">${st.conversations ?? 0} chats</span>
+            <span class="user-stat-chip">${st.projects ?? 0} proyectos</span>
+            <span class="user-stat-chip">${st.memory_facts ?? 0} recuerdos</span>
+            <span class="user-stat-chip">${st.nodes ?? 0} nodos${st.online_nodes ? ` (${st.online_nodes} online)` : ''}</span>
+            <span class="user-stat-chip">${st.mcps ?? 0} MCPs</span>
+          </div>
+          ${nodesChipsHtml}
+          <div style="font-size:11px;color:var(--muted);margin-top:5px;">
+            Bóveda privada: <code>${escHtml(u.storage_scope || 'espacio aislado')}</code> · ${escHtml(sharingLabels[shareMode] || shareMode)}
+          </div>
         </div>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         ${!isAct ? '<button type="button" class="btn btn-sm btn-primary user-switch-btn">Cambiar a este usuario</button>' : ''}
         ${u.id !== 'default' ? `<button type="button" class="btn btn-sm btn-danger user-del-btn" title="Eliminar usuario">${ICONS.trash}</button>` : ''}
       </div>`;
+    row.querySelectorAll('.user-node-jump-btn').forEach(btn => {
+      btn.onclick = () => switchView('nodes');
+    });
     const swBtn = row.querySelector('.user-switch-btn');
     if (swBtn) {
       swBtn.onclick = async () => {
@@ -4895,10 +5508,16 @@ function renderUsersView() {
         showToast(`Espacio cambiado a ${u.display_name || u.username} (datos aislados)`, 'ok');
         state.messages = [];
         state.currentConvId = null;
+        state.currentConvMeta = null;
+        state.activeProjectId = '';
+        state.projectConvsCache = {};
+        renderConvMetaBar();
         await Promise.all([
           loadUsers(),
           loadProjects(),
           loadConversations(),
+          loadHistory(),
+          loadCustomCommands(),
           loadSchedules(),
           loadMcps(),
           loadNodes(),
@@ -5256,14 +5875,6 @@ window.addEventListener('resize', () => {
   if (!isMobileViewport()) $('sbBackdrop').classList.remove('open');
 });
 
-if ($('toggleNotifFormBtn')) {
-  $('toggleNotifFormBtn').onclick = () => {
-    const box = $('notifFormBody');
-    const open = box.style.display === 'none';
-    box.style.display = open ? 'block' : 'none';
-    $('toggleNotifFormBtn').textContent = open ? 'Ocultar' : 'Configurar';
-  };
-}
 if ($('notifBellBtn')) {
   $('notifBellBtn').onclick = (e) => {
     e.stopPropagation();
@@ -6464,7 +7075,7 @@ async function runLlmctlUpdate(scope) {
   const label = scope === 'nodes'
     ? '¿Propagar la última versión de llmctl por SSH a todos tus nodos híbridos activos?'
     : '¿Actualizar llmctl en este equipo y reiniciar el servicio?';
-  if (!(await uiConfirm('Actualizar llmctl', label, 'Actualizar'))) return;
+  if (!(await uiConfirm(label, { title: 'Actualizar llmctl', confirmLabel: 'Actualizar' }))) return;
   const box = $('updateResultBox');
   if (box) {
     box.style.display = 'block';

@@ -79,10 +79,10 @@
         </span>
         <span class="count-pill" id="mcpCount">0</span>
       </button>
-      <button class="nav-btn nav-btn-user" id="navAccount" data-view="account" title="Perfil, memoria, modelos y sistema y red">
+      <button class="nav-btn nav-btn-user" id="navAccount" data-view="account" title="Ajustes: cuenta, usuarios, memoria, modelos y red de nodos">
         <span class="nav-btn-left">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          <span id="sidebarUserLabel">Usuario</span>
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span id="sidebarUserLabel">Ajustes</span>
         </span>
         <span class="count-pill" id="usersNavCount">1</span>
       </button>
@@ -211,31 +211,34 @@
       <div class="top-activity-bar" id="topActivityBar" role="progressbar" aria-label="Actividad en curso" aria-hidden="true"></div>
     </header>
 
-    <!-- USUARIO HUB BAR (visible in account, memory, models, nodes, notifications, privacy, health) -->
-    <div class="user-hub-bar" id="userHubBar" style="display:none;" role="navigation" aria-label="Secciones de usuario">
-      <div class="user-hub-tabs">
-        <button type="button" class="nav-btn user-hub-tab" id="hubTabAccount" data-view="account">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          <span>Perfil y usuarios</span>
-        </button>
-        <button type="button" class="nav-btn user-hub-tab" id="navMemory" data-view="memory">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
-          <span>Memoria</span>
-          <span class="count-pill" id="memoryCount">0</span>
-        </button>
-        <button type="button" class="nav-btn user-hub-tab" id="navModels" data-view="models">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
-          <span>Modelos</span>
-          <span class="count-pill" id="modelsNavCount">0</span>
-        </button>
-        <button type="button" class="nav-btn user-hub-tab" id="hubTabSystem" data-view="nodes">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>
-          <span>Sistema y red</span>
-        </button>
+    <!-- AJUSTES & USUARIO HUB BAR (visible in account, memory, models, nodes, notifications, privacy, health) -->
+    <div class="user-hub-bar" id="userHubBar" style="display:none;" role="navigation" aria-label="Ajustes y cuenta">
+      <div class="user-hub-top-row">
+        <div class="user-hub-tabs">
+          <button type="button" class="nav-btn user-hub-tab" id="hubTabAccount" data-view="account">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>Cuenta y usuarios</span>
+          </button>
+          <button type="button" class="nav-btn user-hub-tab" id="navMemory" data-view="memory">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+            <span>Memoria</span>
+            <span class="count-pill" id="memoryCount">0</span>
+          </button>
+          <button type="button" class="nav-btn user-hub-tab" id="navModels" data-view="models">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+            <span>Modelos</span>
+            <span class="count-pill" id="modelsNavCount">0</span>
+          </button>
+          <button type="button" class="nav-btn user-hub-tab" id="hubTabSystem" data-view="nodes">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>
+            <span>Sistema y red</span>
+          </button>
+        </div>
+        <span class="hub-context-pill" id="hubActiveUserChip"></span>
       </div>
       <div class="user-hub-subbar" id="userHubSystemSubbar" style="display:none;">
         <button type="button" class="nav-btn user-hub-sub" id="navNodes" data-view="nodes">
-          <span>Nodos híbridos</span>
+          <span>Nodos y sincronización</span>
           <span class="count-pill" id="nodesCount">0</span>
         </button>
         <button type="button" class="nav-btn user-hub-sub" id="navNotifications" data-view="notifications" title="Configurar avisos propios en la app, Telegram Bot y Discord">
@@ -251,13 +254,13 @@
       </div>
     </div>
 
-    <!-- VIEW 0: USUARIO (PERFIL, MULTI-USUARIO Y ACCESO RÁPIDO) -->
+    <!-- VIEW 0: AJUSTES — CUENTA, USUARIOS Y AISLAMIENTO PRIVADO -->
     <section class="view-panel" id="accountView">
       <div class="view-scroll">
         <div class="view-head">
           <div>
-            <h1>Espacio de usuario</h1>
-            <p>Gestiona tu perfil, memoria personal, modelos y red de nodos. Preparado para entornos compartidos multi-usuario: los datos de cada usuario viven aislados y nunca se mezclan.</p>
+            <h1>Ajustes · Cuenta y usuarios</h1>
+            <p>Cambia de espacio de usuario, comprueba el aislamiento privado de cada cuenta en el servidor central y accede a memoria, modelos y red de nodos.</p>
           </div>
           <span class="tag-soft ok" id="accountActiveBadge">Usuario activo: principal</span>
         </div>
@@ -273,53 +276,73 @@
         <div class="user-hub-quick-grid">
           <button type="button" class="card user-hub-quick-card" data-jump-view="memory">
             <div class="card-title"><span>Memoria personal</span><span class="tag-soft" id="acctQuickMemCount">0</span></div>
-            <p style="margin:0;font-size:12.5px;color:var(--muted);">Recuerdos y preferencias aisladas de este usuario.</p>
+            <p style="margin:0;font-size:12.5px;color:var(--muted);">Recuerdos y preferencias aisladas del usuario activo.</p>
           </button>
           <button type="button" class="card user-hub-quick-card" data-jump-view="models">
             <div class="card-title"><span>Modelos</span><span class="tag-soft" id="acctQuickModelsCount">0</span></div>
             <p style="margin:0;font-size:12.5px;color:var(--muted);">Descarga GGUF, optimiza presets y controla VRAM.</p>
           </button>
           <button type="button" class="card user-hub-quick-card" data-jump-view="nodes">
-            <div class="card-title"><span>Sistema y red</span><span class="tag-soft" id="acctQuickNodesCount">0 nodos</span></div>
-            <p style="margin:0;font-size:12.5px;color:var(--muted);">Nodos jerárquicos, compartición, notificaciones, privacidad y logs.</p>
+            <div class="card-title"><span>Nodos y sincronización</span><span class="tag-soft" id="acctQuickNodesCount">0 nodos</span></div>
+            <p style="margin:0;font-size:12.5px;color:var(--muted);">Nodos hijos conectados, sincronización automática y compartición.</p>
           </button>
         </div>
 
         <div class="card">
           <div class="card-title">
-            <span>Usuarios del servidor central (aislamiento estricto)</span>
-            <span class="tag-soft ok">Sin mezcla de datos entre usuarios</span>
+            <span>Usuarios del servidor central (bóvedas privadas aisladas)</span>
+            <span class="tag-soft ok">Aislamiento estricto por usuario</span>
           </div>
-          <p style="font-size:12.5px;color:var(--muted);margin:0 0 12px 0;line-height:1.45;">
-            Cada usuario dispone de su propio espacio privado en disco (conversaciones, proyectos, memoria, tareas programadas, conectores MCP y nodos). Cambia de usuario o añade uno nuevo para compartir el mismo servidor central con total separación.
-          </p>
-          <div id="usersList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
-          <div class="form-grid" style="margin-top:0;">
-            <div class="field">
-              <label>Nombre de usuario (ID)</label>
-              <input class="clean-input" id="newUserUsername" placeholder="ej: usuario2" />
-            </div>
-            <div class="field">
-              <label>Nombre visible</label>
-              <input class="clean-input" id="newUserDisplayName" placeholder="ej: Equipo Diseño" />
-            </div>
-            <div class="field">
-              <label>Rol</label>
-              <select class="clean-select" id="newUserRole">
-                <option value="member" selected>Miembro (espacio aislado)</option>
-                <option value="admin">Administrador</option>
-              </select>
-            </div>
+          <div class="isolation-explainer" id="centralIsolationExplainer">
+            <div class="iso-pill"><strong>Compartido en el central:</strong> motor de modelos GGUF y GPU/VRAM</div>
+            <div class="iso-pill"><strong>100% privado por usuario:</strong> conversaciones, proyectos, archivos, memoria, tareas, MCPs y nodos propios</div>
           </div>
-          <div style="margin-top:12px;display:flex;justify-content:flex-end;">
-            <button type="button" class="btn btn-primary" id="createUserBtn">Crear usuario aislado</button>
-          </div>
+          <div id="usersList" style="display:flex;flex-direction:column;gap:10px;margin:12px 0 14px;"></div>
+          <details class="inline-disclosure" id="createUserDisclosure">
+            <summary>+ Añadir nuevo usuario aislado</summary>
+            <div style="margin-top:12px;">
+              <div class="form-grid" style="margin-top:0;">
+                <div class="field">
+                  <label>Nombre de usuario (ID)</label>
+                  <input class="clean-input" id="newUserUsername" placeholder="ej: usuario2" />
+                </div>
+                <div class="field">
+                  <label>Nombre visible</label>
+                  <input class="clean-input" id="newUserDisplayName" placeholder="ej: Equipo Diseño" />
+                </div>
+                <div class="field">
+                  <label>Rol</label>
+                  <select class="clean-select" id="newUserRole">
+                    <option value="member" selected>Miembro (espacio aislado)</option>
+                    <option value="admin">Administrador</option>
+                  </select>
+                </div>
+              </div>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+                <button type="button" class="btn btn-primary" id="createUserBtn">Crear usuario aislado</button>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </section>
 
     <!-- VIEW 1: CHAT & DEEP RESEARCH -->
     <section class="view-panel active" id="chatView">
+      <div class="conv-meta-bar" id="convMetaBar" style="display:none;">
+        <div class="conv-meta-left">
+          <span class="conv-meta-title" id="convMetaTitle">Conversación</span>
+          <span class="conv-meta-project" id="convMetaProject" style="display:none;"></span>
+        </div>
+        <div class="conv-meta-right">
+          <span class="conv-meta-date" id="convMetaDate"></span>
+          <span class="conv-meta-count" id="convMetaCount"></span>
+          <select class="conv-meta-move" id="convMetaProjectSelect" title="Mover conversación a un proyecto" style="display:none;"></select>
+          <button type="button" class="sb-mini-btn" id="convMetaRenameBtn" title="Renombrar conversación">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+        </div>
+      </div>
       <div class="feed" id="feed">
         <div class="hero" id="hero">
           <div class="hero-badge"><span class="hero-badge-dot"></span><span>IA 100% local · Privada y bajo tu control</span></div>
@@ -911,6 +934,10 @@
           <div>
             <h1>Memoria del usuario</h1>
             <p>Aprende de forma automática tus preferencias, stack, idioma o contexto a partir de tus conversaciones (nunca en chats temporales). Todo se guarda en local en <code>user_memory.json</code>.</p>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="tag-soft ok" id="memOwnerBadge">Propietario: Usuario principal</span>
+              <span class="tag-soft" id="memShareScopeBadge">Privado en este usuario</span>
+            </div>
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
             <label class="chk-label" style="font-size:13px;">
@@ -944,6 +971,62 @@
 
         <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Recuerdos guardados</span></div>
         <div id="memFactList"></div>
+
+        <details class="card collapsible-card" id="customCommandsCard" style="margin-top:16px;">
+          <summary class="collapsible-summary">
+            <span>Comandos <code>/</code> personalizados</span>
+            <span class="tag-soft" id="customCmdCountBadge">0</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;">
+              Crea atajos reutilizables para el chat y Telegram (usa <code>{{input}}</code> donde irá el texto que escribas tras el comando).
+            </p>
+            <div id="customCommandsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+            <div class="form-grid" style="margin-top:0;">
+              <div class="field">
+                <label>Nombre del comando (sin /)</label>
+                <input class="clean-input" id="newSlashCmdName" placeholder="ej: resumen" />
+              </div>
+              <div class="field">
+                <label>Descripción breve</label>
+                <input class="clean-input" id="newSlashCmdDesc" placeholder="ej: Resume en 5 puntos clave" />
+              </div>
+            </div>
+            <div class="field" style="margin-top:8px;">
+              <label>Plantilla de instrucción</label>
+              <textarea class="clean-textarea" id="newSlashCmdTpl" rows="2" placeholder="Resume de forma clara y estructurada: {{input}}"></textarea>
+            </div>
+            <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn btn-primary" id="saveSlashCmdBtn">Guardar comando /</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="card collapsible-card" id="skillsAndRagCard" style="margin-top:12px;">
+          <summary class="collapsible-summary">
+            <span>Skills instaladas e índice RAG local</span>
+            <span class="tag-soft" id="ragLevelBadge">RAG</span>
+          </summary>
+          <div style="margin-top:12px;display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div id="memRagStatsText" style="font-size:12px;color:var(--text-soft);">Comprobando índice RAG local...</div>
+                <button type="button" class="btn btn-sm" id="memRagReindexBtn">Reindexar RAG</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
+                <label class="chk-label" style="font-size:12px;" title="Combina FTS5 BM25 con vectores /v1/embeddings (RRF)">
+                  <input type="checkbox" id="memRagUseEmbChk" />
+                  <span>Embeddings Nivel 2</span>
+                </label>
+                <input class="clean-input" id="memRagEmbedInput" placeholder="Alias de embeddings (auto si vacío, ej: nomic-embed)" style="flex:1;min-width:190px;max-width:340px;font-size:12px;padding:5px 9px;" />
+              </div>
+            </div>
+            <div>
+              <div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:6px;">Skills de este usuario</div>
+              <div id="skillsListBox" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -971,6 +1054,14 @@
           <div id="privacyFilesList"></div>
         </div>
 
+        <div class="card" id="authSessionsCard">
+          <div class="card-title">
+            <span>Sesiones web activas (Homelab)</span>
+            <button type="button" class="btn btn-sm" id="revokeOtherSessionsBtn" style="display:none;">Cerrar otras sesiones</button>
+          </div>
+          <div id="authSessionsList" style="font-size:12.5px;color:var(--muted);">Comprobando sesiones...</div>
+        </div>
+
         <div class="card">
           <div class="card-title">
             <span>Borrado definitivo por categoría</span>
@@ -986,13 +1077,27 @@
       <div class="view-scroll">
         <div class="view-head">
           <div>
-            <h1>Nodos híbridos de inferencia</h1>
-            <p>Ejecuta modelos grandes en tu portátil o PC con GPU mientras tus conversaciones, proyectos, memoria y MCPs siguen viviendo centralizados en este servidor.</p>
+            <h1>Nodos híbridos y sincronización</h1>
+            <p>Visualiza tus nodos hijos conectados al servidor central, mantén sincronización automática en segundo plano y ejecuta modelos remotos sin perder privacidad.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn" id="propagateUpdateBtn" title="Propaga la última versión de llmctl por SSH a todos los nodos activos">Propagar actualización (SSH)</button>
+            <button type="button" class="btn btn-primary" id="syncNodesNowBtn" title="Ejecuta una sincronización y comprobación inmediata entre central y nodos">Sincronizar ahora</button>
             <button type="button" class="btn" id="refreshNodesBtn">Comprobar nodos</button>
+            <button type="button" class="btn" id="propagateUpdateBtn" title="Propaga la última versión de llmctl por SSH a todos los nodos activos">Propagar actualización (SSH)</button>
           </div>
+        </div>
+
+        <div class="card" id="nodeSyncOverviewCard">
+          <div class="card-title">
+            <span>Red de nodos hijos y sincronización automática</span>
+            <span class="tag-soft ok" id="nodeAutoSyncBadge">Sincronización automática activa</span>
+          </div>
+          <p id="nodeSyncOverviewText" style="font-size:12.5px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
+            Los nodos secundarios vinculados se registran automáticamente en este servidor central y sincronizan su estado y modelos en segundo plano.
+          </p>
+          <div id="nodeHierarchyBox" style="margin-bottom:10px;"></div>
+          <div id="nodesList"></div>
+          <div id="centralNodesOverviewBox" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);"></div>
         </div>
 
         <div class="card" id="thisDeviceRoleCard">
@@ -1002,11 +1107,12 @@
           </div>
           <div id="nodeLinkedStatusBox" style="display:none;">
             <p id="nodeLinkedSummary" style="font-size:13px;margin:0 0 8px 0;line-height:1.5;"></p>
+            <div id="nodeSyncStatusLine" style="font-size:12px;color:var(--text-soft);margin-bottom:8px;"></div>
             <div id="nodeLinkErrorBox" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
             <div id="nodeLocalDataSummary" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <a id="openCentralServerLink" class="btn btn-primary" href="#" target="_blank" rel="noopener" style="text-decoration:none;">Abrir servidor central</a>
-              <button type="button" class="btn" id="editNodeLinkBtn">Editar dirección</button>
+              <button type="button" class="btn" id="editNodeLinkBtn">Editar vínculo</button>
               <button type="button" class="btn" id="transferNodeDataBtn">Transferir datos al servidor central</button>
               <button type="button" class="btn btn-sm btn-danger" id="unlinkNodeBtn">Desvincular nodo</button>
             </div>
@@ -1017,17 +1123,29 @@
                   <input class="clean-input" id="nodeEditNameInput" placeholder="ej: mi-nodo" />
                 </div>
                 <div class="field">
-                  <label>URL del servidor central (Web UI — http://&lt;ip-servidor&gt;:puerto o HTTPS sin :8080)</label>
+                  <label>URL del servidor central (Web UI)</label>
                   <input class="clean-input" id="nodeEditCentralUrlInput" placeholder="ej: http://<ip-servidor>:8080" />
+                </div>
+                <div class="field">
+                  <label>Usuario en el central (espacio aislado)</label>
+                  <input class="clean-input" id="nodeEditCentralUserInput" placeholder="default" />
                 </div>
                 <div class="field">
                   <label>SSH del servidor central (opcional)</label>
                   <input class="clean-input" id="nodeEditCentralSshInput" placeholder="ej: <usuario>@<servidor>" />
                 </div>
+                <div class="field">
+                  <label>API Key del servidor central (si tiene login Homelab)</label>
+                  <input class="clean-input" type="password" id="nodeEditCentralKeyInput" placeholder="Vacío conserva actual / sin clave" />
+                </div>
               </div>
+              <label class="chk-label" style="margin-top:8px;">
+                <input type="checkbox" id="nodeEditAutoSyncChk" checked />
+                <span>Sincronización automática en segundo plano (cada 30s)</span>
+              </label>
               <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;">
                 <button type="button" class="btn btn-sm" id="cancelEditNodeLinkBtn">Cancelar</button>
-                <button type="button" class="btn btn-primary" id="saveEditNodeLinkBtn">Guardar y comprobar</button>
+                <button type="button" class="btn btn-primary" id="saveEditNodeLinkBtn">Guardar y sincronizar</button>
               </div>
             </div>
             <div id="nodeTransferPanel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
@@ -1054,165 +1172,198 @@
             </div>
           </div>
           <div id="nodeUnlinkedBox">
-            <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
-              Si este equipo es tu <strong>portátil o PC secundario</strong> y quieres usarlo como nodo de inferencia conectado a un servidor central, vincúlalo aquí para ver su estado de conexión y transferir tus datos al central en 1 clic:
+            <details class="inline-disclosure" id="linkAsNodeDisclosure">
+              <summary>Vincular este equipo como nodo secundario de otro servidor central</summary>
+              <div style="margin-top:10px;">
+                <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
+                  Al vincular este equipo como nodo, se registrará automáticamente en el servidor central y sincronizará su estado en segundo plano.
+                </p>
+                <div class="form-grid" style="margin-top:0;">
+                  <div class="field">
+                    <label>Alias de este nodo</label>
+                    <input class="clean-input" id="nodeLinkNameInput" placeholder="ej: mi-nodo" />
+                  </div>
+                  <div class="field">
+                    <label>URL del servidor central (IP local o Tailscale)</label>
+                    <input class="clean-input" id="nodeLinkCentralUrlInput" placeholder="ej: http://<ip-servidor>:8080" />
+                  </div>
+                  <div class="field">
+                    <label>Usuario en el servidor central</label>
+                    <input class="clean-input" id="nodeLinkCentralUserInput" value="default" placeholder="default" />
+                  </div>
+                  <div class="field">
+                    <label>SSH del servidor central (opcional)</label>
+                    <input class="clean-input" id="nodeLinkCentralSshInput" placeholder="ej: <usuario>@<servidor>" />
+                  </div>
+                  <div class="field">
+                    <label>API Key del central (opcional — si exige login Homelab)</label>
+                    <input class="clean-input" type="password" id="nodeLinkCentralKeyInput" placeholder="Vacío si no exige autenticación" />
+                  </div>
+                </div>
+                <label class="chk-label" style="margin-top:8px;">
+                  <input type="checkbox" id="nodeLinkAutoSyncChk" checked />
+                  <span>Activar sincronización automática con el servidor central</span>
+                </label>
+                <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+                  <button type="button" class="btn btn-primary" id="saveNodeLinkBtn">Vincular este equipo como nodo</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <details class="card collapsible-card" id="addConnectNodesSection">
+          <summary class="collapsible-summary">
+            <span>Conectar o registrar un nodo hijo manualmente</span>
+            <span class="tag-soft">SSH / LAN / Tailscale</span>
+          </summary>
+          <div style="margin-top:14px;display:flex;flex-direction:column;gap:14px;">
+            <div id="centralConnectCard">
+              <div class="card-title">
+                <span>Cómo conectar tu equipo local (Modo Híbrido)</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-primary" id="detectConnectInfoBtn">Detectar dirección real de este servidor</button>
+                  <button type="button" class="btn btn-sm" id="copyCentralUrlBtn" style="display:none;">Copiar URL detectada</button>
+                </div>
+              </div>
+              <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
+                Arranca <code>llmctl on</code> en tu equipo secundario y enlázalo con <code>llmctl node link</code> o puente SSH (se registrará automáticamente aquí).
+              </p>
+              <div id="centralLoopbackWarn" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
+              <div id="centralDetectedUrls" style="display:none;margin-bottom:10px;font-size:12px;line-height:1.6;"></div>
+              <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
+                <div># 1. En tu equipo secundario (se queda en segundo plano y se auto-registra):</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <code id="centralBridgeCmdText">llmctl node bridge &lt;usuario&gt;@&lt;servidor&gt;</code>
+                  <button type="button" class="btn btn-sm" id="copyBridgeCmdBtn">Copiar</button>
+                </div>
+                <div style="margin-top:6px;"># 2. O regístralo manualmente desde terminal del servidor:</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <code id="centralRegisterCmdText">llmctl node add &lt;mi-nodo&gt; http://127.0.0.1:18081</code>
+                  <button type="button" class="btn btn-sm" id="copyRegisterCmdBtn">Copiar</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--border);">
+              <div class="card-title"><span>Registro manual (jerarquía escalable)</span></div>
+              <div class="form-grid">
+                <div class="field">
+                  <label>Nombre del nodo</label>
+                  <input class="clean-input" id="nodeNameInput" placeholder="ej: mi-nodo, equipo-gpu" />
+                </div>
+                <div class="field">
+                  <label>URL de su API (llama-server)</label>
+                  <input class="clean-input" id="nodeUrlInput" placeholder="ej: http://127.0.0.1:18081 o http://<ip-nodo>:8081" />
+                </div>
+                <div class="field">
+                  <label>Nodo padre (jerarquía)</label>
+                  <select class="clean-select" id="nodeParentSelect">
+                    <option value="">Servidor central (raíz)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>API Key Bearer (opcional — solo si el nodo usa --api-key)</label>
+                  <input class="clean-input" id="nodeKeyInput" type="password" placeholder="Vacío si tu nodo no exige clave" />
+                </div>
+                <div class="field">
+                  <label>SSH para rutas mixtas @nodo:/ruta (opcional)</label>
+                  <input class="clean-input" id="nodeSshInput" placeholder="ej: <usuario>@<nodo>" />
+                </div>
+              </div>
+              <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
+                <button type="button" class="btn btn-primary" id="saveNodeBtn">Añadir y probar</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details class="card collapsible-card" id="nodeSharingPolicyCard">
+          <summary class="collapsible-summary">
+            <span>Información compartida entre tus nodos</span>
+            <span class="tag-soft" id="nodeSharingModeBadge">Sin compartir</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <p style="font-size:12.5px;color:var(--muted);margin:0 0 12px 0;line-height:1.45;">
+              Decide qué categorías sincronizan tus nodos entre sí (solo dentro de tu usuario; nunca se comparten con otros usuarios del servidor central).
             </p>
             <div class="form-grid" style="margin-top:0;">
               <div class="field">
-                <label>Alias de este nodo</label>
-                <input class="clean-input" id="nodeLinkNameInput" placeholder="ej: mi-nodo" />
+                <label>¿Compartir información entre tus nodos?</label>
+                <select class="clean-select" id="nodeSharingModeSelect">
+                  <option value="none">No compartir (cada nodo trabaja aislado)</option>
+                  <option value="all">Sí, todos mis nodos comparten la información indicada</option>
+                  <option value="selected">Solo entre los nodos que seleccione</option>
+                </select>
               </div>
               <div class="field">
-                <label>URL del servidor central (Web UI — IP de red local o Tailscale, no 127.0.0.1)</label>
-                <input class="clean-input" id="nodeLinkCentralUrlInput" placeholder="ej: http://<ip-servidor>:8080" />
+                <label>Ubicación de la información compartida (carpeta o ruta central)</label>
+                <input class="clean-input" id="nodeSharingRootInput" placeholder="ej: ~/.local/share/llmctl/shared o /mnt/compartido" />
               </div>
-              <div class="field">
-                <label>SSH del servidor central (opcional)</label>
-                <input class="clean-input" id="nodeLinkCentralSshInput" placeholder="ej: <usuario>@<servidor>" />
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <label>Qué información compartir</label>
+              <div class="sharing-checks" id="nodeSharingScopesBox">
+                <label class="chk-label"><input type="checkbox" value="memory" checked /><span>Memoria</span></label>
+                <label class="chk-label"><input type="checkbox" value="projects" checked /><span>Proyectos</span></label>
+                <label class="chk-label"><input type="checkbox" value="skills" checked /><span>Skills / Comandos</span></label>
+                <label class="chk-label"><input type="checkbox" value="rag" /><span>Índice RAG</span></label>
+                <label class="chk-label"><input type="checkbox" value="conversations" /><span>Conversaciones</span></label>
               </div>
+            </div>
+            <div class="field" id="nodeSharingTargetsField" style="margin-top:10px;display:none;">
+              <label>Nodos autorizados a compartir esta información</label>
+              <div class="sharing-checks" id="nodeSharingTargetsBox"></div>
             </div>
             <div style="margin-top:12px;display:flex;justify-content:flex-end;">
-              <button type="button" class="btn btn-primary" id="saveNodeLinkBtn">Vincular este equipo como nodo</button>
+              <button type="button" class="btn btn-primary" id="saveNodeSharingBtn">Guardar política de compartición</button>
             </div>
-          </div>
-        </div>
 
-        <div class="card" id="centralConnectCard">
-          <div class="card-title">
-            <span>Cómo conectar tu equipo local (Modo Híbrido)</span>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-primary" id="detectConnectInfoBtn">Detectar dirección real de este servidor</button>
-              <button type="button" class="btn btn-sm" id="copyCentralUrlBtn" style="display:none;">Copiar URL detectada</button>
-            </div>
-          </div>
-          <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px 0;">
-            Arranca <code>llmctl on</code> en tu equipo secundario y enlázalo con el puente SSH en segundo plano (puedes cerrar la terminal después y gestionarlo con <code>llmctl ssh</code>). Por privacidad, las IPs y usuario SSH reales solo se detectan al pulsar el botón o al ejecutar <code>llmctl node invite</code> en el servidor:
-          </p>
-          <div id="centralLoopbackWarn" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
-          <div id="centralDetectedUrls" style="display:none;margin-bottom:10px;font-size:12px;line-height:1.6;"></div>
-          <div style="font-size:12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:var(--mono);line-height:1.6;">
-            <div># 1. En tu equipo secundario (se queda en segundo plano):</div>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <code id="centralBridgeCmdText">llmctl node bridge &lt;usuario&gt;@&lt;servidor&gt;</code>
-              <button type="button" class="btn btn-sm" id="copyBridgeCmdBtn">Copiar</button>
-            </div>
-            <div style="margin-top:6px;"># 2. Regístralo aquí (o desde terminal del servidor):</div>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <code id="centralRegisterCmdText">llmctl node add &lt;mi-nodo&gt; http://127.0.0.1:18081</code>
-              <button type="button" class="btn btn-sm" id="copyRegisterCmdBtn">Copiar</button>
-            </div>
-          </div>
-          <p style="font-size:11.5px;color:var(--muted);margin:8px 0 0 0;">
-            Desde la terminal del servidor central también puedes ejecutar <code>llmctl node invite &lt;mi-nodo&gt;</code> para detectar sus direcciones reales al momento.
-          </p>
-        </div>
-
-        <div class="card">
-          <div class="card-title"><span>Registrar nodo de inferencia (jerarquía escalable)</span></div>
-          <p style="font-size:12px;color:var(--muted);margin:0 0 10px 0;line-height:1.45;">
-            Un servidor central puede tener nodos, y cualquier nodo puede alojar a su vez sus propios sub-nodos para escalar la red sin mezclar usuarios.
-          </p>
-          <div class="form-grid">
-            <div class="field">
-              <label>Nombre del nodo</label>
-              <input class="clean-input" id="nodeNameInput" placeholder="ej: mi-nodo, equipo-gpu" />
-            </div>
-            <div class="field">
-              <label>URL de su API (llama-server)</label>
-              <input class="clean-input" id="nodeUrlInput" placeholder="ej: http://127.0.0.1:18081 o http://<ip-nodo>:8081" />
-            </div>
-            <div class="field">
-              <label>Nodo padre (jerarquía)</label>
-              <select class="clean-select" id="nodeParentSelect">
-                <option value="">Servidor central (raíz)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>API Key Bearer (opcional — solo si el nodo usa --api-key)</label>
-              <input class="clean-input" id="nodeKeyInput" type="password" placeholder="Vacío si tu nodo no exige clave" />
-            </div>
-            <div class="field">
-              <label>SSH para rutas mixtas @nodo:/ruta (opcional)</label>
-              <input class="clean-input" id="nodeSshInput" placeholder="ej: <usuario>@<nodo>" />
-            </div>
-          </div>
-          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;">
-            <button type="button" class="btn btn-primary" id="saveNodeBtn">Añadir y probar</button>
-          </div>
-        </div>
-
-        <div class="card" id="nodeSharingPolicyCard">
-          <div class="card-title">
-            <span>Información compartida entre tus nodos</span>
-            <span class="tag-soft" id="nodeSharingModeBadge">Sin compartir</span>
-          </div>
-          <p style="font-size:12.5px;color:var(--muted);margin:0 0 12px 0;line-height:1.45;">
-            Decide si tus nodos comparten información entre sí, qué categorías se comparten y dónde se guardan, o crea espacios compartidos concretos asignados solo a los nodos que elijas (nunca se comparten con otros usuarios).
-          </p>
-          <div class="form-grid" style="margin-top:0;">
-            <div class="field">
-              <label>¿Compartir información entre tus nodos?</label>
-              <select class="clean-select" id="nodeSharingModeSelect">
-                <option value="none">No compartir (cada nodo trabaja aislado)</option>
-                <option value="all">Sí, todos mis nodos comparten la información indicada</option>
-                <option value="selected">Solo entre los nodos que seleccione</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Ubicación de la información compartida (carpeta o ruta central)</label>
-              <input class="clean-input" id="nodeSharingRootInput" placeholder="ej: ~/.local/share/llmctl/shared o /mnt/compartido" />
-            </div>
-          </div>
-          <div class="field" style="margin-top:10px;">
-            <label>Qué información compartir</label>
-            <div class="sharing-checks" id="nodeSharingScopesBox">
-              <label class="chk-label"><input type="checkbox" value="memory" checked /><span>Memoria</span></label>
-              <label class="chk-label"><input type="checkbox" value="projects" checked /><span>Proyectos</span></label>
-              <label class="chk-label"><input type="checkbox" value="skills" checked /><span>Skills / Comandos</span></label>
-              <label class="chk-label"><input type="checkbox" value="rag" /><span>Índice RAG</span></label>
-              <label class="chk-label"><input type="checkbox" value="conversations" /><span>Conversaciones</span></label>
-            </div>
-          </div>
-          <div class="field" id="nodeSharingTargetsField" style="margin-top:10px;display:none;">
-            <label>Nodos autorizados a compartir esta información</label>
-            <div class="sharing-checks" id="nodeSharingTargetsBox"></div>
-          </div>
-          <div style="margin-top:12px;display:flex;justify-content:flex-end;">
-            <button type="button" class="btn btn-primary" id="saveNodeSharingBtn">Guardar política de compartición</button>
-          </div>
-
-          <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
-            <div class="card-title" style="margin-bottom:8px;">
-              <span>Espacios de información compartida personalizados</span>
-            </div>
-            <div id="sharedSpacesList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
-            <div class="form-grid" style="margin-top:0;">
-              <div class="field">
-                <label>Nombre del espacio compartido</label>
-                <input class="clean-input" id="sharedSpaceNameInput" placeholder="ej: Documentación técnica" />
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+              <div class="card-title" style="margin-bottom:8px;">
+                <span>Espacios de información compartida personalizados</span>
               </div>
-              <div class="field">
-                <label>Ubicación / carpeta (opcional, se crea en tu espacio si queda vacío)</label>
-                <input class="clean-input" id="sharedSpaceLocationInput" placeholder="ej: /ruta/compartida/docs" />
+              <div id="sharedSpacesList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+              <div class="form-grid" style="margin-top:0;">
+                <div class="field">
+                  <label>Nombre del espacio compartido</label>
+                  <input class="clean-input" id="sharedSpaceNameInput" placeholder="ej: Documentación técnica" />
+                </div>
+                <div class="field">
+                  <label>Ubicación / carpeta (opcional)</label>
+                  <input class="clean-input" id="sharedSpaceLocationInput" placeholder="ej: /ruta/compartida/docs" />
+                </div>
+                <div class="field">
+                  <label>Descripción (opcional)</label>
+                  <input class="clean-input" id="sharedSpaceDescInput" placeholder="ej: Manuales y contexto común" />
+                </div>
               </div>
-              <div class="field">
-                <label>Descripción (opcional)</label>
-                <input class="clean-input" id="sharedSpaceDescInput" placeholder="ej: Manuales y contexto común" />
+              <div class="field" style="margin-top:8px;">
+                <label>Con qué nodos compartir este espacio (vacío = todos tus nodos)</label>
+                <div class="sharing-checks" id="sharedSpaceNodesBox"></div>
+              </div>
+              <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+                <button type="button" class="btn" id="createSharedSpaceBtn">+ Crear espacio compartido</button>
               </div>
             </div>
-            <div class="field" style="margin-top:8px;">
-              <label>Con qué nodos compartir este espacio (vacío = todos tus nodos)</label>
-              <div class="sharing-checks" id="sharedSpaceNodesBox"></div>
-            </div>
-            <div style="margin-top:10px;display:flex;justify-content:flex-end;">
-              <button type="button" class="btn" id="createSharedSpaceBtn">+ Crear espacio compartido</button>
-            </div>
           </div>
-        </div>
+        </details>
 
-        <div class="sb-section-title" style="padding:0;margin-bottom:8px;"><span>Nodos registrados y jerarquía</span></div>
-        <div id="nodeHierarchyBox" style="margin-bottom:10px;"></div>
-        <div id="nodesList"></div>
+        <details class="card collapsible-card" id="sshSessionsCard" style="margin-top:12px;">
+          <summary class="collapsible-summary">
+            <span>Túneles y puentes SSH activos</span>
+            <span class="tag-soft" id="sshSessionsCountBadge">0</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+              <p style="font-size:12px;color:var(--muted);margin:0;">
+                Inspecciona o cierra túneles <code>-L/-R/-D</code> y conexiones SSH salientes desde este equipo. Tu propia sesión SSH está protegida.
+              </p>
+              <button type="button" class="btn btn-sm" id="refreshSshSessionsBtn">Actualizar</button>
+            </div>
+            <div id="sshSessionsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+        </details>
       </div>
     </section>
 

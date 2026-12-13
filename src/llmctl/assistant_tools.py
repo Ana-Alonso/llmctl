@@ -34,6 +34,8 @@ LIST_MCPS_FN = "llmctl__list_mcp_servers"
 CREATE_SLASH_CMD_FN = "llmctl__create_slash_command"
 LIST_SLASH_CMDS_FN = "llmctl__list_slash_commands"
 DELETE_SLASH_CMD_FN = "llmctl__delete_slash_command"
+WEB_SEARCH_FN = "llmctl__web_search"
+PROJECT_LOOKUP_FN = "llmctl__read_project_context"
 
 BUILTIN_ASSISTANT_FN_NAMES = frozenset(
     {
@@ -44,6 +46,8 @@ BUILTIN_ASSISTANT_FN_NAMES = frozenset(
         CREATE_SLASH_CMD_FN,
         LIST_SLASH_CMDS_FN,
         DELETE_SLASH_CMD_FN,
+        WEB_SEARCH_FN,
+        PROJECT_LOOKUP_FN,
     }
 )
 
@@ -104,6 +108,92 @@ _COMMAND_HINTS = (
     "borra /",
     "elimina /",
 )
+
+
+_WEB_SEARCH_HINTS = (
+    "busca en internet",
+    "buscar en internet",
+    "busca en la red",
+    "buscar en la red",
+    "busca en la web",
+    "buscar en la web",
+    "search the web",
+    "search online",
+    "look up online",
+)
+
+
+def should_enable_web_search_tool(messages: list[dict[str, Any]], *, project_id: str = "") -> bool:
+    """Enable built-in web search inside projects or when the user asks to search online."""
+    if project_id.strip():
+        return True
+    recent_text = " ".join(
+        str(m.get("content") or "")
+        for m in messages[-3:]
+        if isinstance(m, dict) and isinstance(m.get("content"), str)
+    ).lower()
+    return any(h in recent_text for h in _WEB_SEARCH_HINTS)
+
+
+def build_project_and_web_tools(*, project_id: str = "") -> list[dict[str, Any]]:
+    """Return compact OpenAI tool schemas for project context lookup and web search fallback."""
+    tools: list[dict[str, Any]] = []
+    if project_id.strip():
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": PROJECT_LOOKUP_FN,
+                    "description": (
+                        "Consulta archivos subidos y conversaciones anteriores dentro del proyecto "
+                        "activo por consulta o nombre de archivo/conversación."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": (
+                                    "Término de búsqueda o nombre de archivo/chat del proyecto."
+                                ),
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "description": "Máximo de fragmentos a devolver (por defecto 5).",
+                            },
+                        },
+                        "required": ["query"],
+                    },
+                },
+            }
+        )
+    tools.append(
+        {
+            "type": "function",
+            "function": {
+                "name": WEB_SEARCH_FN,
+                "description": (
+                    "Busca información actualizada o externa en la red (internet) cuando no se "
+                    "encuentra en los archivos ni conversaciones del proyecto."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Consulta clara y concisa para buscar en la web.",
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Número máximo de resultados (1-6, por defecto 4).",
+                        },
+                    },
+                    "required": ["query"],
+                },
+            },
+        }
+    )
+    return tools
 
 
 def should_enable_assistant_tools(messages: list[dict[str, Any]], *, force: bool = False) -> bool:
@@ -338,8 +428,131 @@ def execute_builtin_assistant_tool(
     *,
     default_model: str = "",
     allow_stdio_mcp: bool = True,
+    project_id: str = "",
+    exclude_conv_id: str = "",
 ) -> str:
     """Execute one built-in llmctl assistant tool and return a compact JSON result string."""
+    if fn_name == PROJECT_LOOKUP_FN:
+        from llmctl.history import list_project_files, list_web_conversations
+
+        pid = project_id.strip()
+        if not pid:
+            return json.dumps(
+                {"ok": False, "error": "No hay ningún proyecto activo en esta conversación."},
+                ensure_ascii=False,
+            )
+        q = str(args.get("query") or "").strip()
+        try:
+            lim = max(1, min(10, int(args.get("limit") or 5)))
+        except (TypeError, ValueError):
+            lim = 5
+        matches: list[dict[str, Any]] = []
+        # 1) RAG matches inside this project
+        if q:
+            try:
+                from llmctl.rag import search_rag
+
+                hits = search_rag(
+                    config,
+                    q,
+                    project_id=pid,
+                    source_types=("conversation", "project_file", "project_instructions"),
+                    exclude_source_id=exclude_conv_id.strip(),
+                    top_k=lim,
+                )
+                matches.extend(
+                    {
+                        "source_type": h.source_type,
+                        "title": h.title,
+                        "excerpt": h.content[:1400],
+                    }
+                    for h in hits
+                )
+            except Exception:
+                pass
+        # 2) Direct filename / content match on project files
+        q_low = q.lower()
+        for pf in list_project_files(config, pid, include_content=True):
+            if len(matches) >= lim + 3:
+                break
+            if not q_low or q_low in pf.filename.lower() or q_low in (pf.content or "").lower():
+                matches.append(
+                    {
+                        "source_type": "project_file",
+                        "title": pf.filename,
+                        "excerpt": (pf.content or "")[:2200],
+                    }
+                )
+        # 3) Direct title / content match on sibling project conversations
+        for conv in list_web_conversations(config, limit=15, project_id=pid):
+            if exclude_conv_id and conv.id == exclude_conv_id:
+                continue
+            if len(matches) >= lim + 5:
+                break
+            joined = "\n".join(
+                f"{m.get('role', 'user')}: {str(m.get('content') or '')[:400]}"
+                for m in conv.messages[-8:]
+            )
+            if not q_low or q_low in conv.title.lower() or q_low in joined.lower():
+                matches.append(
+                    {
+                        "source_type": "conversation",
+                        "title": conv.title,
+                        "date": (conv.updated_at or conv.created_at or "")[:16],
+                        "excerpt": joined[:1800],
+                    }
+                )
+        return json.dumps(
+            {
+                "ok": True,
+                "project_id": pid,
+                "found": len(matches) > 0,
+                "matches": matches[: lim + 2],
+            },
+            ensure_ascii=False,
+        )
+
+    if fn_name == WEB_SEARCH_FN:
+        from llmctl.web_search import SearchError, create_search_provider
+
+        q = str(args.get("query") or "").strip()
+        if not q:
+            return json.dumps(
+                {"ok": False, "error": "Consulta de búsqueda vacía."}, ensure_ascii=False
+            )
+        try:
+            max_res = max(1, min(6, int(args.get("max_results") or 4)))
+        except (TypeError, ValueError):
+            max_res = 4
+        try:
+            provider = create_search_provider(
+                config.search_provider,
+                api_key=config.search_api_key,
+                searxng_url=config.searxng_url,
+            )
+            results = provider.search(q, max_results=max_res)
+        except (SearchError, OSError, ValueError, RuntimeError) as exc:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "found": False,
+                    "error": f"No se pudo completar la búsqueda web: {exc}",
+                },
+                ensure_ascii=False,
+            )
+        items = [
+            {
+                "title": r.title,
+                "url": r.url,
+                "snippet": r.snippet[:400],
+            }
+            for r in results[:max_res]
+        ]
+        return json.dumps(
+            {"ok": True, "query": q, "found": bool(items), "results": items},
+            ensure_ascii=False,
+        )
+
     if fn_name == LIST_TASKS_FN:
         tasks = [
             {

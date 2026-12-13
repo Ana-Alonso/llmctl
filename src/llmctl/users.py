@@ -9,10 +9,12 @@ The primary ``default`` admin user maps directly to the base ``AppConfig`` paths
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
 import re
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -343,6 +345,66 @@ def delete_user(base_config: AppConfig, user_id: str, *, purge_data: bool = Fals
     return True
 
 
+def _allowed_shared_bases(base_config: AppConfig) -> tuple[str, ...]:
+    """Return canonical untainted root directories where user shared spaces may be created."""
+    candidates = [
+        base_config.state_dir,
+        Path.home(),
+        Path(tempfile.gettempdir()),
+    ]
+    roots: list[str] = []
+    for base in candidates:
+        resolved = os.path.normpath(os.path.realpath(str(base)))
+        if resolved and resolved not in roots:
+            roots.append(resolved)
+    return tuple(roots)
+
+
+def _mkdir_if_contained(raw_path: str, allowed_roots: tuple[str, ...]) -> str | None:
+    """Create directory only if its normalized canonical path is strictly under *allowed_roots*."""
+    norm = os.path.normpath(os.path.realpath(os.path.expanduser(raw_path)))
+    for root in allowed_roots:
+        if norm == root:
+            return root
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if norm.startswith(prefix):
+            with contextlib.suppress(OSError):
+                os.makedirs(norm, exist_ok=True)
+            return norm
+    return None
+
+
+def _ensure_safe_shared_dir(
+    base_config: AppConfig,
+    uid: str,
+    raw_location: str,
+    *,
+    default_subname: str = "",
+) -> str:
+    """Validate and materialize a shared folder strictly under untainted allowed base roots."""
+    allowed = _allowed_shared_bases(base_config)
+    clean = raw_location.strip()
+    if not clean:
+        base_state = os.path.normpath(os.path.realpath(str(base_config.state_dir)))
+        safe_uid = slugify_user_id(uid)
+        sub = slugify_user_id(default_subname or "space")
+        rel_parts = (
+            ("shared", sub) if safe_uid == DEFAULT_USER_ID else ("users", safe_uid, "shared", sub)
+        )
+        candidate = os.path.normpath(os.path.join(base_state, *rel_parts))
+        prefix = base_state if base_state.endswith(os.sep) else base_state + os.sep
+        if not candidate.startswith(prefix):
+            raise ValueError("Ubicación compartida inválida.")
+        with contextlib.suppress(OSError):
+            os.makedirs(candidate, exist_ok=True)
+        return candidate
+
+    if "\x00" in clean or ".." in Path(clean).parts:
+        raise ValueError("La ruta compartida no puede contener segmentos '..' ni caracteres nulos.")
+    _mkdir_if_contained(clean, allowed)
+    return clean
+
+
 def update_user_sharing_policy(
     base_config: AppConfig,
     user_id: str,
@@ -375,7 +437,11 @@ def update_user_sharing_policy(
             if str(s).strip().lower() in VALID_SHARED_SCOPES
         ]
     if shared_root is not None:
-        pol.shared_root = shared_root.strip()
+        clean_root = shared_root.strip()
+        if clean_root:
+            pol.shared_root = _ensure_safe_shared_dir(base_config, uid, clean_root)
+        else:
+            pol.shared_root = ""
     if target_node_ids is not None:
         pol.target_node_ids = [str(n).strip() for n in target_node_ids if str(n).strip()]
     _save_users(base_config, users)
@@ -401,8 +467,12 @@ def add_user_shared_space(
     target = next((u for u in users if u.id == uid), None)
     if target is None:
         raise ValueError("Usuario no encontrado.")
-    scoped_cfg = config_for_user(base_config, uid)
-    eff_loc = location.strip() or str(scoped_cfg.state_dir / "shared" / slugify_user_id(clean_name))
+    eff_loc = _ensure_safe_shared_dir(
+        base_config,
+        uid,
+        location,
+        default_subname=clean_name,
+    )
     space = SharedSpace(
         id=f"sp_{uuid.uuid4().hex[:8]}",
         name=clean_name[:80],
@@ -437,6 +507,27 @@ def delete_user_shared_space(base_config: AppConfig, user_id: str, space_id: str
         return False
     _save_users(base_config, users)
     return True
+
+
+def user_shared_space_roots(base_config: AppConfig, user_id: str | None) -> list[Path]:
+    """Return existing filesystem roots from the user's shared root and custom shared spaces."""
+    uid = resolve_active_user_id(base_config, user_id)
+    usr = get_user(base_config, uid)
+    if usr is None:
+        return []
+    roots: list[Path] = []
+    seen: set[str] = set()
+    candidates = [usr.node_sharing.shared_root, *(sp.location for sp in usr.node_sharing.spaces)]
+    for raw in candidates:
+        clean = (raw or "").strip()
+        if not clean:
+            continue
+        p = Path(clean).expanduser()
+        key = str(p)
+        if key not in seen and p.exists():
+            seen.add(key)
+            roots.append(p)
+    return roots
 
 
 def config_for_user(base_config: AppConfig, user_id: str | None) -> AppConfig:

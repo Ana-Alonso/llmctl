@@ -45,22 +45,45 @@ class StateWatcherDaemon:
         self._last_loaded: frozenset[str] | None = None
         self._tick_count = 0
 
-    def _watched_files(self) -> list[tuple[str, Path, str]]:
+    def _watched_files(self) -> list[tuple[str, Path, str, str]]:
+        from llmctl.users import config_for_user, list_users
+
         cfg_dir = self._config.config_file.parent
-        st_dir = self._config.state_dir
-        return [
-            ("models_ini", self._config.models_ini, "models_updated"),
-            ("config_toml", self._config.config_file, "models_updated"),
-            ("mcp_servers", cfg_dir / "mcp_servers.json", "mcp_updated"),
-            ("nodes", cfg_dir / "nodes.json", "nodes_updated"),
-            ("schedules_db", cfg_dir / "schedules.db", "schedule_updated"),
-            ("clock_json", st_dir / "clock.json", "schedule_updated"),
-            ("user_memory", st_dir / "user_memory.json", "memory_updated"),
-            ("slash_commands", cfg_dir / "slash_commands.json", "commands_updated"),
+        entries: list[tuple[str, Path, str, str]] = [
+            ("models_ini", self._config.models_ini, "models_updated", ""),
+            ("config_toml", self._config.config_file, "models_updated", ""),
+            ("node_link", cfg_dir / "node_link.json", "nodes_updated", ""),
+            ("users", cfg_dir / "users.json", "users_updated", ""),
         ]
+        user_pairs: list[tuple[str, AppConfig]] = []
+        with contextlib.suppress(Exception):
+            user_pairs = [
+                (u.id, config_for_user(self._config, u.id)) for u in list_users(self._config)
+            ]
+        if not user_pairs:
+            user_pairs = [("default", self._config)]
+        for uid, ucfg in user_pairs:
+            u_cfg_dir = ucfg.config_file.parent
+            u_st_dir = ucfg.state_dir
+            entries.extend(
+                [
+                    (f"{uid}:mcp_servers", u_cfg_dir / "mcp_servers.json", "mcp_updated", uid),
+                    (f"{uid}:nodes", u_cfg_dir / "nodes.json", "nodes_updated", uid),
+                    (f"{uid}:schedules_db", u_cfg_dir / "schedules.db", "schedule_updated", uid),
+                    (f"{uid}:clock_json", u_st_dir / "clock.json", "schedule_updated", uid),
+                    (f"{uid}:user_memory", u_st_dir / "user_memory.json", "memory_updated", uid),
+                    (
+                        f"{uid}:slash_commands",
+                        u_cfg_dir / "slash_commands.json",
+                        "commands_updated",
+                        uid,
+                    ),
+                ]
+            )
+        return entries
 
     def _snapshot_files(self) -> dict[str, tuple[int, int]]:
-        return {key: _file_sig(path) for key, path, _ev in self._watched_files()}
+        return {key: _file_sig(path) for key, path, _ev, _uid in self._watched_files()}
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -87,15 +110,19 @@ class StateWatcherDaemon:
         emitted_set: set[str] = set()
         now_ts = int(time.time())
 
-        for key, path, ev_name in self._watched_files():
+        for key, path, ev_name, uid in self._watched_files():
             sig = _file_sig(path)
             prev = self._file_sigs.get(key)
             if prev is not None and sig != prev:
                 self._file_sigs[key] = sig
-                if ev_name not in emitted_set:
-                    emitted_set.add(ev_name)
+                dedup_key = f"{uid}:{ev_name}"
+                if dedup_key not in emitted_set:
+                    emitted_set.add(dedup_key)
                     emitted.append(ev_name)
-                    self._bus.publish({"event": ev_name, "source": "disk", "ts": now_ts})
+                    payload: dict[str, Any] = {"event": ev_name, "source": "disk", "ts": now_ts}
+                    if uid:
+                        payload["user_id"] = uid
+                    self._bus.publish(payload)
             else:
                 self._file_sigs[key] = sig
 
@@ -135,3 +162,121 @@ class StateWatcherDaemon:
             do_router = (self._tick_count % self._router_check_every) == 0
             with contextlib.suppress(Exception):
                 self.poll_once(check_router=do_router)
+
+
+class NodeSyncDaemon:
+    """Automatic background sync + heartbeat daemon between central servers and child nodes.
+
+    - On a linked child node (`node_link.json` enabled): registers & heartbeats itself on the
+      central server and automatically synchronizes user state whenever changes occur.
+    - On a central server: periodically refreshes registered child nodes' health/models and
+      pushes live SSE `nodes_updated` notifications when availability changes.
+    """
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        bus: NotificationBus | None = None,
+        interval_s: float = 30.0,
+    ) -> None:
+        self._config = config
+        self._bus = bus or get_notification_bus()
+        self._interval_s = max(5.0, float(interval_s))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_local_fp = ""
+        self._last_central_fp = ""
+        self._last_node_statuses: dict[str, tuple[str, tuple[str, ...]]] = {}
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run_loop, name="llmctl-node-sync", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+    def sync_once(self, *, force: bool = False) -> dict[str, Any]:
+        """Run one sync/heartbeat tick (safe to invoke directly from tests or API endpoints)."""
+        from llmctl.nodes import (
+            load_node_link,
+            load_nodes,
+            register_node_with_central,
+            sync_node_with_central,
+            test_and_refresh_node,
+        )
+
+        link = load_node_link(self._config)
+        if link is not None and link.enabled:
+            if link.auto_sync or force:
+                res = sync_node_with_central(
+                    self._config,
+                    link,
+                    force=force,
+                    last_local_fp=self._last_local_fp,
+                    last_central_fp=self._last_central_fp,
+                )
+                if res.get("local_fingerprint"):
+                    self._last_local_fp = str(res["local_fingerprint"])
+                if res.get("central_fingerprint"):
+                    self._last_central_fp = str(res["central_fingerprint"])
+                if res.get("pulled"):
+                    self._bus.publish({"event": "conversations_updated", "source": "node_sync"})
+                    self._bus.publish({"event": "projects_updated", "source": "node_sync"})
+                    self._bus.publish(
+                        {"event": "memory_updated", "source": "node_sync", "added": 0}
+                    )
+                self._bus.publish({"event": "nodes_updated", "source": "node_sync"})
+                return res
+            reg = register_node_with_central(self._config, link)
+            self._bus.publish({"event": "nodes_updated", "source": "node_heartbeat"})
+            return reg
+
+        # Central server mode: refresh registered child nodes across ALL users & notify UI
+        from llmctl.users import config_for_user, list_users
+
+        user_cfgs: list[AppConfig] = []
+        with contextlib.suppress(Exception):
+            user_cfgs = [config_for_user(self._config, u.id) for u in list_users(self._config)]
+        if not user_cfgs:
+            user_cfgs = [self._config]
+
+        changed = False
+        checked = 0
+        for ucfg in user_cfgs:
+            for node in load_nodes(ucfg):
+                if not node.enabled:
+                    continue
+                checked += 1
+                with contextlib.suppress(Exception):
+                    refreshed = test_and_refresh_node(ucfg, node.id, timeout=2.0)
+                    sig = (refreshed.last_status, tuple(refreshed.cached_models))
+                    if self._last_node_statuses.get(node.id) != sig:
+                        self._last_node_statuses[node.id] = sig
+                        changed = True
+        if changed:
+            self._bus.publish({"event": "nodes_updated", "source": "central_poll"})
+        return {"ok": True, "mode": "central", "checked": checked, "changed": changed}
+
+    def _run_loop(self) -> None:
+        # Short startup delay so local server is ready before initial heartbeat/sync
+        if self._stop.wait(2.5):
+            return
+        while not self._stop.is_set():
+            with contextlib.suppress(Exception):
+                self.sync_once(force=False)
+            from llmctl.nodes import load_node_link
+
+            link = load_node_link(self._config)
+            wait_s = (
+                float(link.sync_interval_s)
+                if (link is not None and link.enabled and link.sync_interval_s >= 10)
+                else self._interval_s
+            )
+            if self._stop.wait(wait_s):
+                break
