@@ -683,23 +683,33 @@ def build_node_bridge_command(
     ssh_port: int = 22,
     ssh_bin: str | None = None,
     background: bool = False,
+    batch_mode: bool = False,
 ) -> list[str]:
     """Build the `ssh -N -R` reverse-tunnel command that exposes local llama-server to a homelab.
 
-    When *background* is True (POSIX), adds `-f` so OpenSSH handles interactive authentication
-    first and then detaches cleanly into the background.
+    When *background* is True (POSIX), adds `-f` so OpenSSH detaches cleanly into the background.
+    When *batch_mode* is True, disables interactive prompts so background daemons never hang.
     """
     binary = ssh_bin or shutil.which("ssh") or "ssh"
     cmd = [binary]
     if background:
         cmd.append("-f")
+    cmd.extend(["-N", "-o", "ExitOnForwardFailure=yes"])
+    if batch_mode:
+        cmd.extend(
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+            ]
+        )
     cmd.extend(
         [
-            "-N",
             "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ServerAliveInterval=30",
+            "ServerAliveInterval=20",
             "-o",
             "ServerAliveCountMax=3",
             "-R",
@@ -1182,6 +1192,9 @@ class NodeLinkConfig:
     last_sync_error: str = ""
     node_api_url: str = ""
     central_api_key: str = ""
+    auto_bridge: bool = True
+    last_bridge_status: str = ""
+    last_bridge_error: str = ""
 
     @property
     def slug(self) -> str:
@@ -1226,6 +1239,9 @@ class NodeLinkConfig:
             last_sync_error=str(raw.get("last_sync_error") or "").strip(),
             node_api_url=str(raw.get("node_api_url") or "").strip().rstrip("/"),
             central_api_key=str(raw.get("central_api_key") or "").strip(),
+            auto_bridge=bool(raw.get("auto_bridge", True)),
+            last_bridge_status=str(raw.get("last_bridge_status") or "").strip(),
+            last_bridge_error=str(raw.get("last_bridge_error") or "").strip(),
         )
 
 
@@ -1286,6 +1302,9 @@ def save_node_link(
         last_sync_error=link.last_sync_error.strip(),
         node_api_url=link.node_api_url.strip().rstrip("/"),
         central_api_key=eff_key,
+        auto_bridge=bool(link.auto_bridge),
+        last_bridge_status=link.last_bridge_status.strip(),
+        last_bridge_error=link.last_bridge_error.strip(),
     )
     path = node_link_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1306,6 +1325,196 @@ def clear_node_link(config: AppConfig) -> bool:
         return False
     path.unlink(missing_ok=True)
     return True
+
+
+def get_local_bridge_status(link: NodeLinkConfig | None) -> dict[str, Any]:
+    """Return live status of this node's saved persistent SSH reverse bridge."""
+    if link is None or not link.enabled or not link.central_ssh.strip():
+        return {
+            "configured": False,
+            "auto_bridge": False,
+            "active": False,
+            "pid": None,
+            "target": "",
+            "local_port": DEFAULT_BRIDGE_LOCAL_PORT,
+            "remote_port": DEFAULT_BRIDGE_REMOTE_PORT,
+            "status": "unconfigured",
+            "error": "",
+        }
+    active_conn = find_active_local_bridge(link.central_ssh, remote_port=link.remote_port)
+    is_active = active_conn is not None
+    status = "active" if is_active else (link.last_bridge_status or "disconnected")
+    return {
+        "configured": True,
+        "auto_bridge": bool(link.auto_bridge),
+        "active": is_active,
+        "pid": active_conn.pid if active_conn is not None else None,
+        "target": link.central_ssh,
+        "ssh_port": link.ssh_port,
+        "local_port": link.local_port,
+        "remote_port": link.remote_port,
+        "status": status,
+        "error": "" if is_active else link.last_bridge_error,
+    }
+
+
+def _save_bridge_state(
+    config: AppConfig,
+    link: NodeLinkConfig,
+    *,
+    status: str,
+    error: str = "",
+    remote_port: int | None = None,
+) -> NodeLinkConfig:
+    changed = (
+        link.last_bridge_status != status
+        or link.last_bridge_error != error
+        or (remote_port is not None and link.remote_port != remote_port)
+    )
+    if not changed:
+        return link
+    link.last_bridge_status = status
+    link.last_bridge_error = error
+    if remote_port is not None:
+        link.remote_port = remote_port
+    with contextlib.suppress(OSError, ValueError):
+        return save_node_link(config, link)
+    return link
+
+
+def ensure_persistent_ssh_bridge(
+    config: AppConfig,
+    link: NodeLinkConfig | None = None,
+    *,
+    force: bool = False,
+    ssh_bin: str | None = None,
+) -> dict[str, Any]:
+    """Ensure this node's persisted SSH reverse bridge is alive, auto-reconnecting if needed.
+
+    Uses non-interactive `BatchMode=yes` so background daemons survive reboots, sleep/wake,
+    and network switches automatically without ever hanging on a password prompt.
+    """
+    eff_link = link or load_node_link(config)
+    if eff_link is None or not eff_link.enabled or not eff_link.central_ssh.strip():
+        return {"ok": True, "active": False, "skipped": True, "reason": "no_central_ssh"}
+    if not eff_link.auto_bridge and not force:
+        return {"ok": True, "active": False, "skipped": True, "reason": "auto_bridge_disabled"}
+
+    existing = find_active_local_bridge(eff_link.central_ssh, remote_port=eff_link.remote_port)
+    if existing is not None:
+        _save_bridge_state(config, eff_link, status="active", error="")
+        return {
+            "ok": True,
+            "active": True,
+            "already_running": True,
+            "pid": existing.pid,
+            "remote_port": eff_link.remote_port,
+            "target": eff_link.central_ssh,
+        }
+
+    binary = ssh_bin or shutil.which("ssh")
+    if not binary:
+        err_msg = "No se encontró el binario 'ssh' en PATH para reconectar el túnel."
+        _save_bridge_state(config, eff_link, status="error", error=err_msg)
+        return {"ok": False, "active": False, "error": err_msg}
+
+    def _spawn_once(target_rport: int) -> tuple[bool, str]:
+        posix_bg = sys.platform != "win32"
+        cmd = build_node_bridge_command(
+            eff_link.central_ssh,
+            local_port=eff_link.local_port,
+            remote_port=target_rport,
+            ssh_port=eff_link.ssh_port,
+            ssh_bin=binary,
+            background=posix_bg,
+            batch_mode=True,
+        )
+        if posix_bg:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=14,
+                )
+            except subprocess.TimeoutExpired:
+                return False, "Tiempo de espera agotado al abrir el túnel SSH."
+            except OSError as exc:
+                return False, str(exc)
+            if proc.returncode == 0:
+                return True, ""
+            return False, (proc.stderr or proc.stdout or f"ssh exit {proc.returncode}").strip()
+
+        # Windows: launch detached background process without console window
+        flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            proc_w = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=flags,
+            )
+            try:
+                _out, err_b = proc_w.communicate(timeout=2.5)
+                err_s = (err_b or b"").decode("utf-8", errors="replace").strip()
+                return False, err_s or f"ssh exit {proc_w.returncode}"
+            except subprocess.TimeoutExpired:
+                # Still running after 2.5s -> tunnel established cleanly
+                return True, ""
+        except OSError as exc:
+            return False, str(exc)
+
+    rport = eff_link.remote_port
+    ok_spawn, err_txt = _spawn_once(rport)
+    if not ok_spawn and ("forwarding failed" in err_txt.lower() or "listen" in err_txt.lower()):
+        diag = diagnose_remote_forward_failure(
+            eff_link.central_ssh,
+            remote_port=rport,
+            ssh_port=eff_link.ssh_port,
+            ssh_bin=binary,
+        )
+        alt_port = int(diag.get("next_free_port") or 0)
+        if diag.get("reason") == "port_in_use" and alt_port > 0 and alt_port != rport:
+            ok_alt, err_alt = _spawn_once(alt_port)
+            if ok_alt:
+                rport = alt_port
+                ok_spawn = True
+                err_txt = ""
+            else:
+                err_txt = err_alt
+
+    if ok_spawn:
+        eff_link = _save_bridge_state(
+            config, eff_link, status="active", error="", remote_port=rport
+        )
+        live = find_active_local_bridge(eff_link.central_ssh, remote_port=rport)
+        return {
+            "ok": True,
+            "active": True,
+            "reconnected": True,
+            "pid": live.pid if live is not None else None,
+            "remote_port": rport,
+            "target": eff_link.central_ssh,
+        }
+
+    low_err = err_txt.lower()
+    if any(
+        tok in low_err
+        for tok in ("permission denied", "publickey", "passphrase", "host key verification")
+    ):
+        friendly = (
+            f"Configura clave SSH sin contraseña (`ssh-copy-id {eff_link.central_ssh}`) "
+            "para que el túnel se reconecte automáticamente al encender el equipo."
+        )
+        _save_bridge_state(config, eff_link, status="auth_required", error=friendly)
+        return {"ok": False, "active": False, "auth_required": True, "error": friendly}
+
+    clean_err = err_txt.splitlines()[-1][:200] if err_txt else "No se pudo abrir el túnel SSH."
+    _save_bridge_state(config, eff_link, status="error", error=clean_err)
+    return {"ok": False, "active": False, "error": clean_err}
 
 
 def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[str, Any]:

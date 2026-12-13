@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.38.3] - 2026-12-13
+
+### Added
+- **Persistent Auto-Reconnecting SSH Reverse Bridges (`nodes.py`, `live_sync.py`, `cli_workspace.py`, `web_ui.py`, `static/index.html`, `static/app.js`)**:
+  - Persisted `auto_bridge`, `last_bridge_status`, and `last_bridge_error` in `node_link.json` (while preserving `central_user`, `central_api_key`, and sync settings when running `llmctl node bridge`).
+  - Added `ensure_persistent_ssh_bridge()` (non-interactive `BatchMode=yes`, automatic port-conflict fallback, and clear `ssh-copy-id` guidance when key auth is missing) and wired it into `NodeSyncDaemon.sync_once()`, `POST /api/node-link`, `POST /api/nodes/sync`, and the new `POST /api/node-link/bridge` endpoint so reverse SSH tunnels automatically reconnect after reboots, sleep/wake, or network changes.
+  - Added live persistent tunnel status (`#nodeBridgeStatusLine`), one-click **Reconectar túnel SSH** button (`#reconnectBridgeBtn`), and **Mantener túnel SSH persistente** checkboxes in Web UI, plus live tunnel status in `llmctl node status`.
+
 ## [0.38.2] - 2026-12-13
 
 ### Added

@@ -4546,6 +4546,7 @@ async function loadNodes() {
     state.nodeSyncState = d.sync_state || null;
     state.nodeSharing = d.node_sharing || null;
     state.nodeLink = d.node_link || null;
+    state.bridgeStatus = d.bridge_status || null;
     state.centralStatus = d.central_status || null;
     state.localDataCounts = d.local_data_counts || null;
     const online = state.nodes.filter(n => n.enabled && n.last_status === 'online').length;
@@ -4678,6 +4679,25 @@ function renderNodeLinkStatus() {
       const ls = formatConvFullDate(link.last_sync_at);
       const errTxt = link.last_sync_error ? ` · <span style="color:var(--warn);">${escHtml(link.last_sync_error)}</span>` : '';
       syncLineEl.innerHTML = `Sincronización automática: <strong>${link.auto_sync ? `ON (cada ${link.sync_interval_s || 30}s)` : 'OFF'}</strong>${ls ? ` · Última sync: ${escHtml(ls)}` : ''}${hb ? ` · Último latido: ${escHtml(hb)}` : ''}${errTxt}`;
+    }
+    const bridgeLineEl = $('nodeBridgeStatusLine');
+    const reconnBtn = $('reconnectBridgeBtn');
+    const bst = state.bridgeStatus || {};
+    if (bridgeLineEl) {
+      if (link.central_ssh) {
+        bridgeLineEl.style.display = 'block';
+        if (bst.active) {
+          bridgeLineEl.innerHTML = `Túnel SSH persistente: <strong style="color:var(--ok,#10b981);">Activo</strong> (PID ${escHtml(String(bst.pid || '-'))} · <code>:${link.local_port || 8081} → central:${link.remote_port || 18081}</code> · auto-reconexión ${link.auto_bridge !== false ? 'ON' : 'OFF'})`;
+        } else {
+          const bErr = bst.error || link.last_bridge_error || '';
+          bridgeLineEl.innerHTML = `Túnel SSH persistente: <strong style="color:var(--warn,#f59e0b);">Desconectado</strong> (<code>${escHtml(link.central_ssh)}</code> · auto-reconexión ${link.auto_bridge !== false ? 'ON' : 'OFF'})${bErr ? ` · <span style="color:var(--warn);">${escHtml(bErr)}</span>` : ''}`;
+        }
+      } else {
+        bridgeLineEl.style.display = 'none';
+      }
+    }
+    if (reconnBtn) {
+      reconnBtn.style.display = link.central_ssh ? 'inline-flex' : 'none';
     }
     const errBox = $('nodeLinkErrorBox');
     if (errBox) {
@@ -4850,7 +4870,7 @@ if ($('detectConnectInfoBtn')) {
   };
 }
 
-async function saveNodeLinkFields(node_name, central_url, central_ssh, central_user = 'default', auto_sync = true, btnEl = null, central_api_key = '') {
+async function saveNodeLinkFields(node_name, central_url, central_ssh, central_user = 'default', auto_sync = true, btnEl = null, central_api_key = '', auto_bridge = true) {
   if (!node_name || !central_url) {
     showToast('Indica el alias de este nodo y la URL del servidor central', 'err');
     return false;
@@ -4858,7 +4878,7 @@ async function saveNodeLinkFields(node_name, central_url, central_ssh, central_u
   const prevTxt = btnEl ? btnEl.textContent : '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Guardando...'; }
   try {
-    const payload = { node_name, central_url, central_ssh, central_user: central_user || 'default', auto_sync: Boolean(auto_sync) };
+    const payload = { node_name, central_url, central_ssh, central_user: central_user || 'default', auto_sync: Boolean(auto_sync), auto_bridge: Boolean(auto_bridge) };
     if (central_api_key) payload.central_api_key = central_api_key;
     const r = await fetch('/api/node-link', {
       method: 'POST',
@@ -4917,6 +4937,29 @@ if ($('syncNodesNowBtn')) {
 if ($('sidebarNodeBadge')) {
   $('sidebarNodeBadge').onclick = () => switchView('nodes');
 }
+if ($('reconnectBridgeBtn')) {
+  $('reconnectBridgeBtn').onclick = async () => {
+    const btn = $('reconnectBridgeBtn');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Reconectando túnel...';
+    try {
+      const r = await fetch('/api/node-link/bridge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) {
+        showToast((d.bridge && d.bridge.error) || d.error || 'No se pudo abrir el túnel SSH', 'err');
+      } else {
+        showToast(`Túnel SSH activo (puerto remoto ${d.bridge?.remote_port || ''})`, 'ok');
+      }
+      await loadNodes();
+    } catch (_) {
+      showToast('Error al reconectar túnel SSH', 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  };
+}
 if ($('saveNodeLinkBtn')) {
   $('saveNodeLinkBtn').onclick = async () => {
     const node_name = ($('nodeLinkNameInput')?.value || '').trim();
@@ -4925,7 +4968,8 @@ if ($('saveNodeLinkBtn')) {
     const central_user = ($('nodeLinkCentralUserInput')?.value || 'default').trim() || 'default';
     const central_api_key = ($('nodeLinkCentralKeyInput')?.value || '').trim();
     const auto_sync = $('nodeLinkAutoSyncChk') ? Boolean($('nodeLinkAutoSyncChk').checked) : true;
-    await saveNodeLinkFields(node_name, central_url, central_ssh, central_user, auto_sync, $('saveNodeLinkBtn'), central_api_key);
+    const auto_bridge = $('nodeLinkAutoBridgeChk') ? Boolean($('nodeLinkAutoBridgeChk').checked) : true;
+    await saveNodeLinkFields(node_name, central_url, central_ssh, central_user, auto_sync, $('saveNodeLinkBtn'), central_api_key, auto_bridge);
   };
 }
 if ($('editNodeLinkBtn')) {
@@ -4944,6 +4988,7 @@ if ($('editNodeLinkBtn')) {
         $('nodeEditCentralKeyInput').placeholder = link.has_central_api_key ? 'Clave guardada (vacío conserva)' : 'Vacío si no exige autenticación';
       }
       if ($('nodeEditAutoSyncChk')) $('nodeEditAutoSyncChk').checked = link.auto_sync !== false;
+      if ($('nodeEditAutoBridgeChk')) $('nodeEditAutoBridgeChk').checked = link.auto_bridge !== false;
     }
     panel.style.display = willShow ? 'block' : 'none';
   };
@@ -4962,7 +5007,8 @@ if ($('saveEditNodeLinkBtn')) {
     const central_ssh = ($('nodeEditCentralSshInput')?.value || '').trim();
     const central_api_key = ($('nodeEditCentralKeyInput')?.value || '').trim();
     const auto_sync = $('nodeEditAutoSyncChk') ? Boolean($('nodeEditAutoSyncChk').checked) : true;
-    await saveNodeLinkFields(node_name, central_url, central_ssh, central_user, auto_sync, $('saveEditNodeLinkBtn'), central_api_key);
+    const auto_bridge = $('nodeEditAutoBridgeChk') ? Boolean($('nodeEditAutoBridgeChk').checked) : true;
+    await saveNodeLinkFields(node_name, central_url, central_ssh, central_user, auto_sync, $('saveEditNodeLinkBtn'), central_api_key, auto_bridge);
   };
 }
 if ($('unlinkNodeBtn')) {
