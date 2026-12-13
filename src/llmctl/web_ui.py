@@ -713,7 +713,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
         def _require_auth(self, path: str) -> bool:
             if not state.login_required():
                 return True
-            if not path.startswith("/api/") or path.startswith("/api/auth/"):
+            if not path.startswith("/api/") or path in {
+                "/api/auth/status",
+                "/api/auth/login",
+                "/api/auth/logout",
+            }:
                 return True
             if self._is_authenticated():
                 return True
@@ -4337,8 +4341,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 else:
                     for k, v in raw_env.items():
                         ks = str(k).strip()
-                        if ks:
-                            new_env[ks] = str(v)
+                        vs = str(v)
+                        if ks and vs.strip():
+                            new_env[ks] = vs
 
             new_hdrs = dict(existing.headers)
             raw_hdrs = body.get("headers")
@@ -4348,8 +4353,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 else:
                     for k, v in raw_hdrs.items():
                         ks = str(k).strip()
-                        if ks:
-                            new_hdrs[ks] = str(v)
+                        vs = str(v)
+                        if ks and vs.strip():
+                            new_hdrs[ks] = vs
 
             updated = McpServerConfig.from_dict(
                 {

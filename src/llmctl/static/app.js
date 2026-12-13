@@ -1873,6 +1873,12 @@ async function rewindToTurn(msgIndex) {
   if (!state.tempChat && state.currentConvId) {
     if (state.messages.length) {
       await persistCurrentConversation(state.selectedModel);
+    } else {
+      const staleId = state.currentConvId;
+      state.currentConvId = null;
+      await fetch(`/api/conversations/${encodeURIComponent(staleId)}`, { method: 'DELETE' }).catch(() => {});
+      loadConversations();
+      if (state.activeProjectId) loadProjectFolderConversations(state.activeProjectId);
     }
   }
   showToast('Has vuelto atrás en la conversación');
