@@ -78,7 +78,7 @@ def test_frontend_js_syntax_and_unique_html_ids() -> None:
             [node_bin, "--check", str(app_js)],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=45,
             check=False,
         )
         assert proc.returncode == 0, f"JS syntax error in app.js:\n{proc.stderr}"

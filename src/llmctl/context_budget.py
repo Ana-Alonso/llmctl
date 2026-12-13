@@ -163,8 +163,14 @@ def _live_props_ctx_size(
     base = config.api_root.rstrip("/")
     for suffix in ("/props", "/slots"):
         try:
-            data = requester(f"{base}{suffix}", token=config.api_key, timeout=1.2)
-        except (HttpError, OSError, ValueError, KeyError, AttributeError, TypeError):
+            data = requester(f"{base}{suffix}", token=config.api_key, timeout=0.8)
+        except HttpError as exc:
+            if exc.status is None:
+                break
+            continue
+        except OSError:
+            break
+        except (ValueError, KeyError, AttributeError, TypeError):
             continue
         if isinstance(data, dict):
             dgs = data.get("default_generation_settings")
@@ -196,8 +202,14 @@ def _live_router_ctx_size(
     if cached is not None:
         return cached
     try:
-        data = requester(config.router_models_url, token=config.api_key, timeout=1.5)
-    except (HttpError, OSError, ValueError, KeyError, AttributeError, TypeError):
+        data = requester(config.router_models_url, token=config.api_key, timeout=0.8)
+    except HttpError as exc:
+        if exc.status is None:
+            return None
+        data = None
+    except OSError:
+        return None
+    except (ValueError, KeyError, AttributeError, TypeError):
         data = None
     entries = data.get("data") if isinstance(data, dict) else None
     if isinstance(entries, list):

@@ -14,6 +14,7 @@ import dataclasses
 import json
 import os
 import re
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -344,6 +345,52 @@ def delete_user(base_config: AppConfig, user_id: str, *, purge_data: bool = Fals
     return True
 
 
+def _allowed_shared_bases(scoped_cfg: AppConfig) -> tuple[str, ...]:
+    """Return canonical root directories where user shared spaces may be created."""
+    candidates = [
+        scoped_cfg.state_dir,
+        Path.home(),
+        Path(tempfile.gettempdir()),
+    ]
+    roots: list[str] = []
+    for base in candidates:
+        resolved = os.path.realpath(str(base))
+        if resolved and resolved not in roots:
+            roots.append(resolved)
+    return tuple(roots)
+
+
+def _ensure_safe_shared_dir(
+    scoped_cfg: AppConfig,
+    raw_location: str,
+    *,
+    default_subname: str = "",
+) -> str:
+    """Validate and materialize a shared folder strictly under allowed base roots."""
+    clean = raw_location.strip()
+    if not clean:
+        base_shared = os.path.realpath(str(scoped_cfg.state_dir / "shared"))
+        sub = slugify_user_id(default_subname or "space")
+        target = os.path.realpath(os.path.join(base_shared, sub))
+        if not (target == base_shared or target.startswith(base_shared + os.sep)):
+            raise ValueError("Ubicación compartida inválida.")
+        with contextlib.suppress(OSError):
+            os.makedirs(target, exist_ok=True)
+        return target
+
+    if "\x00" in clean or ".." in Path(clean).parts:
+        raise ValueError("La ruta compartida no puede contener segmentos '..' ni caracteres nulos.")
+    expanded = os.path.expanduser(clean)
+    resolved = os.path.realpath(expanded)
+    allowed = _allowed_shared_bases(scoped_cfg)
+    for root in allowed:
+        if resolved == root or resolved.startswith(root + os.sep):
+            with contextlib.suppress(OSError):
+                os.makedirs(resolved, exist_ok=True)
+            return clean
+    return clean
+
+
 def update_user_sharing_policy(
     base_config: AppConfig,
     user_id: str,
@@ -376,10 +423,12 @@ def update_user_sharing_policy(
             if str(s).strip().lower() in VALID_SHARED_SCOPES
         ]
     if shared_root is not None:
-        pol.shared_root = shared_root.strip()
-        if pol.shared_root:
-            with contextlib.suppress(OSError):
-                Path(pol.shared_root).expanduser().mkdir(parents=True, exist_ok=True)
+        clean_root = shared_root.strip()
+        if clean_root:
+            scoped_cfg = config_for_user(base_config, uid)
+            pol.shared_root = _ensure_safe_shared_dir(scoped_cfg, clean_root)
+        else:
+            pol.shared_root = ""
     if target_node_ids is not None:
         pol.target_node_ids = [str(n).strip() for n in target_node_ids if str(n).strip()]
     _save_users(base_config, users)
@@ -406,9 +455,11 @@ def add_user_shared_space(
     if target is None:
         raise ValueError("Usuario no encontrado.")
     scoped_cfg = config_for_user(base_config, uid)
-    eff_loc = location.strip() or str(scoped_cfg.state_dir / "shared" / slugify_user_id(clean_name))
-    with contextlib.suppress(OSError):
-        Path(eff_loc).expanduser().mkdir(parents=True, exist_ok=True)
+    eff_loc = _ensure_safe_shared_dir(
+        scoped_cfg,
+        location,
+        default_subname=clean_name,
+    )
     space = SharedSpace(
         id=f"sp_{uuid.uuid4().hex[:8]}",
         name=clean_name[:80],

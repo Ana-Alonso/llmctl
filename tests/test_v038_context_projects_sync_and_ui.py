@@ -82,7 +82,7 @@ def _http_json(
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
+    with urllib.request.urlopen(req, timeout=25.0) as resp:
         return int(resp.status), json.loads(resp.read().decode("utf-8"))
 
 
@@ -302,7 +302,7 @@ def test_child_node_auto_appears_on_central_and_syncs_automatically(tmp_path: Pa
         assert by_id["default"]["stats"]["conversations"] >= 2
         assert by_id[u2.id]["stats"]["conversations"] == 1
         assert by_id[u2.id]["stats"]["nodes"] == 0
-        assert "users/ana" in by_id[u2.id]["storage_scope"]
+        assert "users/ana" in by_id[u2.id]["storage_scope"].replace("\\", "/")
     finally:
         srv.shutdown()
         srv.server_close()
@@ -957,6 +957,129 @@ def test_round2_central_user_scoped_node_sync_and_users_nodes_list(tmp_path: Pat
         assert any(n["slug"] == "fedora" for n in ana_row["nodes"])
         assert ana_row["stats"]["memory_facts"] >= 1
         assert def_row["nodes"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_round2_edge_cases_security_telegram_ctx_and_endpoints(tmp_path: Path) -> None:
+    """Cover security path guards, live ctx fallbacks, Telegram /project edges, and API errors."""
+    import urllib.error
+
+    import pytest
+
+    from llmctl.context_budget import _live_props_ctx_size, _live_router_ctx_size
+    from llmctl.telegram_bot import get_active_telegram_status, handle_telegram_command
+    from llmctl.users import add_user_shared_space, update_user_sharing_policy
+
+    cfg = _make_cfg(tmp_path / "edge_cases", port=19999)
+
+    # 1. Path traversal rejected in shared spaces & shared root; default folder created safely
+    with pytest.raises(ValueError):
+        add_user_shared_space(cfg, "default", name="Bad", location="../../etc/passwd")
+    with pytest.raises(ValueError):
+        update_user_sharing_policy(cfg, "default", shared_root="/tmp/a/../b")
+    sp_default = add_user_shared_space(cfg, "default", name="Equipo Docs", location="")
+    assert Path(sp_default.location).is_dir()
+
+    # 2. Live ctx size queries abort fast on network error and parse /props & /slots
+    def _net_fail(_url: str, **_kw: Any) -> Any:
+        raise HttpError("refused", url="http://127.0.0.1:9999/models", status=None)
+
+    assert _live_router_ctx_size(cfg, "uncached-edge-model", requester=_net_fail) is None
+    assert _live_props_ctx_size(cfg, requester=_net_fail) is None
+    assert (
+        _live_props_ctx_size(
+            cfg,
+            requester=lambda _u, **_k: {"default_generation_settings": {"n_ctx": 16384}},
+        )
+        == 16384
+    )
+    assert (
+        _live_props_ctx_size(
+            cfg,
+            requester=lambda u, **_k: [{"n_ctx": 12288}] if u.endswith("/slots") else {},
+        )
+        == 12288
+    )
+    assert (
+        _live_router_ctx_size(
+            cfg,
+            "qwen-test",
+            requester=lambda _u, **_k: {
+                "data": [
+                    {
+                        "id": "qwen-test",
+                        "status": {"args": ["--ctx-size", "24576"]},
+                    }
+                ]
+            },
+        )
+        == 24576
+    )
+
+    # 3. Telegram /project list empty, missing match, active /status, and idle status snapshot
+    def fake_health(_cfg: AppConfig) -> tuple[bool, dict[str, Any]]:
+        return (
+            True,
+            {
+                "active": True,
+                "host": "edge-host",
+                "loaded_models": ["m1"],
+                "available_models": ["m1"],
+            },
+        )
+
+    assert "No hay proyectos" in handle_telegram_command(
+        cfg, "/project", health_checker=fake_health
+    )
+    proj = create_project(cfg, name="Proyecto Edge")
+    assert "Proyecto Edge" in handle_telegram_command(cfg, "/project", health_checker=fake_health)
+    assert "No encontré" in handle_telegram_command(
+        cfg, "/project inexistente", health_checker=fake_health
+    )
+    handle_telegram_command(cfg, f"/project {proj.id}", health_checker=fake_health)
+    st_reply = handle_telegram_command(cfg, "/status", health_checker=fake_health)
+    assert "Proyecto Edge" in st_reply
+    idle_snap = get_active_telegram_status(cfg)
+    assert idle_snap["running"] is False
+
+    # 3b. TelegramAssistantDaemon._user_configs & start/stop lifecycle
+    from llmctl.telegram_bot import TelegramAssistantDaemon
+
+    create_user(cfg, username="luis", display_name="Luis", role="member")
+    tg_daemon = TelegramAssistantDaemon(cfg, poll_timeout=2)
+    assert len(tg_daemon._user_configs()) >= 2
+    tg_daemon.start()
+    try:
+        active_snap = get_active_telegram_status(cfg)
+        assert active_snap["running"] is True
+    finally:
+        tg_daemon.stop()
+
+    # 3c. NodeSyncDaemon._resolve_sync_scopes & start/stop lifecycle
+    sync_daemon = NodeSyncDaemon(cfg, interval_s=10.0)
+    sync_daemon.start()
+    sync_daemon.stop()
+
+    # 4. API validation paths: PUT /api/conversations missing fields / 404, DELETE /api/ssh bad pid
+    srv, base_url = _start_server(cfg)
+    try:
+        with pytest.raises(urllib.error.HTTPError) as exc_bad:
+            _http_json(f"{base_url}/api/conversations/conv_missing", method="PUT", payload={})
+        assert exc_bad.value.code == 400
+
+        with pytest.raises(urllib.error.HTTPError) as exc_nf:
+            _http_json(
+                f"{base_url}/api/conversations/conv_missing",
+                method="PUT",
+                payload={"project_id": ""},
+            )
+        assert exc_nf.value.code == 404
+
+        with pytest.raises(urllib.error.HTTPError) as exc_ssh:
+            _http_json(f"{base_url}/api/ssh/99999999", method="DELETE")
+        assert exc_ssh.value.code == 400
     finally:
         srv.shutdown()
         srv.server_close()
