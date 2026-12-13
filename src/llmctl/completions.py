@@ -21,6 +21,7 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("pull", "Pre-descargar y cargar un modelo vía llama-server"),
     ("clean", "Detectar y limpiar modelos huérfanos en caché"),
     ("chat", "Chatear en terminal con streaming SSE y soporte de pipes"),
+    ("code", "Agente CLI de workspace sobre archivos y comandos locales"),
     ("research", "Deep Research multimodal con baremo académico y export .md/.docx"),
     ("web", "Abrir Web UI local estilo Gemini para Chat y Deep Research"),
     ("bench", "Comparar rendimiento (TTFT y tok/s) entre modelos"),
@@ -48,11 +49,15 @@ SUBCOMMANDS: list[tuple[str, str]] = [
     ("project", "Gestionar proyectos aislados (ls, create, show, edit, rm)"),
     ("mcp", "Gestionar conectores MCP (ls, catalog, add, connect, on, off, rm)"),
     ("schedule", "Gestionar tareas programadas (ls, add, run, runs, on, off, rm)"),
+    ("user", "Gestionar usuarios locales, cambio activo, renombrado y compartición"),
+    ("slash", "Gestionar comandos personalizados / para Chat y Web UI"),
     ("notify", "Configurar y probar avisos por Telegram o Discord"),
     ("profile", "Gestionar perfiles locales y remotos (con API key)"),
     ("server", "Instalar o actualizar binarios oficiales de llama.cpp"),
     ("service", "Instalar, desinstalar o inspeccionar el backend de servicio"),
     ("skill", "Gestionar, importar y ejecutar skills centralizadas"),
+    ("update", "Comprobar o instalar actualizaciones de llmctl (local y nodos SSH)"),
+    ("uninstall", "Desinstalar llmctl y opcionalmente purgar datos locales"),
     ("env", "Exportar variables OPENAI_BASE_URL / OPENAI_API_KEY para tu shell"),
     ("integrate", "Generar config para opencode, continue, cline, aider, zed, claude-code"),
     ("init", "Asistente interactivo de configuración inicial"),
@@ -65,6 +70,30 @@ SKILL_SUBCOMMANDS = ["add", "import", "list", "rm", "run"]
 SERVICE_SUBCOMMANDS = ["install", "uninstall", "info"]
 PROFILE_SUBCOMMANDS = ["list", "set", "use", "rm"]
 SERVER_SUBCOMMANDS = ["install", "update", "info"]
+USER_SUBCOMMANDS = ["ls", "add", "switch", "rename", "sharing", "space", "rm"]
+NODE_SUBCOMMANDS = [
+    "ls",
+    "add",
+    "test",
+    "on",
+    "off",
+    "rm",
+    "bridge",
+    "link",
+    "unlink",
+    "status",
+    "sync",
+    "invite",
+    "transfer",
+]
+MEMORY_SUBCOMMANDS = ["ls", "add", "rm", "clear", "on", "off"]
+PROJECT_SUBCOMMANDS = ["ls", "create", "show", "edit", "rm"]
+MCP_SUBCOMMANDS = ["ls", "catalog", "add", "add-path", "connect", "on", "off", "rm"]
+SCHEDULE_SUBCOMMANDS = ["ls", "add", "run", "runs", "clear-runs", "on", "off", "rm"]
+RAG_SUBCOMMANDS = ["stats", "reindex", "search"]
+DATA_SUBCOMMANDS = ["info", "export", "import", "purge"]
+SSH_SUBCOMMANDS = ["ls", "close"]
+SLASH_SUBCOMMANDS = ["ls", "add", "rm"]
 SHELLS = ["bash", "zsh", "fish", "powershell"]
 
 
@@ -75,6 +104,16 @@ def generate_bash() -> str:
     service_cmds = " ".join(SERVICE_SUBCOMMANDS)
     profile_cmds = " ".join(PROFILE_SUBCOMMANDS)
     server_cmds = " ".join(SERVER_SUBCOMMANDS)
+    user_cmds = " ".join(USER_SUBCOMMANDS)
+    node_cmds = " ".join(NODE_SUBCOMMANDS)
+    memory_cmds = " ".join(MEMORY_SUBCOMMANDS)
+    project_cmds = " ".join(PROJECT_SUBCOMMANDS)
+    mcp_cmds = " ".join(MCP_SUBCOMMANDS)
+    schedule_cmds = " ".join(SCHEDULE_SUBCOMMANDS)
+    rag_cmds = " ".join(RAG_SUBCOMMANDS)
+    data_cmds = " ".join(DATA_SUBCOMMANDS)
+    ssh_cmds = " ".join(SSH_SUBCOMMANDS)
+    slash_cmds = " ".join(SLASH_SUBCOMMANDS)
     shells = " ".join(SHELLS)
     return f"""# Bash completion for llmctl
 _llmctl_aliases() {{
@@ -98,7 +137,7 @@ _llmctl_complete() {{
     fi
 
     case "$cmd" in
-        rm|borrar|pull|load|set|show|clone|inspect|tune|chat|research|bench)
+        rm|borrar|pull|load|set|show|clone|inspect|tune|chat|code|research|bench)
             COMPREPLY=( $(compgen -W "$(_llmctl_aliases)" -- "$cur") )
             ;;
         unload)
@@ -128,6 +167,36 @@ _llmctl_complete() {{
             ;;
         server)
             COMPREPLY=( $(compgen -W "{server_cmds}" -- "$cur") )
+            ;;
+        user)
+            COMPREPLY=( $(compgen -W "{user_cmds}" -- "$cur") )
+            ;;
+        node)
+            COMPREPLY=( $(compgen -W "{node_cmds}" -- "$cur") )
+            ;;
+        memory)
+            COMPREPLY=( $(compgen -W "{memory_cmds}" -- "$cur") )
+            ;;
+        project)
+            COMPREPLY=( $(compgen -W "{project_cmds}" -- "$cur") )
+            ;;
+        mcp)
+            COMPREPLY=( $(compgen -W "{mcp_cmds}" -- "$cur") )
+            ;;
+        schedule)
+            COMPREPLY=( $(compgen -W "{schedule_cmds}" -- "$cur") )
+            ;;
+        rag)
+            COMPREPLY=( $(compgen -W "{rag_cmds}" -- "$cur") )
+            ;;
+        data)
+            COMPREPLY=( $(compgen -W "{data_cmds}" -- "$cur") )
+            ;;
+        ssh)
+            COMPREPLY=( $(compgen -W "{ssh_cmds}" -- "$cur") )
+            ;;
+        slash)
+            COMPREPLY=( $(compgen -W "{slash_cmds}" -- "$cur") )
             ;;
         completion)
             COMPREPLY=( $(compgen -W "{shells}" -- "$cur") )
@@ -173,7 +242,7 @@ _llmctl() {{
       ;;
     args)
       case "$line[1]" in
-        rm|borrar|pull|load|unload|set|show|clone|inspect|tune|chat|research|bench)
+        rm|borrar|pull|load|unload|set|show|clone|inspect|tune|chat|code|research|bench)
           (( CURRENT == 2 )) && _llmctl_aliases
           ;;
         test)
@@ -237,6 +306,56 @@ _llmctl() {{
           )
           _describe 'servidor' srv_cmds
           ;;
+        user)
+          local -a user_cmds
+          user_cmds=({" ".join(f"'{c}'" for c in USER_SUBCOMMANDS)})
+          _describe 'usuario' user_cmds
+          ;;
+        node)
+          local -a node_cmds
+          node_cmds=({" ".join(f"'{c}'" for c in NODE_SUBCOMMANDS)})
+          _describe 'nodo' node_cmds
+          ;;
+        memory)
+          local -a mem_cmds
+          mem_cmds=({" ".join(f"'{c}'" for c in MEMORY_SUBCOMMANDS)})
+          _describe 'memoria' mem_cmds
+          ;;
+        project)
+          local -a proj_cmds
+          proj_cmds=({" ".join(f"'{c}'" for c in PROJECT_SUBCOMMANDS)})
+          _describe 'proyecto' proj_cmds
+          ;;
+        mcp)
+          local -a mcp_cmds
+          mcp_cmds=({" ".join(f"'{c}'" for c in MCP_SUBCOMMANDS)})
+          _describe 'mcp' mcp_cmds
+          ;;
+        schedule)
+          local -a sched_cmds
+          sched_cmds=({" ".join(f"'{c}'" for c in SCHEDULE_SUBCOMMANDS)})
+          _describe 'tarea' sched_cmds
+          ;;
+        rag)
+          local -a rag_cmds
+          rag_cmds=({" ".join(f"'{c}'" for c in RAG_SUBCOMMANDS)})
+          _describe 'rag' rag_cmds
+          ;;
+        data)
+          local -a data_cmds
+          data_cmds=({" ".join(f"'{c}'" for c in DATA_SUBCOMMANDS)})
+          _describe 'datos' data_cmds
+          ;;
+        ssh)
+          local -a ssh_cmds
+          ssh_cmds=({" ".join(f"'{c}'" for c in SSH_SUBCOMMANDS)})
+          _describe 'ssh' ssh_cmds
+          ;;
+        slash)
+          local -a slash_cmds
+          slash_cmds=({" ".join(f"'{c}'" for c in SLASH_SUBCOMMANDS)})
+          _describe 'slash' slash_cmds
+          ;;
         completion)
           local -a shells
           shells=('bash' 'zsh' 'fish' 'powershell')
@@ -258,7 +377,7 @@ def generate_fish() -> str:
         lines.append(f"complete -c llmctl -n '__fish_use_subcommand' -a '{name}' -d '{escaped}'")
     lines.extend(
         [
-            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull load unload test set chat research bench' -a '(llmctl ls --names-only 2>/dev/null)'",
+            "complete -c llmctl -n '__fish_seen_subcommand_from rm pull load unload test set chat code research bench' -a '(llmctl ls --names-only 2>/dev/null)'",
             "complete -c llmctl -n '__fish_seen_subcommand_from unload' -l all -d 'Descargar todos los modelos de VRAM'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l text -d 'Test de texto'",
             "complete -c llmctl -n '__fish_seen_subcommand_from test' -l vision -d 'Test de visión'",
@@ -270,6 +389,16 @@ def generate_fish() -> str:
             "complete -c llmctl -n '__fish_seen_subcommand_from service' -a 'install uninstall info'",
             "complete -c llmctl -n '__fish_seen_subcommand_from profile' -a 'list set use rm'",
             "complete -c llmctl -n '__fish_seen_subcommand_from server' -a 'install update info'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from user' -a '{' '.join(USER_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from node' -a '{' '.join(NODE_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from memory' -a '{' '.join(MEMORY_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from project' -a '{' '.join(PROJECT_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from mcp' -a '{' '.join(MCP_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from schedule' -a '{' '.join(SCHEDULE_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from rag' -a '{' '.join(RAG_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from data' -a '{' '.join(DATA_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from ssh' -a '{' '.join(SSH_SUBCOMMANDS)}'",
+            f"complete -c llmctl -n '__fish_seen_subcommand_from slash' -a '{' '.join(SLASH_SUBCOMMANDS)}'",
             "complete -c llmctl -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish powershell'",
         ]
     )
@@ -283,6 +412,16 @@ def generate_powershell() -> str:
     service_ps = ", ".join(f"'{c}'" for c in SERVICE_SUBCOMMANDS)
     profile_ps = ", ".join(f"'{c}'" for c in PROFILE_SUBCOMMANDS)
     server_ps = ", ".join(f"'{c}'" for c in SERVER_SUBCOMMANDS)
+    user_ps = ", ".join(f"'{c}'" for c in USER_SUBCOMMANDS)
+    node_ps = ", ".join(f"'{c}'" for c in NODE_SUBCOMMANDS)
+    memory_ps = ", ".join(f"'{c}'" for c in MEMORY_SUBCOMMANDS)
+    project_ps = ", ".join(f"'{c}'" for c in PROJECT_SUBCOMMANDS)
+    mcp_ps = ", ".join(f"'{c}'" for c in MCP_SUBCOMMANDS)
+    schedule_ps = ", ".join(f"'{c}'" for c in SCHEDULE_SUBCOMMANDS)
+    rag_ps = ", ".join(f"'{c}'" for c in RAG_SUBCOMMANDS)
+    data_ps = ", ".join(f"'{c}'" for c in DATA_SUBCOMMANDS)
+    ssh_ps = ", ".join(f"'{c}'" for c in SSH_SUBCOMMANDS)
+    slash_ps = ", ".join(f"'{c}'" for c in SLASH_SUBCOMMANDS)
     shells_ps = ", ".join(f"'{s}'" for s in SHELLS)
     return f"""# PowerShell completion for llmctl
 Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
@@ -300,7 +439,7 @@ Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
 
     $cmd = $tokens[1]
     switch ($cmd) {{
-        {{ $_ -in 'rm', 'pull', 'load', 'unload', 'test', 'set', 'chat', 'research', 'bench' }} {{
+        {{ $_ -in 'rm', 'pull', 'load', 'unload', 'test', 'set', 'chat', 'code', 'research', 'bench' }} {{
             if ($count -le 3) {{
                 $aliases = @(llmctl ls --names-only 2>$null)
                 $aliases | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
@@ -329,6 +468,56 @@ Register-ArgumentCompleter -Native -CommandName llmctl -ScriptBlock {{
         }}
         'server' {{
             @({server_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'user' {{
+            @({user_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'node' {{
+            @({node_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'memory' {{
+            @({memory_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'project' {{
+            @({project_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'mcp' {{
+            @({mcp_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'schedule' {{
+            @({schedule_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'rag' {{
+            @({rag_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'data' {{
+            @({data_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'ssh' {{
+            @({ssh_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+            }}
+        }}
+        'slash' {{
+            @({slash_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
                 [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
             }}
         }}

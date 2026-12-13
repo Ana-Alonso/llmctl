@@ -407,20 +407,67 @@ def propagate_update_to_node(
     )
 
 
+def collect_update_nodes(
+    config: AppConfig,
+    *,
+    all_users: bool = False,
+) -> list[InferenceNode]:
+    """Return enabled hybrid nodes for this config (optionally aggregated across all users)."""
+    configs: list[AppConfig] = [config]
+    if all_users:
+        try:
+            from llmctl.users import config_for_user, list_users
+
+            configs.extend(
+                config_for_user(config, u.id) for u in list_users(config) if u.id != "default"
+            )
+        except Exception:
+            pass
+    seen: set[str] = set()
+    out: list[InferenceNode] = []
+    for cfg in configs:
+        for nd in load_nodes(cfg):
+            if not nd.enabled:
+                continue
+            dedup_key = (
+                f"ssh:{nd.ssh_target.strip().lower()}:{nd.ssh_port}"
+                if nd.ssh_target.strip()
+                else f"id:{nd.id}"
+            )
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            out.append(nd)
+    return out
+
+
 def propagate_update_to_nodes(
     config: AppConfig,
     *,
     node_ref: str | None = None,
     restart: bool = True,
     timeout: float = 180.0,
+    all_users: bool = False,
 ) -> list[NodeUpdateResult]:
     """Propagate an llmctl update to one specific node or all enabled hybrid nodes."""
     if node_ref:
         node = find_node(config, node_ref)
+        if node is None and all_users:
+            try:
+                from llmctl.users import config_for_user, list_users
+
+                for u in list_users(config):
+                    if u.id == "default":
+                        continue
+                    node = find_node(config_for_user(config, u.id), node_ref)
+                    if node is not None:
+                        break
+            except Exception:
+                node = None
         if node is None:
             raise KeyError(f"Nodo '{node_ref}' no encontrado.")
         return [propagate_update_to_node(node, restart=restart, timeout=timeout)]
-    nodes = [n for n in load_nodes(config) if n.enabled]
+    nodes = collect_update_nodes(config, all_users=all_users)
     return [propagate_update_to_node(n, restart=restart, timeout=timeout) for n in nodes]
 
 

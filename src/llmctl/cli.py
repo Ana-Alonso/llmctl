@@ -2794,11 +2794,15 @@ def _cmd_load(config: AppConfig, console: Console, *, alias: str | None) -> int:
     if not picked:
         return 1
 
+    from llmctl.nodes import resolve_inference_target
+
+    ucfg = _cli_user_config(config)
+    infer_cfg, infer_model, _ = resolve_inference_target(ucfg, picked)
     t0 = time.monotonic()
     with console.spinner(
         tr("Cargando [{alias}] en VRAM...", "Loading [{alias}] into VRAM...", alias=picked)
     ):
-        ok, detail = load_model_via_api(config, picked, timeout=300.0)
+        ok, detail = load_model_via_api(infer_cfg, infer_model, timeout=300.0)
     elapsed = round(time.monotonic() - t0, 2)
     if console.json_mode:
         console.emit_json(
@@ -2807,7 +2811,7 @@ def _cmd_load(config: AppConfig, console: Console, *, alias: str | None) -> int:
                 "alias": picked,
                 "detail": detail,
                 "elapsed_s": elapsed,
-                "api_root": config.api_root,
+                "api_root": infer_cfg.api_root,
             }
         )
         return 0 if ok else 1
@@ -2877,13 +2881,17 @@ def _cmd_unload(
             return _cmd_service_action(config, console, "free_vram")
         target = picked
 
+    from llmctl.nodes import resolve_inference_target
+
+    ucfg = _cli_user_config(config)
+    infer_cfg, infer_model, _ = resolve_inference_target(ucfg, target)
     with console.spinner(
         tr("Descargando [{alias}] de VRAM...", "Unloading [{alias}] from VRAM...", alias=target)
     ):
-        ok, detail = unload_model_via_api(config, target, timeout=20.0)
+        ok, detail = unload_model_via_api(infer_cfg, infer_model, timeout=20.0)
     if console.json_mode:
         console.emit_json(
-            {"ok": ok, "alias": target, "detail": detail, "api_root": config.api_root}
+            {"ok": ok, "alias": target, "detail": detail, "api_root": infer_cfg.api_root}
         )
         return 0 if ok else 1
     if not ok:
@@ -3919,7 +3927,7 @@ def _run_interactive_menu(config: AppConfig, console: Console) -> int:
         picked = _pick_alias_if_missing(config, console, None, title="Elige modelo para chatear")
         if not picked:
             return 1
-        return run_chat(picked, config, console)
+        return run_chat(picked, _cli_user_config(config), console)
     if choice == "top":
         return run_top(config, console)
     if choice == "ps":
@@ -4621,7 +4629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ws_dir_path = Path(raw_ws_dir).expanduser() if raw_ws_dir else None
             return run_chat(
                 alias,
-                config,
+                _cli_user_config(config),
                 console,
                 prompt=" ".join(args.prompt).strip(),
                 system_prompt=args.system,

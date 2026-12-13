@@ -286,6 +286,65 @@ def _finish_skill_install(
     return 0
 
 
+def install_skill_from_github(
+    source: str,
+    skills_dir: Path,
+    *,
+    skill_filter: str | None = None,
+) -> list[str]:
+    """Install skill(s) from a GitHub `owner/repo` or URL without reading local paths."""
+    gh = parse_github_source(source)
+    if gh is None:
+        raise ValueError(
+            f"Origen no válido: {source!r}. Usa 'owner/repo' o una URL de repositorio GitHub."
+        )
+    owner, repo, ref, subpath = gh
+    tar_url = (
+        f"https://api.github.com/repos/{owner}/{repo}/tarball/{ref}"
+        if ref
+        else f"https://api.github.com/repos/{owner}/{repo}/tarball"
+    )
+    try:
+        archive_bytes = download_bytes(
+            tar_url,
+            headers={"Accept": "application/vnd.github+json"},
+            timeout=60.0,
+        )
+    except HttpError as exc:
+        raise RuntimeError(f"Error descargando {owner}/{repo} desde GitHub: {exc}") from exc
+
+    with tempfile.TemporaryDirectory(prefix="llmctl-skill-") as tmp:
+        tmp_path = Path(tmp)
+        try:
+            _safe_extract_tarball(archive_bytes, tmp_path)
+        except (tarfile.TarError, ValueError) as exc:
+            raise RuntimeError(f"Error extrayendo archivo de skills: {exc}") from exc
+
+        top_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+        repo_root = top_dirs[0] if len(top_dirs) == 1 else tmp_path
+        search_root = (repo_root / subpath) if subpath else repo_root
+        candidates = _discover_skill_dirs(search_root)
+        if not candidates:
+            raise ValueError(f"No se encontró ningún archivo SKILL.md en {owner}/{repo}.")
+
+        name_map: dict[Path, str] = {}
+        if len(candidates) == 1 and candidates[0] == repo_root:
+            name_map[candidates[0]] = Path(subpath).name if subpath else repo
+
+        if skill_filter:
+            wanted = skill_filter.strip().lower()
+            candidates = [
+                c for c in candidates if (name_map.get(c) or c.name).strip().lower() == wanted
+            ]
+            if not candidates:
+                raise ValueError(f"No se encontró la skill '{skill_filter}' en {owner}/{repo}.")
+
+        return [
+            _install_skill_dir(cand, skills_dir, name_override=name_map.get(cand))
+            for cand in candidates
+        ]
+
+
 def import_local_skills(
     skills_dir: Path, *, cwd: Path | None = None, home: Path | None = None
 ) -> list[str]:
