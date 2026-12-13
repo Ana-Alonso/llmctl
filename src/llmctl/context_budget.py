@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
+import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -16,8 +18,80 @@ from llmctl.i18n import tr
 from llmctl.presets import list_presets, parse_sections
 
 DEFAULT_CTX_SIZE = 8192
-CHARS_PER_TOKEN = 3.6
+CHARS_PER_TOKEN = 3.2
+IMAGE_TOKEN_ALLOWANCE = 768
 MAX_AUTO_CHUNKS = 8
+
+_RUNTIME_CTX_LOCK = threading.Lock()
+_RUNTIME_CTX_CACHE: dict[tuple[str, str], int] = {}
+
+_CTX_OVERFLOW_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"request\s*\(\s*(\d+)\s*tokens?\s*\)\s*exceeds\s+the\s+available\s+context\s+size\s*\(\s*(\d+)\s*tokens?\s*\)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"exceeds?\s+(?:the\s+)?(?:available\s+)?context\s+(?:size|window|length)[^\d]{0,20}(\d+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"n_ctx\s*[=:]\s*(\d+)",
+        re.IGNORECASE,
+    ),
+)
+
+
+def parse_ctx_overflow_error(error_text: str) -> tuple[int, int] | None:
+    """Parse llama-server context overflow errors and return `(requested_tokens, available_ctx)`.
+
+    Returns `None` if *error_text* is not a context-window overflow error.
+    """
+    raw = str(error_text or "")
+    if not raw:
+        return None
+    m0 = _CTX_OVERFLOW_PATTERNS[0].search(raw)
+    if m0:
+        req_tok = int(m0.group(1))
+        avail_ctx = int(m0.group(2))
+        if avail_ctx >= 256:
+            return req_tok, avail_ctx
+    low = raw.lower()
+    if any(
+        k in low
+        for k in ("exceeds the available context", "context size", "context length", "n_ctx")
+    ):
+        for pat in _CTX_OVERFLOW_PATTERNS[1:]:
+            m = pat.search(raw)
+            if m:
+                avail_ctx = int(m.group(1))
+                if avail_ctx >= 256:
+                    return 0, avail_ctx
+    return None
+
+
+def record_runtime_ctx_size(api_root: str, model: str, ctx_size: int) -> None:
+    """Remember the real runtime `n_ctx` reported by a running llama-server instance."""
+    clean_root = (api_root or "").strip().rstrip("/").lower()
+    clean_model = (model or "").strip().lower()
+    val = int(ctx_size or 0)
+    if not clean_root or val < 256:
+        return
+    with _RUNTIME_CTX_LOCK:
+        _RUNTIME_CTX_CACHE[(clean_root, clean_model)] = val
+        if clean_model:
+            _RUNTIME_CTX_CACHE.setdefault((clean_root, ""), val)
+
+
+def get_runtime_ctx_size(api_root: str, model: str) -> int | None:
+    """Return a previously observed live `n_ctx` for `(api_root, model)` if known."""
+    clean_root = (api_root or "").strip().rstrip("/").lower()
+    clean_model = (model or "").strip().lower()
+    if not clean_root:
+        return None
+    with _RUNTIME_CTX_LOCK:
+        if clean_model and (clean_root, clean_model) in _RUNTIME_CTX_CACHE:
+            return _RUNTIME_CTX_CACHE[(clean_root, clean_model)]
+        return _RUNTIME_CTX_CACHE.get((clean_root, ""))
 
 
 @dataclass(frozen=True)
@@ -78,42 +152,79 @@ def _global_ini_ctx_size(config: AppConfig) -> int | None:
     return None
 
 
+def _live_props_ctx_size(
+    config: AppConfig,
+    *,
+    requester: Callable[..., Any] = request_json,
+) -> int | None:
+    """Query llama-server `/props` or `/slots` for the live runtime slot `n_ctx`."""
+    if not config.api_root:
+        return None
+    base = config.api_root.rstrip("/")
+    for suffix in ("/props", "/slots"):
+        try:
+            data = requester(f"{base}{suffix}", token=config.api_key, timeout=1.2)
+        except (HttpError, OSError, ValueError, KeyError, AttributeError, TypeError):
+            continue
+        if isinstance(data, dict):
+            dgs = data.get("default_generation_settings")
+            if isinstance(dgs, dict):
+                n_ctx = dgs.get("n_ctx")
+                if isinstance(n_ctx, int) and n_ctx >= 512:
+                    return n_ctx
+            n_ctx = data.get("n_ctx")
+            if isinstance(n_ctx, int) and n_ctx >= 512:
+                return n_ctx
+        elif isinstance(data, list) and data and isinstance(data[0], dict):
+            n_ctx = data[0].get("n_ctx")
+            if isinstance(n_ctx, int) and n_ctx >= 512:
+                return n_ctx
+    return None
+
+
 def _live_router_ctx_size(
     config: AppConfig,
     alias: str,
     *,
     requester: Callable[..., Any] = request_json,
 ) -> int | None:
-    """Query live llama-server `/models` for *alias*'s actual configured `--ctx-size`."""
+    """Query live llama-server `/models` (and `/props` fallback) for *alias*'s real `--ctx-size`."""
     target = alias.strip().lower()
     if not target or not config.api_root:
         return None
+    cached = get_runtime_ctx_size(config.api_root, target)
+    if cached is not None:
+        return cached
     try:
         data = requester(config.router_models_url, token=config.api_key, timeout=1.5)
-    except (HttpError, OSError, ValueError, KeyError, AttributeError):
-        return None
+    except (HttpError, OSError, ValueError, KeyError, AttributeError, TypeError):
+        data = None
     entries = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        return None
-    for item in entries:
-        if not isinstance(item, dict):
-            continue
-        mid = str(item.get("id") or "").strip().lower()
-        aliases = [str(a).strip().lower() for a in (item.get("aliases") or []) if a]
-        if mid != target and target not in aliases:
-            continue
-        status_obj = item.get("status")
-        if isinstance(status_obj, dict):
-            args_list = status_obj.get("args")
-            if isinstance(args_list, list):
-                for idx, tok in enumerate(args_list):
-                    if tok in {"--ctx-size", "-c"} and idx + 1 < len(args_list):
-                        nxt = str(args_list[idx + 1]).strip()
-                        if nxt.isdigit() and int(nxt) >= 512:
-                            return int(nxt)
-        raw_ctx = item.get("context_length")
-        if isinstance(raw_ctx, int) and raw_ctx >= 512:
-            return min(131072, raw_ctx)
+    if isinstance(entries, list):
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip().lower()
+            aliases = [str(a).strip().lower() for a in (item.get("aliases") or []) if a]
+            if mid != target and target not in aliases:
+                continue
+            status_obj = item.get("status")
+            if isinstance(status_obj, dict):
+                args_list = status_obj.get("args")
+                if isinstance(args_list, list):
+                    for idx, tok in enumerate(args_list):
+                        if tok in {"--ctx-size", "-c"} and idx + 1 < len(args_list):
+                            nxt = str(args_list[idx + 1]).strip()
+                            if nxt.isdigit() and int(nxt) >= 512:
+                                return int(nxt)
+            # Only trust `n_ctx` (runtime slot) directly; avoid mistaking model training
+            # `context_length` (e.g. 262144) for a smaller runtime slot (e.g. 8192).
+            raw_n_ctx = item.get("n_ctx")
+            if isinstance(raw_n_ctx, int) and raw_n_ctx >= 512:
+                return raw_n_ctx
+    props_ctx = _live_props_ctx_size(config, requester=requester)
+    if props_ctx is not None:
+        return props_ctx
     return None
 
 
@@ -123,8 +234,12 @@ def resolve_model_ctx_size(
     *,
     requester: Callable[..., Any] | None = None,
 ) -> int:
-    """Resolve real `ctx-size` from preset -> global `[*]` -> live router -> GGUF -> 8192."""
+    """Resolve real `ctx-size` (runtime cache -> preset -> `[*]` -> live server -> GGUF -> 8192)."""
     target = alias.strip()
+    if target and config.api_root:
+        runtime_cached = get_runtime_ctx_size(config.api_root, target)
+        if runtime_cached is not None:
+            return runtime_cached
     if target and config.models_ini.is_file():
         for preset in list_presets(config.models_ini):
             if preset.name == target:
@@ -197,8 +312,8 @@ def estimate_messages_tokens(
     total = 0
     for msg in messages:
         total += 6 + estimate_tokens(_extract_message_text(msg))
-        # Modest allowance per attached image
-        total += 256 * len(_extract_message_images(msg))
+        # Vision models typically consume 512-1024+ tokens per attached image
+        total += IMAGE_TOKEN_ALLOWANCE * len(_extract_message_images(msg))
     if tools:
         try:
             total += estimate_tokens(json.dumps(tools, ensure_ascii=False))
@@ -238,7 +353,9 @@ def count_messages_tokens(
         )
         tokens = resp.get("tokens") if isinstance(resp, dict) else None
         if isinstance(tokens, list) and tokens:
-            img_allowance = sum(256 * len(_extract_message_images(m)) for m in messages)
+            img_allowance = sum(
+                IMAGE_TOKEN_ALLOWANCE * len(_extract_message_images(m)) for m in messages
+            )
             return len(tokens) + (6 * len(messages)) + img_allowance, "tokenize"
     except (HttpError, OSError, ValueError, KeyError, AttributeError):
         pass
@@ -351,6 +468,106 @@ def _extract_task_instruction(full_user_text: str) -> str:
     return text[:500].strip()
 
 
+def _trim_text_for_budget(text: str, max_tokens: int) -> str:
+    """Keep the beginning and end of *text* within *max_tokens* cleanly."""
+    clean = str(text or "")
+    max_chars = max(240, int(max_tokens * CHARS_PER_TOKEN))
+    if len(clean) <= max_chars:
+        return clean
+    head_len = int(max_chars * 0.65)
+    tail_len = max(120, max_chars - head_len - 48)
+    return (
+        clean[:head_len].rstrip()
+        + "\n\n[... contenido acortado automáticamente para ajustarse al contexto ...]\n\n"
+        + clean[-tail_len:].lstrip()
+    )
+
+
+def _enforce_hard_message_budget(
+    sys_msgs: list[dict[str, Any]],
+    prior_msgs: list[dict[str, Any]],
+    last_msg: dict[str, Any],
+    *,
+    max_input_tokens: int,
+    tools: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Deterministically guarantee `[sys_msgs + prior_msgs + last_msg]` fits `max_input_tokens`."""
+    sys_work = [dict(m) for m in sys_msgs]
+    prior_work = [dict(m) for m in prior_msgs]
+    last_work = dict(last_msg)
+
+    # 1. Cap bulky system/RAG/memory blocks to at most 40% of input budget
+    max_sys_tokens = max(320, int(max_input_tokens * 0.40))
+    if sys_work and estimate_messages_tokens(sys_work) > max_sys_tokens:
+        per_sys = max(180, max_sys_tokens // len(sys_work))
+        for sm in sys_work:
+            if isinstance(sm.get("content"), str) and estimate_tokens(sm["content"]) > per_sys:
+                sm["content"] = _trim_text_for_budget(sm["content"], per_sys)
+
+    # 2. Drop oldest prior turns one by one while over budget
+    while (
+        prior_work
+        and estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        > max_input_tokens
+    ):
+        # Keep a rolling summary system item if it's the only prior context, else drop oldest
+        if len(prior_work) == 1 and prior_work[0].get("role") == "system":
+            break
+        prior_work.pop(0)
+
+    # 3. Trim any remaining oversized prior message
+    if (
+        prior_work
+        and estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        > max_input_tokens
+    ):
+        avail_prior = max(
+            160,
+            max_input_tokens - estimate_messages_tokens([*sys_work, last_work], tools=tools) - 40,
+        )
+        per_prior = max(120, avail_prior // len(prior_work))
+        for pm in prior_work:
+            if isinstance(pm.get("content"), str) and estimate_tokens(pm["content"]) > per_prior:
+                pm["content"] = _trim_text_for_budget(pm["content"], per_prior)
+        while (
+            prior_work
+            and estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+            > max_input_tokens
+        ):
+            prior_work.pop(0)
+
+    # 4. If still over budget, trim system blocks further and finally cap last_msg text
+    if (
+        estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        > max_input_tokens
+    ):
+        for sm in sys_work:
+            if isinstance(sm.get("content"), str):
+                sys_cap = max(160, int(max_input_tokens * 0.22))
+                sm["content"] = _trim_text_for_budget(sm["content"], sys_cap)
+    if (
+        estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        > max_input_tokens
+    ):
+        tools_tok = estimate_messages_tokens([], tools=tools)
+        overhead = estimate_messages_tokens([*sys_work, *prior_work]) + tools_tok
+        img_tok = IMAGE_TOKEN_ALLOWANCE * len(_extract_message_images(last_work))
+        avail_last = max(220, max_input_tokens - overhead - img_tok - 32)
+        if isinstance(last_work.get("content"), str):
+            last_work["content"] = _trim_text_for_budget(last_work["content"], avail_last)
+        elif isinstance(last_work.get("content"), list):
+            new_parts = []
+            for part in last_work["content"]:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    trimmed = _trim_text_for_budget(str(part.get("text") or ""), avail_last)
+                    new_parts.append({**part, "text": trimmed})
+                else:
+                    new_parts.append(part)
+            last_work["content"] = new_parts
+
+    return [*sys_work, *prior_work, last_work]
+
+
 def fit_messages_to_context(
     config: AppConfig,
     *,
@@ -359,18 +576,20 @@ def fit_messages_to_context(
     tools: list[dict[str, Any]] | None = None,
     ctx_size: int | None = None,
     conv_id: str = "",
+    force_compact: bool = False,
     on_progress: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     requester: Callable[..., Any] = request_json,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Ensure *messages* fit inside the model's dynamic budget with rolling SQLite summaries.
 
-    - First calculates the real token count (via `/tokenize` when available, else heuristic)
-      against the model's actual `ctx_size` (preset -> `[*]` -> live router -> GGUF).
-    - Fast-path (zero extra calls): when the token count fits within `budget.max_input_tokens`,
-      returns the original messages untouched.
-    - Overflow path: compacts older turns and splits only when strictly over budget, honoring
-      `cancel_check()` at every step so cancelled requests never stall the server.
+    - First calculates the real token count (via `/tokenize` when near/above threshold, else
+      heuristic) against the model's actual `ctx_size` (runtime cache -> preset -> `[*]` ->
+      live router/props -> GGUF).
+    - Fast-path (zero extra calls): when the token count fits within `budget.max_input_tokens`
+      and `force_compact` is False, returns the original messages untouched.
+    - Overflow path: compacts older turns, trims bulky context if needed, and splits only when
+      strictly over budget, guaranteeing the final payload fits `max_input_tokens`.
     """
     eff_ctx = (
         int(ctx_size)
@@ -380,15 +599,19 @@ def fit_messages_to_context(
     budget = compute_context_budget(eff_ctx)
     reserve_output = budget.response_tokens
     max_input_tokens = budget.max_input_tokens
+    if force_compact:
+        # Leave extra headroom when recovering from a server-reported context overflow
+        max_input_tokens = max(512, int(max_input_tokens * 0.82))
 
-    # First check heuristic; if near/above threshold, verify with exact /tokenize before triggering
+    # Check heuristic; if near/above 78% of threshold, verify with exact /tokenize
     initial_est = estimate_messages_tokens(messages, tools=tools)
     count_source = "heuristic"
-    if initial_est > max_input_tokens and messages:
-        initial_est, count_source = count_messages_tokens(
+    if not force_compact and initial_est > int(max_input_tokens * 0.78) and messages:
+        tok_est, count_source = count_messages_tokens(
             config, model=model, messages=messages, tools=tools, requester=requester
         )
-    if initial_est <= max_input_tokens or not messages:
+        initial_est = max(initial_est, tok_est) if count_source == "heuristic" else tok_est
+    if not force_compact and (initial_est <= max_input_tokens or not messages):
         return messages, {
             "chunked": False,
             "ctx_size": eff_ctx,
@@ -418,6 +641,61 @@ def fit_messages_to_context(
     prior_msgs = non_sys[:-1]
     summarized_turns = 0
     rolling_saved = False
+
+    # Fast deterministic path when recovering immediately from a live server overflow:
+    # avoid slow mini-prompt round-trips that could also overflow or stall the user.
+    if force_compact:
+        if len(prior_msgs) > 2:
+            prev_count, prev_summary = (
+                get_conversation_summary(config, conv_id) if conv_id.strip() else (0, "")
+            )
+            keep_tail = prior_msgs[-2:]
+            if prev_summary:
+                prior_msgs = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Resumen rodante del historial previo de esta conversación:\n"
+                            f"{prev_summary}"
+                        ),
+                    },
+                    *keep_tail,
+                ]
+            else:
+                # Build an instant extractive digest of older turns so continuity is preserved
+                older = prior_msgs[:-2]
+                digest_lines = []
+                for om in older[-8:]:
+                    role_lbl = "Usuario" if om.get("role") == "user" else "Asistente"
+                    snippet = " ".join(_extract_message_text(om).split())[:180]
+                    if snippet:
+                        digest_lines.append(f"- {role_lbl}: {snippet}")
+                if digest_lines:
+                    summarized_turns = len(older)
+                    prior_msgs = [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Resumen automático de turnos anteriores (compactado para "
+                                "ajustarse a la ventana de contexto):\n" + "\n".join(digest_lines)
+                            ),
+                        },
+                        *keep_tail,
+                    ]
+                else:
+                    prior_msgs = keep_tail
+        fitted = _enforce_hard_message_budget(
+            sys_msgs, prior_msgs, last_msg, max_input_tokens=max_input_tokens, tools=tools
+        )
+        return fitted, {
+            "chunked": True,
+            "ctx_size": eff_ctx,
+            "budget": budget.to_dict(),
+            "estimated_tokens": initial_est,
+            "chunks": 0,
+            "summarized_turns": summarized_turns,
+            "rolling_summary_saved": False,
+        }
 
     # Step 1: Compact older history into an incremental SQLite rolling summary if over budget
     prior_tokens = estimate_messages_tokens(prior_msgs)
@@ -613,7 +891,9 @@ def fit_messages_to_context(
     else:
         new_last["content"] = synthesis_text
 
-    fitted = [*sys_msgs, *prior_msgs, new_last]
+    fitted = _enforce_hard_message_budget(
+        sys_msgs, prior_msgs, new_last, max_input_tokens=max_input_tokens, tools=tools
+    )
     return fitted, {
         "chunked": True,
         "ctx_size": eff_ctx,

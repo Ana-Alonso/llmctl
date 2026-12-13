@@ -34,6 +34,12 @@ from llmctl.assistant_tools import (
     execute_builtin_assistant_tool,
 )
 from llmctl.config import AppConfig
+from llmctl.context_budget import (
+    fit_messages_to_context,
+    parse_ctx_overflow_error,
+    record_runtime_ctx_size,
+    resolve_model_ctx_size,
+)
 from llmctl.history import get_web_conversation, save_web_conversation
 from llmctl.http_client import HttpError, check_json_endpoint, default_headers, request_json
 from llmctl.mcp_client import (
@@ -424,29 +430,61 @@ def handle_telegram_command(
                 chat_messages.append({"role": role, "content": content})
     chat_messages.append({"role": "user", "content": effective_prompt})
 
+    tg_ctx = resolve_model_ctx_size(config, model_alias)
+    chat_messages, _ = fit_messages_to_context(
+        config,
+        model=model_alias,
+        messages=chat_messages,
+        tools=tools or None,
+        ctx_size=tg_ctx,
+        requester=requester,
+    )
+
     final_answer = ""
     for _round in range(4):
-        payload: dict[str, Any] = {
-            "model": model_alias,
-            "messages": chat_messages,
-            "temperature": 0.4,
-            "stream": False,
-        }
-        if tools:
-            payload["tools"] = tools
-            payload["tool_choice"] = "auto"
-        try:
-            resp = requester(
-                config.chat_completions_url,
-                method="POST",
-                payload=payload,
-                token=config.api_key,
-                timeout=120.0,
-            )
-        except (HttpError, OSError, ValueError) as exc:
-            return (
-                f"{_status_header(info)}\n\n❌ Error al consultar el modelo `{model_alias}`: {exc}"
-            )
+        resp: Any = None
+        include_tg_tools = bool(tools)
+        for ctx_retry in range(3):
+            payload: dict[str, Any] = {
+                "model": model_alias,
+                "messages": chat_messages,
+                "temperature": 0.4,
+                "stream": False,
+            }
+            if include_tg_tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = "auto"
+            try:
+                resp = requester(
+                    config.chat_completions_url,
+                    method="POST",
+                    payload=payload,
+                    token=config.api_key,
+                    timeout=120.0,
+                )
+                break
+            except (HttpError, OSError, ValueError) as exc:
+                ovf = parse_ctx_overflow_error(str(exc))
+                if ovf is not None and ctx_retry < 2:
+                    _req_t, avail_ctx = ovf
+                    record_runtime_ctx_size(config.api_root, model_alias, avail_ctx)
+                    if ctx_retry >= 1:
+                        include_tg_tools = False
+                    target_ctx = avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                    chat_messages, _ = fit_messages_to_context(
+                        config,
+                        model=model_alias,
+                        messages=chat_messages,
+                        tools=tools if include_tg_tools else None,
+                        ctx_size=target_ctx,
+                        force_compact=True,
+                        requester=requester,
+                    )
+                    continue
+                return (
+                    f"{_status_header(info)}\n\n"
+                    f"❌ Error al consultar el modelo `{model_alias}`: {exc}"
+                )
 
         choices = resp.get("choices") if isinstance(resp, dict) else None
         if not isinstance(choices, list) or not choices:

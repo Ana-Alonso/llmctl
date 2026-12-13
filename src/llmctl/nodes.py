@@ -6,6 +6,7 @@ import base64
 import contextlib
 import dataclasses
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -62,6 +63,12 @@ class InferenceNode:
     owner_user_id: str = "default"
     can_host_subnodes: bool = True
     shared_scopes: list[str] = field(default_factory=list)
+    last_seen_at: str = ""
+    auto_registered: bool = False
+    node_version: str = ""
+    last_sync_at: str = ""
+    sync_status: str = "idle"
+    last_sync_error: str = ""
 
     @property
     def slug(self) -> str:
@@ -89,6 +96,12 @@ class InferenceNode:
             "owner_user_id": self.owner_user_id,
             "can_host_subnodes": self.can_host_subnodes,
             "shared_scopes": list(self.shared_scopes),
+            "last_seen_at": self.last_seen_at,
+            "auto_registered": self.auto_registered,
+            "node_version": self.node_version,
+            "last_sync_at": self.last_sync_at,
+            "sync_status": self.sync_status,
+            "last_sync_error": self.last_sync_error,
         }
 
     @classmethod
@@ -124,6 +137,12 @@ class InferenceNode:
             owner_user_id=str(data.get("owner_user_id") or "default").strip() or "default",
             can_host_subnodes=bool(data.get("can_host_subnodes", True)),
             shared_scopes=scopes,
+            last_seen_at=str(data.get("last_seen_at") or "").strip(),
+            auto_registered=bool(data.get("auto_registered", False)),
+            node_version=str(data.get("node_version") or "").strip(),
+            last_sync_at=str(data.get("last_sync_at") or "").strip(),
+            sync_status=str(data.get("sync_status") or "idle").strip() or "idle",
+            last_sync_error=str(data.get("last_sync_error") or "").strip(),
         )
 
 
@@ -180,6 +199,16 @@ def save_node(
 
     nodes = load_nodes(config)
     new_slug = node.slug
+    if node.parent_node_id:
+        parent = next((n for n in nodes if n.id == node.parent_node_id), None)
+        if parent is not None and not parent.can_host_subnodes:
+            raise ValueError(
+                tr(
+                    "El nodo padre «{name}» no permite alojar sub-nodos.",
+                    "Parent node '{name}' does not allow hosting sub-nodes.",
+                    name=parent.name,
+                )
+            )
     for existing in nodes:
         if existing.id != node.id and (
             existing.name.strip().lower() == node.name.lower() or existing.slug == new_slug
@@ -241,6 +270,7 @@ def update_node(
     ssh_target: str | None = None,
     ssh_port: int | None = None,
     parent_node_id: str | None = None,
+    can_host_subnodes: bool | None = None,
     shared_scopes: list[str] | None = None,
 ) -> tuple[InferenceNode, str, str]:
     """Update a registered node and return `(node, old_slug, new_slug)`."""
@@ -277,8 +307,16 @@ def update_node(
         cached_models=list(target.cached_models),
         parent_node_id=next_parent,
         owner_user_id=target.owner_user_id,
-        can_host_subnodes=target.can_host_subnodes,
+        can_host_subnodes=(
+            bool(can_host_subnodes) if can_host_subnodes is not None else target.can_host_subnodes
+        ),
         shared_scopes=next_scopes,
+        last_seen_at=target.last_seen_at,
+        auto_registered=target.auto_registered,
+        node_version=target.node_version,
+        last_sync_at=target.last_sync_at,
+        sync_status=target.sync_status,
+        last_sync_error=target.last_sync_error,
     )
     saved = save_node(config, updated, allow_empty_key=clear_api_key)
     return saved, old_slug, saved.slug
@@ -1062,18 +1100,38 @@ class NodeLinkConfig:
     remote_port: int = DEFAULT_BRIDGE_REMOTE_PORT
     linked_at: str = ""
     central_user: str = "default"
+    auto_sync: bool = True
+    sync_interval_s: int = 30
+    last_heartbeat_at: str = ""
+    last_sync_at: str = ""
+    last_sync_status: str = "idle"
+    last_sync_error: str = ""
+    node_api_url: str = ""
+    central_api_key: str = ""
 
     @property
     def slug(self) -> str:
         return slugify_node_name(self.node_name)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_storage_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["slug"] = self.slug
         return data
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return UI/JSON-safe dict that never exposes raw `central_api_key`."""
+        data = asdict(self)
+        data["slug"] = self.slug
+        data["has_central_api_key"] = bool(self.central_api_key.strip())
+        data.pop("central_api_key", None)
+        return data
+
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> NodeLinkConfig:
+        try:
+            sync_int = int(raw.get("sync_interval_s") or 30)
+        except (TypeError, ValueError):
+            sync_int = 30
         return cls(
             node_name=str(raw.get("node_name") or "").strip(),
             central_url=str(raw.get("central_url") or "").strip().rstrip("/"),
@@ -1086,6 +1144,14 @@ class NodeLinkConfig:
             ),
             linked_at=str(raw.get("linked_at") or "").strip(),
             central_user=str(raw.get("central_user") or "default").strip() or "default",
+            auto_sync=bool(raw.get("auto_sync", True)),
+            sync_interval_s=max(10, min(3600, sync_int)),
+            last_heartbeat_at=str(raw.get("last_heartbeat_at") or "").strip(),
+            last_sync_at=str(raw.get("last_sync_at") or "").strip(),
+            last_sync_status=str(raw.get("last_sync_status") or "idle").strip() or "idle",
+            last_sync_error=str(raw.get("last_sync_error") or "").strip(),
+            node_api_url=str(raw.get("node_api_url") or "").strip().rstrip("/"),
+            central_api_key=str(raw.get("central_api_key") or "").strip(),
         )
 
 
@@ -1111,12 +1177,23 @@ def load_node_link(config: AppConfig) -> NodeLinkConfig | None:
     return link
 
 
-def save_node_link(config: AppConfig, link: NodeLinkConfig) -> NodeLinkConfig:
+def save_node_link(
+    config: AppConfig,
+    link: NodeLinkConfig,
+    *,
+    clear_central_api_key: bool = False,
+) -> NodeLinkConfig:
     """Validate and atomically persist this device's link to a central server."""
     clean_name = link.node_name.strip()
     if not clean_name:
         raise ValueError(tr("El nombre del nodo es obligatorio.", "Node name is required."))
     clean_url = validate_http_url(link.central_url).rstrip("/")
+    prev = load_node_link(config)
+    eff_key = (
+        ""
+        if clear_central_api_key
+        else (link.central_api_key.strip() or (prev.central_api_key if prev is not None else ""))
+    )
     saved = NodeLinkConfig(
         node_name=clean_name,
         central_url=clean_url,
@@ -1127,12 +1204,20 @@ def save_node_link(config: AppConfig, link: NodeLinkConfig) -> NodeLinkConfig:
         remote_port=max(1, min(65535, int(link.remote_port or DEFAULT_BRIDGE_REMOTE_PORT))),
         linked_at=link.linked_at or datetime.now(UTC).isoformat(timespec="seconds"),
         central_user=link.central_user.strip() or "default",
+        auto_sync=bool(link.auto_sync),
+        sync_interval_s=max(10, min(3600, int(link.sync_interval_s or 30))),
+        last_heartbeat_at=link.last_heartbeat_at.strip(),
+        last_sync_at=link.last_sync_at.strip(),
+        last_sync_status=link.last_sync_status.strip() or "idle",
+        last_sync_error=link.last_sync_error.strip(),
+        node_api_url=link.node_api_url.strip().rstrip("/"),
+        central_api_key=eff_key,
     )
     path = node_link_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(
-        json.dumps(saved.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(saved.to_storage_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     _restrict_file_permissions(tmp)
     os.replace(tmp, path)
@@ -1368,3 +1453,372 @@ def transfer_node_data_to_central(
         "imported": payload.get("imported", {}),
         "purged_local": purged,
     }
+
+
+def compute_state_fingerprint(config: AppConfig) -> str:
+    """Return a fast fingerprint of local user state files to detect changes for auto-sync."""
+    cfg_dir = config.config_file.parent
+    st_dir = config.state_dir
+    tracked = (
+        st_dir / "history.db",
+        st_dir / "user_memory.json",
+        cfg_dir / "slash_commands.json",
+        cfg_dir / "mcp_servers.json",
+        cfg_dir / "schedules.db",
+    )
+    h = hashlib.sha256()
+    for p in tracked:
+        try:
+            st = p.stat()
+            h.update(f"{p.name}:{st.st_mtime_ns}:{st.st_size}|".encode())
+        except OSError:
+            h.update(f"{p.name}:0:0|".encode())
+    return h.hexdigest()[:16]
+
+
+def upsert_child_node_heartbeat(
+    config: AppConfig,
+    *,
+    node_name: str,
+    api_url: str,
+    models: Sequence[str] = (),
+    owner_user_id: str = "default",
+    ssh_target: str = "",
+    ssh_port: int = 22,
+    parent_node_id: str = "",
+    node_version: str = "",
+    shared_scopes: Sequence[str] | None = None,
+    sync_status: str | None = None,
+    last_sync_at: str | None = None,
+) -> InferenceNode:
+    """Register or refresh an auto-discovered child node on a central server."""
+    clean_name = node_name.strip()
+    if not clean_name:
+        raise ValueError(tr("El nombre del nodo es obligatorio.", "Node name is required."))
+    clean_url = validate_http_url(api_url).rstrip("/")
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    clean_models = [str(m).strip() for m in models if str(m).strip()]
+
+    existing = find_node(config, clean_name) or find_node(config, slugify_node_name(clean_name))
+    if existing is not None:
+        node = InferenceNode(
+            id=existing.id,
+            name=clean_name,
+            api_url=clean_url,
+            api_key=existing.api_key,
+            enabled=existing.enabled,
+            ssh_target=ssh_target.strip() or existing.ssh_target,
+            ssh_port=max(1, min(65535, int(ssh_port or existing.ssh_port or 22))),
+            last_status="online",
+            last_error="",
+            cached_models=clean_models if clean_models else list(existing.cached_models),
+            parent_node_id=parent_node_id.strip() or existing.parent_node_id,
+            owner_user_id=existing.owner_user_id or owner_user_id or "default",
+            can_host_subnodes=existing.can_host_subnodes,
+            shared_scopes=(
+                [str(s).strip().lower() for s in shared_scopes if str(s).strip()]
+                if shared_scopes is not None
+                else list(existing.shared_scopes)
+            ),
+            last_seen_at=now_iso,
+            auto_registered=True,
+            node_version=node_version.strip() or existing.node_version,
+            last_sync_at=last_sync_at if last_sync_at is not None else existing.last_sync_at,
+            sync_status=sync_status if sync_status is not None else existing.sync_status,
+            last_sync_error="",
+        )
+    else:
+        node = InferenceNode(
+            id=f"node_{slugify_node_name(clean_name)[:16]}_{uuid.uuid4().hex[:6]}",
+            name=clean_name,
+            api_url=clean_url,
+            enabled=True,
+            ssh_target=ssh_target.strip(),
+            ssh_port=max(1, min(65535, int(ssh_port or 22))),
+            last_status="online",
+            last_error="",
+            cached_models=clean_models,
+            parent_node_id=parent_node_id.strip(),
+            owner_user_id=owner_user_id.strip() or "default",
+            can_host_subnodes=True,
+            shared_scopes=(
+                [str(s).strip().lower() for s in shared_scopes if str(s).strip()]
+                if shared_scopes is not None
+                else []
+            ),
+            last_seen_at=now_iso,
+            auto_registered=True,
+            node_version=node_version.strip(),
+            last_sync_at=last_sync_at or "",
+            sync_status=sync_status or "idle",
+            last_sync_error="",
+        )
+    return save_node(config, node)
+
+
+def _infer_local_advertised_api_url(config: AppConfig, link: NodeLinkConfig) -> str:
+    """Compute the best API URL for the central server to reach this child node."""
+    if link.node_api_url:
+        return link.node_api_url.rstrip("/")
+    if link.central_ssh.strip():
+        return f"http://127.0.0.1:{link.remote_port}"
+    ts_info = _detect_tailscale_info(link.local_port)
+    ts_ip = str(ts_info.get("ip") or "").strip()
+    if ts_ip:
+        return f"http://{ts_ip}:{link.local_port}"
+    lan_ip = _detect_lan_ip()
+    if lan_ip:
+        return f"http://{lan_ip}:{link.local_port}"
+    return (config.api_root or f"http://127.0.0.1:{link.local_port}").rstrip("/")
+
+
+def _collect_local_node_models(config: AppConfig) -> list[str]:
+    """Gather this device's available local model aliases (live router -> models.ini)."""
+    from llmctl.presets import list_presets
+
+    if config.api_root:
+        local_probe = InferenceNode(
+            id="local", name="local", api_url=config.api_root, api_key=config.api_key or ""
+        )
+        ok, models, _err = probe_node_models(local_probe, timeout=1.5)
+        if ok and models:
+            return models
+    if config.models_ini.is_file():
+        with contextlib.suppress(OSError):
+            return [p.name for p in list_presets(config.models_ini) if p.name]
+    return []
+
+
+def register_node_with_central(
+    config: AppConfig,
+    link: NodeLinkConfig | None = None,
+    *,
+    timeout: float = 4.0,
+) -> dict[str, Any]:
+    """Announce/heartbeat this child node to its central server so it appears automatically."""
+    from llmctl import __version__
+
+    eff_link = link or load_node_link(config)
+    if eff_link is None or not eff_link.enabled:
+        return {"ok": False, "error": "Este dispositivo no está vinculado como nodo."}
+
+    base = eff_link.central_url.rstrip("/")
+    local_models = _collect_local_node_models(config)
+    adv_url = _infer_local_advertised_api_url(config, eff_link)
+    body = json.dumps(
+        {
+            "node_name": eff_link.node_name,
+            "api_url": adv_url,
+            "models": local_models,
+            "central_user": eff_link.central_user or "default",
+            "node_version": __version__,
+            "ssh_port": eff_link.ssh_port,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    headers = {
+        **default_headers(token=eff_link.central_api_key or None),
+        "Content-Type": "application/json",
+        "X-LLMCTL-User": eff_link.central_user or "default",
+    }
+    req = urllib.request.Request(
+        f"{base}/api/nodes/register",
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", errors="replace")[:200]
+        return {"ok": False, "status_code": err.code, "error": detail or f"HTTP {err.code}"}
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    eff_link.last_heartbeat_at = now_iso
+    with contextlib.suppress(OSError, ValueError):
+        save_node_link(config, eff_link)
+    return {
+        "ok": bool(isinstance(payload, dict) and payload.get("ok", True)),
+        "node": payload.get("node") if isinstance(payload, dict) else None,
+        "central_fingerprint": str(payload.get("central_fingerprint") or "")
+        if isinstance(payload, dict)
+        else "",
+        "central_models": payload.get("central_models", []) if isinstance(payload, dict) else [],
+        "node_sharing": payload.get("node_sharing", {}) if isinstance(payload, dict) else {},
+        "heartbeat_at": now_iso,
+    }
+
+
+def sync_node_with_central(
+    config: AppConfig,
+    link: NodeLinkConfig | None = None,
+    *,
+    force: bool = False,
+    last_local_fp: str = "",
+    last_central_fp: str = "",
+    timeout: float = 20.0,
+) -> dict[str, Any]:
+    """Run one automatic bidirectional sync cycle between a child node and its central server.
+
+    1. Heartbeats/registers this child node on the central server so it always appears online.
+    2. If local state changed (or `force=True`), pushes an incremental non-destructive bundle
+       scoped strictly to `link.central_user` into `{central_url}/api/nodes/sync/bundle`.
+    3. If central state changed (or `force=True`), pulls the user's central bundle back into
+       this node so conversations, projects, memory, and commands stay aligned automatically.
+    """
+    from llmctl.privacy import export_user_data_zip, import_user_data_zip
+
+    eff_link = link or load_node_link(config)
+    if eff_link is None or not eff_link.enabled:
+        return {"ok": False, "error": "Este dispositivo no está vinculado como nodo."}
+
+    reg = register_node_with_central(config, eff_link, timeout=min(timeout, 5.0))
+    if not reg.get("ok"):
+        eff_link.last_sync_status = "error"
+        eff_link.last_sync_error = str(reg.get("error") or "Servidor central inalcanzable")
+        with contextlib.suppress(OSError, ValueError):
+            save_node_link(config, eff_link)
+        return {
+            "ok": False,
+            "registered": False,
+            "error": eff_link.last_sync_error,
+        }
+
+    base = eff_link.central_url.rstrip("/")
+    headers_base = {
+        **default_headers(token=eff_link.central_api_key or None),
+        "X-LLMCTL-User": eff_link.central_user or "default",
+    }
+    # Respect the user's configured node_sharing policy on automatic syncs
+    raw_pol = reg.get("node_sharing")
+    sharing_pol: dict[str, Any] = raw_pol if isinstance(raw_pol, dict) else {}
+    sharing_mode = str(sharing_pol.get("mode") or "none").strip().lower()
+    raw_node_obj = reg.get("node")
+    reg_node_obj: dict[str, Any] = raw_node_obj if isinstance(raw_node_obj, dict) else {}
+    reg_node_id = str(reg_node_obj.get("id") or "").strip()
+    if not force and sharing_mode == "selected":
+        allowed_ids = {str(x).strip() for x in (sharing_pol.get("target_node_ids") or []) if x}
+        if allowed_ids and reg_node_id and reg_node_id not in allowed_ids:
+            now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+            eff_link.last_sync_at = now_iso
+            eff_link.last_sync_status = "synced"
+            eff_link.last_sync_error = ""
+            with contextlib.suppress(OSError, ValueError):
+                save_node_link(config, eff_link)
+            return {
+                "ok": True,
+                "registered": True,
+                "pushed": False,
+                "pulled": False,
+                "skipped_by_policy": True,
+                "synced_at": now_iso,
+                "error": "",
+            }
+    sync_scopes: list[str] | None = None
+    if not force and sharing_mode in {"all", "selected"}:
+        raw_sc = sharing_pol.get("shared_scopes")
+        if isinstance(raw_sc, list) and raw_sc:
+            sync_scopes = [str(s).strip().lower() for s in raw_sc if str(s).strip()]
+
+    local_fp = compute_state_fingerprint(config)
+    central_fp = str(reg.get("central_fingerprint") or "")
+    pushed = False
+    pulled = False
+    imported_central: dict[str, Any] = {}
+    imported_local: dict[str, Any] = {}
+    sync_err = ""
+
+    # Push local changes to central when local state changed or forced
+    if force or not last_local_fp or local_fp != last_local_fp:
+        try:
+            raw_zip = export_user_data_zip(config, include_secrets=False, scopes=sync_scopes)
+            payload_bytes = json.dumps(
+                {
+                    "node_name": eff_link.node_name,
+                    "content_b64": base64.b64encode(raw_zip).decode("ascii"),
+                }
+            ).encode("utf-8")
+            req_push = urllib.request.Request(
+                f"{base}/api/nodes/sync/bundle",
+                data=payload_bytes,
+                headers={**headers_base, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_push, timeout=timeout) as resp:
+                pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(pdata, dict) and pdata.get("ok"):
+                pushed = True
+                imported_central = pdata.get("imported") or {}
+                central_fp = str(pdata.get("central_fingerprint") or central_fp)
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            sync_err = f"Push sync: {exc}"
+
+    # Pull central changes down to this node when central fingerprint differs or forced
+    if not sync_err and (force or (central_fp and central_fp != last_central_fp)):
+        try:
+            pull_url = f"{base}/api/nodes/sync/bundle"
+            if sync_scopes:
+                pull_url += "?" + urllib.parse.urlencode({"scopes": ",".join(sync_scopes)})
+            req_pull = urllib.request.Request(
+                pull_url,
+                headers=headers_base,
+                method="GET",
+            )
+            with urllib.request.urlopen(req_pull, timeout=timeout) as resp:
+                gdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+            b64_zip = str(gdata.get("content_b64") or "") if isinstance(gdata, dict) else ""
+            if b64_zip:
+                imported_local = import_user_data_zip(config, base64.b64decode(b64_zip))
+                pulled = True
+                local_fp = compute_state_fingerprint(config)
+                central_fp = str(gdata.get("central_fingerprint") or central_fp)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            ValueError,
+            json.JSONDecodeError,
+        ) as exc:
+            sync_err = f"Pull sync: {exc}"
+
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    eff_link.last_sync_at = now_iso
+    eff_link.last_sync_status = "error" if sync_err else "synced"
+    eff_link.last_sync_error = sync_err
+    with contextlib.suppress(OSError, ValueError):
+        save_node_link(config, eff_link)
+
+    return {
+        "ok": not bool(sync_err),
+        "registered": True,
+        "pushed": pushed,
+        "pulled": pulled,
+        "imported_on_central": imported_central,
+        "imported_on_node": imported_local,
+        "local_fingerprint": local_fp,
+        "central_fingerprint": central_fp,
+        "synced_at": now_iso,
+        "error": sync_err,
+    }
+
+
+def collect_central_nodes_overview(base_config: AppConfig) -> list[dict[str, Any]]:
+    """Return a privacy-safe overview of all child nodes across all users on a central server."""
+    from llmctl.users import config_for_user, list_users
+
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for usr in list_users(base_config):
+        ucfg = config_for_user(base_config, usr.id)
+        for node in load_nodes(ucfg):
+            if node.id in seen_ids:
+                continue
+            seen_ids.add(node.id)
+            pub = node.to_public_dict()
+            pub["owner_user_id"] = usr.id
+            pub["owner_display_name"] = usr.display_name or usr.username
+            rows.append(pub)
+    return rows

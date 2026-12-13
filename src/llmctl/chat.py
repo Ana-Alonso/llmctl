@@ -20,7 +20,11 @@ from typing import Any
 from llmctl.attachments import AttachmentError, load_attachment_from_path
 from llmctl.cli_workspace import resolve_project_ref
 from llmctl.config import AppConfig, parse_rigor_level
-from llmctl.context_budget import fit_messages_to_context
+from llmctl.context_budget import (
+    fit_messages_to_context,
+    parse_ctx_overflow_error,
+    record_runtime_ctx_size,
+)
 from llmctl.context_paths import (
     extract_at_path_tokens,
     load_cli_path_spec,
@@ -787,27 +791,56 @@ def _send_turn(
                 "temperature": temperature,
                 "stream": False,
             }
-            if max_tokens is not None:
-                payload["max_tokens"] = max_tokens
-            if reasoning_effort in VALID_REASONING_EFFORTS:
-                payload["reasoning_effort"] = reasoning_effort
-            if mcp_tools and round_idx < max_rounds - 1:
-                payload["tools"] = mcp_tools
-                payload["tool_choice"] = "auto"
-            try:
-                data = request_json(
-                    infer_cfg.chat_completions_url,
-                    method="POST",
-                    payload=payload,
-                    token=infer_cfg.api_key,
-                    timeout=300.0,
-                )
-            except HttpError as exc:
-                console.error(str(exc))
-                hint = diagnose_error(str(exc))
-                if hint:
-                    console.hint(hint)
-                return None
+            data: Any = None
+            include_tools_ns = bool(mcp_tools and round_idx < max_rounds - 1)
+            for ctx_retry in range(3):
+                payload = {
+                    "model": infer_alias,
+                    "messages": fitted_messages,
+                    "temperature": temperature,
+                    "stream": False,
+                }
+                if max_tokens is not None:
+                    payload["max_tokens"] = max_tokens
+                if reasoning_effort in VALID_REASONING_EFFORTS:
+                    payload["reasoning_effort"] = reasoning_effort
+                if include_tools_ns:
+                    payload["tools"] = mcp_tools
+                    payload["tool_choice"] = "auto"
+                try:
+                    data = request_json(
+                        infer_cfg.chat_completions_url,
+                        method="POST",
+                        payload=payload,
+                        token=infer_cfg.api_key,
+                        timeout=300.0,
+                    )
+                    break
+                except HttpError as exc:
+                    ovf = parse_ctx_overflow_error(str(exc))
+                    if ovf is not None and ctx_retry < 2:
+                        _req_t, avail_ctx = ovf
+                        record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
+                        if ctx_retry >= 1:
+                            include_tools_ns = False
+                        target_ctx = (
+                            avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                        )
+                        fitted_messages, _ = fit_messages_to_context(
+                            infer_cfg,
+                            model=infer_alias,
+                            messages=fitted_messages,
+                            tools=mcp_tools if include_tools_ns else None,
+                            ctx_size=target_ctx,
+                            force_compact=True,
+                            requester=request_json,
+                        )
+                        continue
+                    console.error(str(exc))
+                    hint = diagnose_error(str(exc))
+                    if hint:
+                        console.hint(hint)
+                    return None
             choices = data.get("choices") if isinstance(data, dict) else None
             msg = choices[0].get("message", {}) if isinstance(choices, list) and choices else {}
             tcalls = msg.get("tool_calls") or []
@@ -868,181 +901,205 @@ def _send_turn(
     pred_n = 0
     pred_tps = 0.0
     for round_idx in range(max_rounds):
-        payload = {
-            "model": infer_alias,
-            "messages": fitted_messages,
-            "temperature": temperature,
-            "stream": True,
-        }
-        if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
-        if reasoning_effort in VALID_REASONING_EFFORTS:
-            payload["reasoning_effort"] = reasoning_effort
-        if mcp_tools and round_idx < max_rounds - 1:
-            payload["tools"] = mcp_tools
-            payload["tool_choice"] = "auto"
+        include_tools_st = bool(mcp_tools and round_idx < max_rounds - 1)
+        ctx_retries_left = 2
+        while True:
+            payload = {
+                "model": infer_alias,
+                "messages": fitted_messages,
+                "temperature": temperature,
+                "stream": True,
+            }
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
+            if reasoning_effort in VALID_REASONING_EFFORTS:
+                payload["reasoning_effort"] = reasoning_effort
+            if include_tools_st:
+                payload["tools"] = mcp_tools
+                payload["tool_choice"] = "auto"
 
-        round_content: list[str] = []
-        tc_acc: dict[int, dict[str, Any]] = {}
-        in_thinking = False
-        think_filter = _ThinkingStreamFilter()
-        md_streamer = _TerminalMarkdownStreamer(console)
-        spinner = _ThinkingSpinner(console, enabled=not show_thinking)
-        spinner.start(tr("Conectando...", "Connecting..."))
-        try:
-            for chunk in stream_sse_json(
-                infer_cfg.chat_completions_url,
-                payload=payload,
-                token=infer_cfg.api_key,
-                timeout=300.0,
-            ):
-                timings = chunk.get("timings")
-                if isinstance(timings, dict):
-                    pred_n = int(timings.get("predicted_n") or pred_n)
-                    pred_tps = float(timings.get("predicted_per_second") or pred_tps)
+            round_content: list[str] = []
+            tc_acc: dict[int, dict[str, Any]] = {}
+            in_thinking = False
+            think_filter = _ThinkingStreamFilter()
+            md_streamer = _TerminalMarkdownStreamer(console)
+            spinner = _ThinkingSpinner(console, enabled=not show_thinking)
+            spinner.start(tr("Conectando...", "Connecting..."))
+            try:
+                for chunk in stream_sse_json(
+                    infer_cfg.chat_completions_url,
+                    payload=payload,
+                    token=infer_cfg.api_key,
+                    timeout=300.0,
+                ):
+                    timings = chunk.get("timings")
+                    if isinstance(timings, dict):
+                        pred_n = int(timings.get("predicted_n") or pred_n)
+                        pred_tps = float(timings.get("predicted_per_second") or pred_tps)
 
-                choices = chunk.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    continue
-                delta = choices[0].get("delta") or choices[0].get("message")
-                if not isinstance(delta, dict):
-                    continue
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    delta = choices[0].get("delta") or choices[0].get("message")
+                    if not isinstance(delta, dict):
+                        continue
 
-                r_tok = delta.get("reasoning_content")
-                if isinstance(r_tok, str) and r_tok:
-                    reasoning_parts.append(r_tok)
-                    chunk_tokens += 1
-                    if show_thinking:
-                        if not in_thinking:
-                            console.stdout.write(console.dim("[Thinking] "))
-                            in_thinking = True
-                        console.stdout.write(console.dim(r_tok))
-                        console.stdout.flush()
-                    else:
-                        spinner.set_label(tr("Pensando...", "Thinking..."))
-
-                c_tok = delta.get("content")
-                if isinstance(c_tok, str) and c_tok:
-                    vis_part, inline_th = think_filter.feed(c_tok)
-                    if inline_th:
-                        reasoning_parts.append(inline_th)
+                    r_tok = delta.get("reasoning_content")
+                    if isinstance(r_tok, str) and r_tok:
+                        reasoning_parts.append(r_tok)
                         chunk_tokens += 1
                         if show_thinking:
                             if not in_thinking:
                                 console.stdout.write(console.dim("[Thinking] "))
                                 in_thinking = True
-                            console.stdout.write(console.dim(inline_th))
+                            console.stdout.write(console.dim(r_tok))
                             console.stdout.flush()
                         else:
                             spinner.set_label(tr("Pensando...", "Thinking..."))
-                    if vis_part:
-                        spinner.stop()
-                        if in_thinking:
-                            console.stdout.write("\n\n")
-                            in_thinking = False
-                        round_content.append(vis_part)
-                        content_parts.append(vis_part)
-                        chunk_tokens += 1
-                        md_streamer.feed(vis_part)
 
-                tc_deltas = delta.get("tool_calls")
-                if isinstance(tc_deltas, list):
-                    for tc_d in tc_deltas:
-                        if not isinstance(tc_d, dict):
-                            continue
-                        idx = int(tc_d.get("index", 0))
-                        entry = tc_acc.setdefault(
-                            idx,
-                            {
-                                "id": f"call_{idx}",
-                                "type": "function",
-                                "function": {"name": "", "arguments": ""},
-                            },
-                        )
-                        if tc_d.get("id"):
-                            entry["id"] = str(tc_d["id"])
-                        fn_d = tc_d.get("function")
-                        if isinstance(fn_d, dict):
-                            if fn_d.get("name"):
-                                entry["function"]["name"] += str(fn_d["name"])
-                            if fn_d.get("arguments"):
-                                entry["function"]["arguments"] += str(fn_d["arguments"])
-            rem_vis, rem_th = think_filter.flush()
-            if rem_th:
-                reasoning_parts.append(rem_th)
-                if show_thinking:
-                    console.stdout.write(console.dim(rem_th))
-                    console.stdout.flush()
-            if rem_vis:
+                    c_tok = delta.get("content")
+                    if isinstance(c_tok, str) and c_tok:
+                        vis_part, inline_th = think_filter.feed(c_tok)
+                        if inline_th:
+                            reasoning_parts.append(inline_th)
+                            chunk_tokens += 1
+                            if show_thinking:
+                                if not in_thinking:
+                                    console.stdout.write(console.dim("[Thinking] "))
+                                    in_thinking = True
+                                console.stdout.write(console.dim(inline_th))
+                                console.stdout.flush()
+                            else:
+                                spinner.set_label(tr("Pensando...", "Thinking..."))
+                        if vis_part:
+                            spinner.stop()
+                            if in_thinking:
+                                console.stdout.write("\n\n")
+                                in_thinking = False
+                            round_content.append(vis_part)
+                            content_parts.append(vis_part)
+                            chunk_tokens += 1
+                            md_streamer.feed(vis_part)
+
+                    tc_deltas = delta.get("tool_calls")
+                    if isinstance(tc_deltas, list):
+                        for tc_d in tc_deltas:
+                            if not isinstance(tc_d, dict):
+                                continue
+                            idx = int(tc_d.get("index", 0))
+                            entry = tc_acc.setdefault(
+                                idx,
+                                {
+                                    "id": f"call_{idx}",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
+                            )
+                            if tc_d.get("id"):
+                                entry["id"] = str(tc_d["id"])
+                            fn_d = tc_d.get("function")
+                            if isinstance(fn_d, dict):
+                                if fn_d.get("name"):
+                                    entry["function"]["name"] += str(fn_d["name"])
+                                if fn_d.get("arguments"):
+                                    entry["function"]["arguments"] += str(fn_d["arguments"])
+                rem_vis, rem_th = think_filter.flush()
+                if rem_th:
+                    reasoning_parts.append(rem_th)
+                    if show_thinking:
+                        console.stdout.write(console.dim(rem_th))
+                        console.stdout.flush()
+                if rem_vis:
+                    spinner.stop()
+                    if in_thinking:
+                        console.stdout.write("\n\n")
+                        in_thinking = False
+                    round_content.append(rem_vis)
+                    content_parts.append(rem_vis)
+                    md_streamer.feed(rem_vis)
+                md_streamer.flush()
+                break
+            except HttpError as exc:
                 spinner.stop()
-                if in_thinking:
-                    console.stdout.write("\n\n")
-                    in_thinking = False
-                round_content.append(rem_vis)
-                content_parts.append(rem_vis)
-                md_streamer.feed(rem_vis)
-            md_streamer.flush()
-        except HttpError as exc:
-            spinner.stop()
-            md_streamer.flush()
-            if content_parts:
-                console.stdout.write("\n")
-                console.stdout.flush()
-                console.warn(
+                md_streamer.flush()
+                ovf = parse_ctx_overflow_error(str(exc))
+                if ovf is not None and ctx_retries_left > 0 and not content_parts:
+                    _req_t, avail_ctx = ovf
+                    record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
+                    if ctx_retries_left == 1:
+                        include_tools_st = False
+                    target_ctx = (
+                        avail_ctx if ctx_retries_left == 2 else max(1024, int(avail_ctx * 0.75))
+                    )
+                    ctx_retries_left -= 1
+                    fitted_messages, _ = fit_messages_to_context(
+                        infer_cfg,
+                        model=infer_alias,
+                        messages=fitted_messages,
+                        tools=mcp_tools if include_tools_st else None,
+                        ctx_size=target_ctx,
+                        force_compact=True,
+                        requester=request_json,
+                    )
+                    continue
+                if content_parts:
+                    console.stdout.write("\n")
+                    console.stdout.flush()
+                    console.warn(
+                        tr(
+                            "La llamada se cortó antes de terminar ({err}).",
+                            "Stream cut off before completion ({err}).",
+                            err=exc,
+                        )
+                    )
+                else:
+                    console.error(str(exc))
+                    hint = diagnose_error(str(exc))
+                    if hint:
+                        console.hint(hint)
+                return None
+            except (TimeoutError, OSError) as exc:
+                spinner.stop()
+                md_streamer.flush()
+                if content_parts:
+                    console.stdout.write("\n")
+                    console.stdout.flush()
+                console.error(
                     tr(
-                        "La llamada se cortó antes de terminar ({err}).",
-                        "Stream cut off before completion ({err}).",
+                        "Se cortó la conexión con el servidor durante la respuesta ({err}).",
+                        "Connection to the server was interrupted during the response ({err}).",
                         err=exc,
                     )
                 )
-            else:
-                console.error(str(exc))
-                hint = diagnose_error(str(exc))
-                if hint:
-                    console.hint(hint)
-            return None
-        except (TimeoutError, OSError) as exc:
-            spinner.stop()
-            md_streamer.flush()
-            if content_parts:
-                console.stdout.write("\n")
-                console.stdout.flush()
-            console.error(
-                tr(
-                    "Se cortó la conexión con el servidor durante la respuesta ({err}).",
-                    "Connection to the server was interrupted during the response ({err}).",
-                    err=exc,
-                )
-            )
-            console.hint(
-                tr(
-                    "Comprueba que el servidor siga activo con 'llmctl status' o 'llmctl logs'.",
-                    "Check that the server is still running with 'llmctl status' or 'llmctl logs'.",
-                )
-            )
-            return None
-        except KeyboardInterrupt:
-            spinner.stop()
-            md_streamer.flush()
-            if not content_parts:
-                console.warn(
+                console.hint(
                     tr(
-                        "Consulta cancelada por el usuario antes de recibir respuesta.",
-                        "Request cancelled by user before receiving a response.",
+                        "Comprueba que el servidor siga activo: 'llmctl status' o 'llmctl logs'.",
+                        "Check that the server is running: 'llmctl status' or 'llmctl logs'.",
                     )
                 )
-            else:
-                console.stdout.write("\n")
-                console.stdout.flush()
-            elapsed = max(0.001, time.monotonic() - t0)
-            tokens = pred_n or chunk_tokens
-            return (
-                "".join(content_parts),
-                "".join(reasoning_parts),
-                TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed)),
-            )
-        finally:
-            spinner.stop()
+                return None
+            except KeyboardInterrupt:
+                spinner.stop()
+                md_streamer.flush()
+                if not content_parts:
+                    console.warn(
+                        tr(
+                            "Consulta cancelada por el usuario antes de recibir respuesta.",
+                            "Request cancelled by user before receiving a response.",
+                        )
+                    )
+                else:
+                    console.stdout.write("\n")
+                    console.stdout.flush()
+                elapsed = max(0.001, time.monotonic() - t0)
+                tokens = pred_n or chunk_tokens
+                return (
+                    "".join(content_parts),
+                    "".join(reasoning_parts),
+                    TurnStats(tokens=tokens, elapsed_s=elapsed, tps=pred_tps or (tokens / elapsed)),
+                )
+            finally:
+                spinner.stop()
 
         tcalls = [
             tc_acc[i]
@@ -1117,6 +1174,11 @@ def run_chat(
     auto_approve: bool = False,
 ) -> int:
     """Run one-shot or interactive chat with workspace coding-agent and node detection."""
+    from llmctl.users import config_for_user, get_active_cli_user_id
+
+    active_uid = get_active_cli_user_id(config)
+    if active_uid != "default":
+        config = config_for_user(config, active_uid)
     piped = stdin_text
     if piped is None and not console.is_interactive():
         try:

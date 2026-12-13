@@ -9,6 +9,7 @@ The primary ``default`` admin user maps directly to the base ``AppConfig`` paths
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -376,6 +377,9 @@ def update_user_sharing_policy(
         ]
     if shared_root is not None:
         pol.shared_root = shared_root.strip()
+        if pol.shared_root:
+            with contextlib.suppress(OSError):
+                Path(pol.shared_root).expanduser().mkdir(parents=True, exist_ok=True)
     if target_node_ids is not None:
         pol.target_node_ids = [str(n).strip() for n in target_node_ids if str(n).strip()]
     _save_users(base_config, users)
@@ -403,6 +407,8 @@ def add_user_shared_space(
         raise ValueError("Usuario no encontrado.")
     scoped_cfg = config_for_user(base_config, uid)
     eff_loc = location.strip() or str(scoped_cfg.state_dir / "shared" / slugify_user_id(clean_name))
+    with contextlib.suppress(OSError):
+        Path(eff_loc).expanduser().mkdir(parents=True, exist_ok=True)
     space = SharedSpace(
         id=f"sp_{uuid.uuid4().hex[:8]}",
         name=clean_name[:80],
@@ -437,6 +443,27 @@ def delete_user_shared_space(base_config: AppConfig, user_id: str, space_id: str
         return False
     _save_users(base_config, users)
     return True
+
+
+def user_shared_space_roots(base_config: AppConfig, user_id: str | None) -> list[Path]:
+    """Return existing filesystem roots from the user's shared root and custom shared spaces."""
+    uid = resolve_active_user_id(base_config, user_id)
+    usr = get_user(base_config, uid)
+    if usr is None:
+        return []
+    roots: list[Path] = []
+    seen: set[str] = set()
+    candidates = [usr.node_sharing.shared_root, *(sp.location for sp in usr.node_sharing.spaces)]
+    for raw in candidates:
+        clean = (raw or "").strip()
+        if not clean:
+            continue
+        p = Path(clean).expanduser()
+        key = str(p)
+        if key not in seen and p.exists():
+            seen.add(key)
+            roots.append(p)
+    return roots
 
 
 def config_for_user(base_config: AppConfig, user_id: str | None) -> AppConfig:

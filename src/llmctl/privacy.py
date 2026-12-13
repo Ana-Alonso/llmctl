@@ -15,6 +15,7 @@ from typing import Any
 from llmctl import __version__
 from llmctl.config import AppConfig
 from llmctl.history import (
+    add_project_file,
     clear_history,
     clear_projects,
     clear_research_reports,
@@ -23,11 +24,13 @@ from llmctl.history import (
     count_web_conversations,
     create_project,
     history_db_path,
+    list_project_files,
     list_projects,
     list_research_reports,
     list_web_conversations,
     query_bench_history,
     query_chat_history,
+    record_research_report,
     save_web_conversation,
     vacuum_history_db,
 )
@@ -206,37 +209,95 @@ def get_data_inventory(config: AppConfig) -> dict[str, Any]:
     }
 
 
-def export_user_data_zip(config: AppConfig, *, include_secrets: bool = False) -> bytes:
-    """Export all local user data as a portable UTF-8 JSON bundle inside a ZIP archive."""
+def export_user_data_zip(
+    config: AppConfig,
+    *,
+    include_secrets: bool = False,
+    scopes: Sequence[str] | None = None,
+) -> bytes:
+    """Export local user data (full or filtered by *scopes*) as a portable UTF-8 JSON ZIP."""
+    scope_set = {str(s).strip().lower() for s in scopes if str(s).strip()} if scopes else None
+    all_scopes = scope_set is None
+
     inventory = get_data_inventory(config)
-    projects = [p.to_dict() for p in list_projects(config)]
-    conversations = [
-        c.to_dict(include_messages=True)
-        for c in list_web_conversations(config, limit=10_000, project_id=None)
-    ]
-    cli_chats = [c.to_dict() for c in query_chat_history(config, limit=10_000)]
-    benchmarks = [b.to_dict() for b in query_bench_history(config, limit=5_000)]
-    reports = [r.to_dict(include_report=True) for r in list_research_reports(config, limit=5_000)]
-    memory_data = load_user_memory(config).to_dict()
+    proj_objs = list_projects(config) if (all_scopes or "projects" in scope_set) else []
+    projects = [p.to_dict() for p in proj_objs]
+    project_files: list[dict[str, object]] = []
+    if all_scopes or "projects" in scope_set:
+        for p in proj_objs:
+            project_files.extend(
+                pf.to_dict(include_content=True)
+                for pf in list_project_files(config, p.id, include_content=True)
+            )
 
-    tasks = list_scheduled_tasks(config)
+    conversations = (
+        [
+            c.to_dict(include_messages=True)
+            for c in list_web_conversations(config, limit=10_000, project_id=None)
+        ]
+        if (all_scopes or "conversations" in scope_set)
+        else []
+    )
+    cli_chats = (
+        [c.to_dict() for c in query_chat_history(config, limit=10_000)] if all_scopes else []
+    )
+    benchmarks = (
+        [b.to_dict() for b in query_bench_history(config, limit=5_000)] if all_scopes else []
+    )
+    reports = (
+        [r.to_dict(include_report=True) for r in list_research_reports(config, limit=5_000)]
+        if all_scopes
+        else []
+    )
+    memory_data = (
+        load_user_memory(config).to_dict()
+        if (all_scopes or "memory" in scope_set)
+        else {"enabled": True, "facts": []}
+    )
+
     schedules_payload = []
-    for t in tasks:
-        runs = [r.to_dict() for r in list_scheduled_runs(config, t.id, limit=500)]
-        schedules_payload.append({**t.to_dict(), "runs": runs})
+    if all_scopes:
+        for t in list_scheduled_tasks(config):
+            runs = [r.to_dict() for r in list_scheduled_runs(config, t.id, limit=500)]
+            schedules_payload.append({**t.to_dict(), "runs": runs})
 
-    mcps_payload = [
-        s.to_storage_dict() if include_secrets else s.to_public_dict()
-        for s in load_mcp_servers(config)
-    ]
-    slash_payload = [c.to_dict() for c in load_custom_slash_commands(config)]
+    mcps_payload = (
+        [
+            s.to_storage_dict() if include_secrets else s.to_public_dict()
+            for s in load_mcp_servers(config)
+        ]
+        if all_scopes
+        else []
+    )
+    slash_payload = (
+        [c.to_dict() for c in load_custom_slash_commands(config)]
+        if (all_scopes or "skills" in scope_set)
+        else []
+    )
+    skills_payload: list[dict[str, str]] = []
+    if all_scopes or "skills" in scope_set:
+        from llmctl.skills import list_skills
+
+        for sk in list_skills(config.skills_dir):
+            with contextlib.suppress(OSError):
+                skills_payload.append(
+                    {
+                        "name": sk.name,
+                        "content": sk.path.read_text(encoding="utf-8", errors="replace"),
+                    }
+                )
 
     manifest = {
         "format": "llmctl-user-export-v1",
         "llmctl_version": __version__,
         "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "secrets_redacted": not include_secrets,
-        "counts": inventory["counts"],
+        "scopes": sorted(scope_set) if scope_set is not None else ["all"],
+        "counts": {
+            **inventory["counts"],
+            "project_files": len(project_files),
+            "skills": len(skills_payload),
+        },
     }
 
     buf = io.BytesIO()
@@ -244,6 +305,7 @@ def export_user_data_zip(config: AppConfig, *, include_secrets: bool = False) ->
         entries: dict[str, object] = {
             "manifest.json": manifest,
             "projects.json": projects,
+            "project_files.json": project_files,
             "conversations.json": conversations,
             "cli_chats.json": cli_chats,
             "research_reports.json": reports,
@@ -252,6 +314,7 @@ def export_user_data_zip(config: AppConfig, *, include_secrets: bool = False) ->
             "schedules.json": schedules_payload,
             "mcp_servers.json": mcps_payload,
             "slash_commands.json": slash_payload,
+            "skills.json": skills_payload,
         }
         for name, data in entries.items():
             zf.writestr(name, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -269,10 +332,13 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
 
     imported = {
         "projects": 0,
+        "project_files": 0,
         "conversations": 0,
+        "research_reports": 0,
         "memory_facts": 0,
         "schedules": 0,
         "slash_commands": 0,
+        "skills": 0,
         "mcp_servers": 0,
     }
     total_uncompressed = 0
@@ -319,6 +385,38 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
                     existing_projs[key] = created.id
                     if old_id:
                         proj_id_map[old_id] = created.id
+
+        # 1b. Project Files (idempotent by filename + char_count inside mapped project)
+        raw_pfiles = _read_json("project_files.json")
+        if isinstance(raw_pfiles, list):
+            existing_pfile_sigs: dict[str, set[tuple[str, int]]] = {}
+            for pf in raw_pfiles:
+                if not isinstance(pf, dict):
+                    continue
+                raw_pid = str(pf.get("project_id") or "").strip()
+                mapped_pid = proj_id_map.get(raw_pid, raw_pid)
+                fname = str(pf.get("filename") or "").strip()
+                content = str(pf.get("content") or "")
+                if not mapped_pid or not fname or not content:
+                    continue
+                if mapped_pid not in existing_pfile_sigs:
+                    existing_pfile_sigs[mapped_pid] = {
+                        (ef.filename.lower(), ef.char_count)
+                        for ef in list_project_files(config, mapped_pid, include_content=False)
+                    }
+                sig = (fname.lower(), len(content))
+                if sig in existing_pfile_sigs[mapped_pid]:
+                    continue
+                saved_pf = add_project_file(
+                    config,
+                    mapped_pid,
+                    filename=fname,
+                    content=content,
+                    size_bytes=int(pf.get("size_bytes") or len(content.encode("utf-8"))),
+                )
+                if saved_pf is not None:
+                    imported["project_files"] += 1
+                    existing_pfile_sigs[mapped_pid].add(sig)
 
         # 2. Conversations
         raw_convs = _read_json("conversations.json")
@@ -410,6 +508,62 @@ def import_user_data_zip(config: AppConfig, raw_zip: bytes) -> dict[str, int]:
                     imported["slash_commands"] += 1
                 except ValueError:
                     continue
+
+        # 5b. Research Reports (idempotent by topic + report_md length)
+        raw_reports = _read_json("research_reports.json")
+        if isinstance(raw_reports, list):
+            existing_rep_sigs = {
+                (r.topic.strip().lower(), len(r.report_md or ""))
+                for r in list_research_reports(config, limit=5_000)
+            }
+            for rep in raw_reports:
+                if not isinstance(rep, dict):
+                    continue
+                topic = str(rep.get("topic") or "").strip()
+                report_md = str(rep.get("report_md") or "")
+                if not topic or not report_md:
+                    continue
+                rsig = (topic.lower(), len(report_md))
+                if rsig in existing_rep_sigs:
+                    continue
+                rid = record_research_report(
+                    config,
+                    alias=str(rep.get("alias") or ""),
+                    topic=topic,
+                    depth=str(rep.get("depth") or "standard"),
+                    rigor_level=int(rep.get("rigor_level") or 3),
+                    provider=str(rep.get("provider") or "duckduckgo"),
+                    attachments_json=json.dumps(rep.get("attachments") or [], ensure_ascii=False),
+                    plan_json=json.dumps(rep.get("plan") or {}, ensure_ascii=False),
+                    sources_json=json.dumps(rep.get("sources") or [], ensure_ascii=False),
+                    report_md=report_md,
+                    elapsed_s=float(rep.get("elapsed_s") or 0.0),
+                )
+                if rid is not None:
+                    existing_rep_sigs.add(rsig)
+                    imported["research_reports"] += 1
+
+        # 5c. Installed Skills (safe slug-only restoration into config.skills_dir)
+        raw_skills = _read_json("skills.json")
+        if isinstance(raw_skills, list):
+            import re as _re
+
+            for sk in raw_skills:
+                if not isinstance(sk, dict):
+                    continue
+                raw_name = str(sk.get("name") or "").strip()
+                content = str(sk.get("content") or "")
+                safe_name = _re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_name).strip(".-")
+                if not safe_name or not content.strip():
+                    continue
+                target_dir = config.skills_dir / safe_name
+                target_md = target_dir / "SKILL.md"
+                if target_md.is_file():
+                    continue
+                with contextlib.suppress(OSError):
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    target_md.write_text(content, encoding="utf-8")
+                    imported["skills"] += 1
 
         # 6. MCP Servers (merge non-destructively, skip existing names/slugs)
         raw_mcps = _read_json("mcp_servers.json")

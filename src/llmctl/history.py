@@ -1325,7 +1325,7 @@ def build_project_context_prompt(
     max_chars: int = 3200,
     max_tokens: int | None = None,
 ) -> str:
-    """Build an isolated system prompt with project instructions + RAG/sibling chats."""
+    """Build an isolated system prompt with project instructions, files, sibling chats & policy."""
     project = get_project(config, project_id)
     if project is None:
         return ""
@@ -1333,50 +1333,103 @@ def build_project_context_prompt(
     effective_max_chars = int(max_tokens * 3.2) if (max_tokens and max_tokens > 0) else max_chars
     parts: list[str] = [
         f"Estás trabajando dentro del proyecto aislado «{project.name}».",
-        "Mantén el contexto estrictamente centrado en este proyecto y usa el conocimiento "
-        "recuperado de sus conversaciones e instrucciones cuando sea útil.",
+        (
+            "Protocolo obligatorio de contexto del proyecto:\n"
+            "1. Consulta SIEMPRE primero los archivos subidos y el resto de conversaciones "
+            "de este proyecto (incluidos abajo y accesibles en detalle con "
+            "`llmctl__read_project_context`).\n"
+            "2. Si el usuario pregunta por información externa, normativa, herramientas o datos "
+            "que NO están en los archivos ni conversaciones del proyecto, usa la herramienta "
+            "`llmctl__web_search` para buscarlo en la red.\n"
+            "3. Si tras revisar los archivos/conversaciones del proyecto y (cuando aplique) "
+            "buscar en la red sigue sin estar claro a qué se refiere el usuario, NO inventes ni "
+            "supongas: pregunta claramente al usuario a qué documento, chat o tema se refiere."
+        ),
     ]
     if project.description:
         parts.append(f"Descripción del proyecto: {project.description}")
     if project.instructions:
-        inst_cap = max(600, effective_max_chars // 2)
+        inst_cap = max(500, int(effective_max_chars * 0.35))
         inst_txt = project.instructions[:inst_cap]
         parts.append(f"Instrucciones específicas del proyecto:\n{inst_txt}")
 
     ex_id = (exclude_conv_id or "").strip()
-    used_chars = sum(len(p) for p in parts)
-    rem_tokens = max(0, int((effective_max_chars - used_chars) / 3.2))
+    proj_files = list_project_files(config, project.id, include_content=True)
+    siblings = [
+        c
+        for c in list_web_conversations(config, limit=12, project_id=project.id)
+        if not (ex_id and c.id == ex_id)
+    ]
 
-    # Hybrid local RAG (FTS5 BM25 + optional embeddings RRF) strictly isolated by project_id
-    rag_block = ""
+    # Compact inventory so the model ALWAYS knows every uploaded file & sibling conversation
+    inv_lines: list[str] = []
+    if proj_files:
+        file_items = ", ".join(f"«{pf.filename}» ({pf.char_count} chars)" for pf in proj_files[:15])
+        inv_lines.append(f"- Archivos subidos al proyecto ({len(proj_files)}): {file_items}")
+    if siblings:
+        conv_items = ", ".join(
+            f"«{c.title}» ({(c.updated_at or c.created_at or '')[:10]})" for c in siblings[:12]
+        )
+        inv_lines.append(f"- Otras conversaciones del proyecto ({len(siblings)}): {conv_items}")
+    if inv_lines:
+        parts.append("Inventario del proyecto:\n" + "\n".join(inv_lines))
+
+    used_chars = sum(len(p) for p in parts)
+    rem_chars = max(0, effective_max_chars - used_chars)
+    rem_tokens = max(0, int(rem_chars / 3.2))
+
+    # 1) Hybrid local RAG (FTS5 BM25 + optional embeddings RRF) strictly isolated by project_id
+    rag_source_ids: set[str] = set()
     if query.strip() and rem_tokens > 80:
         with contextlib.suppress(Exception):
             from llmctl.rag import format_rag_hits_within_budget, search_rag
 
+            rag_budget_tokens = max(120, int(rem_tokens * 0.6))
             hits = search_rag(
                 config,
                 query,
                 project_id=project.id,
                 source_types=("conversation", "project_file", "project_instructions"),
                 exclude_source_id=ex_id,
-                top_k=6,
+                top_k=8,
             )
             if hits:
+                for h in hits:
+                    rag_source_ids.add(str(h.source_id))
                 rag_block = format_rag_hits_within_budget(
                     hits,
-                    max_tokens=rem_tokens,
+                    max_tokens=rag_budget_tokens,
                     header="Fragmentos más relevantes recuperados de este proyecto (RAG local):",
                 )
+                if rag_block:
+                    parts.append(rag_block)
+                    used_chars += len(rag_block)
 
-    if rag_block:
-        parts.append(rag_block)
-        return "\n\n".join(parts)
+    # 2) Uploaded project files excerpts (never skipped even if RAG hit a conversation)
+    file_blocks: list[str] = []
+    file_budget = max(0, min(int(effective_max_chars * 0.45), effective_max_chars - used_chars))
+    file_used = 0
+    for pf in proj_files:
+        if pf.id in rag_source_ids or not (pf.content or "").strip():
+            continue
+        per_file_cap = min(900, max(220, file_budget - file_used))
+        if per_file_cap < 180:
+            break
+        excerpt = " ".join(pf.content.split())[:per_file_cap]
+        block = f"Archivo «{pf.filename}»:\n{excerpt}"
+        if file_used + len(block) > file_budget:
+            break
+        file_blocks.append(block)
+        file_used += len(block)
+    if file_blocks:
+        files_section = "Extractos de archivos subidos al proyecto:\n" + "\n\n".join(file_blocks)
+        parts.append(files_section)
+        used_chars += len(files_section)
 
-    # Fallback when no query or RAG index is empty: recent sibling snippets
-    siblings = list_web_conversations(config, limit=8, project_id=project.id)
+    # 3) Recent sibling conversation excerpts (with dates) if budget remains
     sibling_lines: list[str] = []
-    for conv in siblings:
-        if ex_id and conv.id == ex_id:
+    for conv in siblings[:8]:
+        if conv.id in rag_source_ids:
             continue
         snippets: list[str] = []
         for msg in conv.messages[-4:]:
@@ -1386,7 +1439,9 @@ def build_project_context_prompt(
                 snippets.append(f"  - {role_lbl}: {txt}")
         if not snippets:
             continue
-        block = f"Conversación «{conv.title}»:\n" + "\n".join(snippets)
+        date_tag = (conv.updated_at or conv.created_at or "")[:10]
+        date_suffix = f" [{date_tag}]" if date_tag else ""
+        block = f"Conversación «{conv.title}»{date_suffix}:\n" + "\n".join(snippets)
         if used_chars + len(block) > effective_max_chars:
             break
         sibling_lines.append(block)

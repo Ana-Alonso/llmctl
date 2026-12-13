@@ -1118,10 +1118,10 @@ class TaskSchedulerDaemon:
         self.max_concurrent = max(1, int(max_concurrent))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._ran_keys: set[tuple[int, str]] = set()
+        self._ran_keys: set[tuple[str, int, str]] = set()
         self._sem = threading.Semaphore(self.max_concurrent)
         self._queue_lock = threading.Lock()
-        self._pending_ids: list[int] = []
+        self._pending_items: list[tuple[AppConfig, int]] = []
         self._drain_thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -1134,42 +1134,59 @@ class TaskSchedulerDaemon:
     def stop(self) -> None:
         self._stop.set()
 
-    def tick(self, now: datetime | None = None) -> list[int]:
-        """Collect due tasks for *now*, group by model (loaded first), and enqueue execution."""
-        current = now or now_for_scheduler(self.config)
-        minute_key = current.strftime("%Y-%m-%d %H:%M")
-        due_tasks: list[ScheduledTask] = []
-        for task in list_scheduled_tasks(self.config):
-            if not task.enabled:
-                continue
-            if task.last_status == "running" or task.last_run_at == minute_key:
-                continue
-            # Resume deferred tasks automatically as soon as their target node is back online
-            if task.last_status == "waiting_node":
-                _, _, target_node = resolve_inference_target(self.config, task.model)
-                if target_node is not None:
-                    node_ok, _, _ = probe_node_models(target_node, timeout=1.5)
-                    if node_ok:
-                        due_tasks.append(task)
-                continue
-            sig = (task.id, minute_key)
-            if sig in self._ran_keys:
-                continue
-            if cron_matches(task.schedule_expr, current):
-                self._ran_keys.add(sig)
-                due_tasks.append(task)
-                if task.schedule_expr.strip().startswith("@once "):
-                    toggle_scheduled_task(self.config, task.id, False)
+    def _user_configs(self) -> list[tuple[str, AppConfig]]:
+        """Return `(user_id, isolated_config)` for every registered user on this server."""
+        from llmctl.users import config_for_user, list_users
 
-        if not due_tasks:
+        try:
+            users = list_users(self.config)
+            if users:
+                return [(u.id, config_for_user(self.config, u.id)) for u in users]
+        except Exception:
+            pass
+        return [("default", self.config)]
+
+    def tick(self, now: datetime | None = None) -> list[int]:
+        """Collect due tasks across all isolated users, group by model, and enqueue execution."""
+        due_entries: list[tuple[AppConfig, ScheduledTask]] = []
+        active_minute_keys: set[str] = set()
+        for uid, ucfg in self._user_configs():
+            current = now or now_for_scheduler(ucfg)
+            minute_key = current.strftime("%Y-%m-%d %H:%M")
+            active_minute_keys.add(minute_key)
+            for task in list_scheduled_tasks(ucfg):
+                if not task.enabled:
+                    continue
+                if task.last_status == "running" or task.last_run_at == minute_key:
+                    continue
+                # Resume deferred tasks automatically as soon as their target node is back online
+                if task.last_status == "waiting_node":
+                    _, _, target_node = resolve_inference_target(ucfg, task.model)
+                    if target_node is not None:
+                        node_ok, _, _ = probe_node_models(target_node, timeout=1.5)
+                        if node_ok:
+                            due_entries.append((ucfg, task))
+                    continue
+                sig = (uid, task.id, minute_key)
+                if sig in self._ran_keys:
+                    continue
+                if cron_matches(task.schedule_expr, current):
+                    self._ran_keys.add(sig)
+                    due_entries.append((ucfg, task))
+                    if task.schedule_expr.strip().startswith("@once "):
+                        toggle_scheduled_task(ucfg, task.id, False)
+
+        if not due_entries:
             return []
 
-        loaded = detect_loaded_router_models(self.config) if len(due_tasks) > 1 else set()
-        ordered = order_tasks_by_model(due_tasks, loaded_models=loaded)
+        loaded = detect_loaded_router_models(self.config) if len(due_entries) > 1 else set()
+        cfg_by_key = {(id(t)): ucfg for ucfg, t in due_entries}
+        ordered = order_tasks_by_model([t for _cfg, t in due_entries], loaded_models=loaded)
         triggered = [t.id for t in ordered]
+        enqueued = [(cfg_by_key[id(t)], t.id) for t in ordered]
 
         with self._queue_lock:
-            self._pending_ids.extend(triggered)
+            self._pending_items.extend(enqueued)
             if self._drain_thread is None or not self._drain_thread.is_alive():
                 self._drain_thread = threading.Thread(
                     target=self._drain_queue, name="llmctl-sched-queue", daemon=True
@@ -1178,30 +1195,37 @@ class TaskSchedulerDaemon:
 
         # Keep memory bounded
         if len(self._ran_keys) > 200:
-            self._ran_keys = {k for k in self._ran_keys if k[1] == minute_key}
+            self._ran_keys = {k for k in self._ran_keys if k[2] in active_minute_keys}
         return triggered
 
     def _drain_queue(self) -> None:
         while not self._stop.is_set():
             with self._queue_lock:
-                if not self._pending_ids:
+                if not self._pending_items:
                     return
-                task_id = self._pending_ids.pop(0)
+                task_cfg, task_id = self._pending_items.pop(0)
             if self.max_concurrent == 1:
-                self._safe_run(task_id)
+                self._safe_run_for_config(task_cfg, task_id)
             else:
                 self._sem.acquire()
                 threading.Thread(
                     target=self._run_and_release,
-                    args=(task_id,),
+                    args=(task_cfg, task_id),
                     daemon=True,
                 ).start()
 
-    def _run_and_release(self, task_id: int) -> None:
+    def _run_and_release(self, task_cfg: AppConfig, task_id: int) -> None:
         try:
-            self._safe_run(task_id)
+            self._safe_run_for_config(task_cfg, task_id)
         finally:
             self._sem.release()
+
+    def _safe_run_for_config(self, task_cfg: AppConfig, task_id: int) -> None:
+        if task_cfg is self.config:
+            self._safe_run(task_id)
+            return
+        with contextlib.suppress(Exception):
+            execute_scheduled_task(task_cfg, task_id, wait_for_idle_s=60.0)
 
     def _safe_run(self, task_id: int) -> None:
         with contextlib.suppress(Exception):

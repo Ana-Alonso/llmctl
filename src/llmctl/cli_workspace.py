@@ -53,6 +53,7 @@ from llmctl.nodes import (
     load_node_link,
     load_nodes,
     probe_central_server,
+    register_node_with_central,
     save_node,
     save_node_link,
     test_and_refresh_node,
@@ -1204,10 +1205,16 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         except ValueError as exc:
             console.error(str(exc))
             return 1
+        reg_res = register_node_with_central(config, saved_link)
         status = probe_central_server(saved_link)
         if console.json_mode:
             console.emit_json(
-                {"ok": True, "node_link": saved_link.to_dict(), "central_status": status}
+                {
+                    "ok": True,
+                    "node_link": saved_link.to_dict(),
+                    "central_status": status,
+                    "registration": reg_res,
+                }
             )
             return 0
         if status["online"]:
@@ -1396,7 +1403,7 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
 
         def _persist_bridge_link(final_rport: int) -> None:
             with contextlib.suppress(ValueError, OSError):
-                save_node_link(
+                saved_b = save_node_link(
                     config,
                     NodeLinkConfig(
                         node_name=bridge_name,
@@ -1408,6 +1415,8 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                         remote_port=final_rport,
                     ),
                 )
+                with contextlib.suppress(Exception):
+                    register_node_with_central(config, saved_b, timeout=2.5)
 
         posix_bg = bg_mode and sys.platform != "win32"
 
