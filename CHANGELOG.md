@@ -2,6 +2,31 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.38.0] - 2026-12-13
+
+### Added
+- **Adaptive Context Budget & Automatic Overflow Recovery (`context_budget.py`, `web_ui.py`, `chat.py`, `telegram_bot.py`, `scheduler.py`, `research.py`)**:
+  - Live runtime `n_ctx` detection (`/models`, `/props`, `/slots`) with fast abort on unreachable hosts, cached runtime limits, and automatic compaction/retry whenever `llama-server` returns `exceeds the available context size`.
+- **Project Context Protocol, Web Search Fallback & Conversation Organization (`history.py`, `assistant_tools.py`, `web_ui.py`, `static/index.html`, `static/app.js`, `static/styles.css`)**:
+  - Project chats automatically inject uploaded project files and dated sibling conversation summaries, enable `llmctl__read_project_context` and `llmctl__web_search` (SearXNG / DuckDuckGo fallback), and instruct the assistant to ask for clarification when context is missing.
+  - Added moving conversations between projects (`move_web_conversation()`, `PUT /api/conversations/<id>` with automatic RAG re-indexing) and a compact project selector in `#convMetaBar`.
+  - Grouped conversations by date (`Hoy`, `Ayer`, `Últimos 7 días`, `Últimos 30 días`, `Mes Año`) and added full timestamp metadata strip in chat.
+- **Bidirectional Central ↔ Child Node Auto-Sync & Network Proxy (`nodes.py`, `live_sync.py`, `web_ui.py`, `cli_workspace.py`)**:
+  - Added `NodeSyncDaemon`, automatic child node registration/heartbeat (`/api/nodes/register`, `/api/nodes/sync`, `/api/nodes/sync/bundle`), strict `central_user` vault scoping on sync bundles, `NodeSharingPolicy` enforcement, `can_host_subnodes` validation, and Homelab `central_api_key` Bearer authentication.
+  - Auto-enabled Web UI proxy on network hosts and exposed central models on linked child nodes (`#100`).
+- **Complete Multi-User Isolation Across Web UI, CLI & Telegram (`cli.py`, `cli_workspace.py`, `telegram_bot.py`, `notifications.py`, `privacy.py`, `users.py`, `web_ui.py`)**:
+  - Routed CLI user-data commands (`learn`, `memory`, `project`, `history`, `research`, `data`, `mcp`, `schedule`, `notify`, `rag`, `slash`, `skill`, `node`) through `llmctl user switch`.
+  - Upgraded `TelegramAssistantDaemon` to multi-user polling with `/project [name|off]`, active project context injection, and user memory.
+  - Isolated `WebUIState` attachments/plans/research jobs by `owner_user_id`, tagged `user_id` on SSE `scheduled_done`, materialized `SharedSpace` folders with safe canonical path guards, and auto-reindexed FTS5 RAG on ZIP import.
+- **Refined «Ajustes» Hub & Diagnostics (`static/index.html`, `static/styles.css`, `static/app.js`, `rag.py`, `web_ui.py`)**:
+  - Unified settings hub with per-user linked nodes shown directly inside **Perfil y usuarios**, owner & sharing scope badges in **Memoria**, Custom `/` Commands + per-user Skills cards, configurable Level 2 RAG embeddings (with fixed stats counters), active Homelab sessions, and admin SSH tunnels management (`GET/DELETE /api/ssh`).
+
+### Fixed
+- **SSH Bridge Port Conflicts & Forwarding Diagnostics (`nodes.py`, `cli_workspace.py`)**:
+  - Auto-resolved SSH bridge port conflicts and surfaced clear diagnostics when port forwarding fails (`#98`).
+- **Cross-Platform CI & Security Hardening (`users.py`, `context_budget.py`)**:
+  - Hardened shared directory path normalization against untainted base roots (CodeQL `py/path-injection` clean) and eliminated Windows CI timeouts.
+
 ## [0.37.0] - 2026-12-07
 
 ### Added
