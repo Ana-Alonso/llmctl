@@ -839,6 +839,30 @@ def extract_readable_html(
     return title, text
 
 
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect target against SSRF rules *before* following it."""
+
+    def __init__(self, *, allow_private: bool = False) -> None:
+        super().__init__()
+        self._allow_private = allow_private
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        safe_target = ensure_safe_fetch_url(resolved, allow_private=self._allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, safe_target)
+
+
 def fetch_and_extract_page(
     url: str,
     *,
@@ -861,7 +885,12 @@ def fetch_and_extract_page(
     )
     req = urllib.request.Request(safe_url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if urllib.request.urlopen is _REAL_URLOPEN:
+            opener = urllib.request.build_opener(_SafeRedirectHandler(allow_private=allow_private))
+            ctx_mgr = opener.open(req, timeout=timeout)
+        else:
+            ctx_mgr = urllib.request.urlopen(req, timeout=timeout)
+        with ctx_mgr as resp:
             final_url = resp.geturl() if hasattr(resp, "geturl") else safe_url
             if final_url != safe_url:
                 ensure_safe_fetch_url(final_url, allow_private=allow_private)

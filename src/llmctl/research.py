@@ -1472,8 +1472,11 @@ def synthesize_report(
     on_token: TokenCallback | None = None,
     on_thinking: TokenCallback | None = None,
     on_event: EventCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Stage 3 & 4: synthesize cited report, polish style/agreement, and verify citations."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise ResearchCancelledError("Investigación cancelada por el usuario.")
     rigor = get_rigor_profile(plan.rigor_level)
     local_sources = [s for s in all_sources if s.origin in {"document", "image"}]
     web_sources = [s for s in all_sources if s.origin in {"web", "scholarly"}]
@@ -1574,6 +1577,8 @@ def synthesize_report(
                     token=config.api_key,
                     timeout=300.0,
                 ):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ResearchCancelledError("Investigación cancelada por el usuario.")
                     choices = chunk.get("choices")
                     if not isinstance(choices, list) or not choices:
                         continue
@@ -1607,6 +1612,8 @@ def synthesize_report(
                 raise
         draft = "".join(content_parts)
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise ResearchCancelledError("Investigación cancelada por el usuario.")
     if polish:
         draft = polish_report_markdown(
             alias,
@@ -1732,6 +1739,7 @@ def run_deep_research(
         on_token=on_token,
         on_thinking=on_thinking,
         on_event=on_event,
+        cancel_event=cancel_event,
     )
     _check_cancelled()
     elapsed_s = max(0.01, time.monotonic() - t0)

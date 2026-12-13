@@ -426,27 +426,26 @@ def _safe_download_filename(stem: str, ext: str) -> str:
 class _ResearchJob:
     job_id: str
     owner_user_id: str = "default"
-    events: queue.Queue[dict[str, Any] | None] = field(default_factory=queue.Queue)
     history_events: list[dict[str, Any]] = field(default_factory=list)
     done: bool = False
     report: ResearchReport | None = None
     error: str = ""
     cancel_event: threading.Event = field(default_factory=threading.Event)
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    cond: threading.Condition = field(default_factory=threading.Condition)
 
     def cancel(self) -> None:
         self.cancel_event.set()
 
     def push(self, event_name: str, payload: dict[str, Any]) -> None:
         item = {"event": event_name, "data": payload}
-        with self.lock:
+        with self.cond:
             self.history_events.append(item)
-        self.events.put(item)
+            self.cond.notify_all()
 
     def finish(self) -> None:
-        with self.lock:
+        with self.cond:
             self.done = True
-        self.events.put(None)
+            self.cond.notify_all()
 
 
 class WebUIState:
@@ -772,6 +771,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
         def _proxy_to_upstream(self, method: str) -> None:
             """Transparently forward llama-server OpenAI/router requests (including SSE streams)."""
+            parsed_proxy_path = urllib.parse.urlparse(self.path).path
+            if (
+                state.login_required()
+                and parsed_proxy_path != "/health"
+                and method != "OPTIONS"
+                and not self._is_authenticated()
+            ):
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {
+                        "error": {
+                            "message": "Authentication required",
+                            "type": "auth_required",
+                        }
+                    },
+                )
+                return
             raw_body: bytes | None = None
             if method in {"POST", "PUT", "PATCH"}:
                 try:
@@ -1912,33 +1928,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Research job not found"})
                     return
                 self._send_sse_headers()
-                # Replay already buffered events if client connected slightly after start
-                sent_count = 0
-                with job.lock:
-                    snapshot = list(job.history_events)
-                    already_done = job.done
-                for item in snapshot:
-                    if not self._write_sse(item["event"], item["data"]):
-                        return
-                    sent_count += 1
-                if already_done:
-                    return
-                # Drain live queue
+                # Cursor-based replay & live streaming over history_events (no duplicates/drops)
+                idx = 0
                 while True:
-                    try:
-                        nxt = job.events.get(timeout=15.0)
-                    except queue.Empty:
-                        if not self._write_sse("ping", {"ts": int(time.time())}):
-                            return
+                    with job.cond:
+                        if idx >= len(job.history_events) and not job.done:
+                            job.cond.wait(timeout=15.0)
+                        batch = list(job.history_events[idx:])
+                        is_done = job.done
+                    if batch:
+                        for item in batch:
+                            if not self._write_sse(item["event"], item["data"]):
+                                return
+                            idx += 1
                         continue
-                    if nxt is None:
+                    if is_done:
                         break
-                    with job.lock:
-                        total_seen = len(job.history_events)
-                    if total_seen <= sent_count:
-                        continue
-                    sent_count += 1
-                    if not self._write_sse(nxt["event"], nxt["data"]):
+                    if not self._write_sse("ping", {"ts": int(time.time())}):
                         return
                 return
 
@@ -4433,7 +4439,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     local_only=local_only,
                 )
             except (ValueError, HttpError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": simplify_error_message(str(exc))})
                 return
 
             plan_id = state.store_plan(plan, local_sources, attachments, user_id=uid)
@@ -4519,6 +4525,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     job.report = report
                     if not job.cancel_event.is_set():
                         job.push("done", report.to_dict())
+                        publish_live_event(
+                            "history_updated",
+                            user_id=uid,
+                            report_id=getattr(report, "history_id", None),
+                        )
                 except Exception as exc:
                     clean_err = simplify_error_message(str(exc))
                     job.error = clean_err
