@@ -407,12 +407,36 @@ def propagate_update_to_node(
     )
 
 
-def collect_update_nodes(
+def queue_node_update_via_sync(
+    config: AppConfig,
+    node: InferenceNode,
+    *,
+    target_version: str = "",
+) -> NodeUpdateResult:
+    """Queue an automatic update on an auto-registered child node for its next sync heartbeat."""
+    from llmctl.nodes import save_node
+
+    eff_ver = target_version.strip().lstrip("vV") or __version__
+    node.pending_update_version = eff_ver
+    save_node(config, node)
+    return NodeUpdateResult(
+        node_id=node.id,
+        node_name=node.name,
+        slug=node.slug,
+        status="queued",
+        ok=True,
+        detail=(
+            f"Actualización a v{eff_ver} programada vía auto-sync "
+            "(el nodo se actualizará automáticamente en su próximo latido ≤30s)."
+        ),
+    )
+
+
+def _collect_update_node_pairs(
     config: AppConfig,
     *,
     all_users: bool = False,
-) -> list[InferenceNode]:
-    """Return enabled hybrid nodes for this config (optionally aggregated across all users)."""
+) -> list[tuple[AppConfig, InferenceNode]]:
     configs: list[AppConfig] = [config]
     if all_users:
         try:
@@ -424,7 +448,7 @@ def collect_update_nodes(
         except Exception:
             pass
     seen: set[str] = set()
-    out: list[InferenceNode] = []
+    out: list[tuple[AppConfig, InferenceNode]] = []
     for cfg in configs:
         for nd in load_nodes(cfg):
             if not nd.enabled:
@@ -437,8 +461,17 @@ def collect_update_nodes(
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
-            out.append(nd)
+            out.append((cfg, nd))
     return out
+
+
+def collect_update_nodes(
+    config: AppConfig,
+    *,
+    all_users: bool = False,
+) -> list[InferenceNode]:
+    """Return enabled hybrid nodes for this config (optionally aggregated across all users)."""
+    return [nd for _cfg, nd in _collect_update_node_pairs(config, all_users=all_users)]
 
 
 def propagate_update_to_nodes(
@@ -448,9 +481,19 @@ def propagate_update_to_nodes(
     restart: bool = True,
     timeout: float = 180.0,
     all_users: bool = False,
+    target_version: str = "",
 ) -> list[NodeUpdateResult]:
-    """Propagate an llmctl update to one specific node or all enabled hybrid nodes."""
+    """Propagate an llmctl update via SSH or auto-sync heartbeat queue for linked child nodes."""
+
+    def _dispatch(owner_cfg: AppConfig, nd: InferenceNode) -> NodeUpdateResult:
+        if nd.ssh_target.strip():
+            return propagate_update_to_node(nd, restart=restart, timeout=timeout)
+        if nd.auto_registered or bool(nd.last_seen_at.strip()):
+            return queue_node_update_via_sync(owner_cfg, nd, target_version=target_version)
+        return propagate_update_to_node(nd, restart=restart, timeout=timeout)
+
     if node_ref:
+        owner_cfg = config
         node = find_node(config, node_ref)
         if node is None and all_users:
             try:
@@ -459,16 +502,18 @@ def propagate_update_to_nodes(
                 for u in list_users(config):
                     if u.id == "default":
                         continue
-                    node = find_node(config_for_user(config, u.id), node_ref)
+                    ucfg = config_for_user(config, u.id)
+                    node = find_node(ucfg, node_ref)
                     if node is not None:
+                        owner_cfg = ucfg
                         break
             except Exception:
                 node = None
         if node is None:
             raise KeyError(f"Nodo '{node_ref}' no encontrado.")
-        return [propagate_update_to_node(node, restart=restart, timeout=timeout)]
-    nodes = collect_update_nodes(config, all_users=all_users)
-    return [propagate_update_to_node(n, restart=restart, timeout=timeout) for n in nodes]
+        return [_dispatch(owner_cfg, node)]
+    pairs = _collect_update_node_pairs(config, all_users=all_users)
+    return [_dispatch(owner_cfg, nd) for owner_cfg, nd in pairs]
 
 
 def uninstall_local_llmctl(

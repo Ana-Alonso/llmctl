@@ -1967,9 +1967,18 @@ def run_update_cmd(config: AppConfig, console: Console, args: argparse.Namespace
         uid = get_active_cli_user_id(config)
         is_default = uid == "default"
         target_cfg = config if is_default else config_for_user(config, uid)
+        target_ver = (
+            local_res.new_version
+            if (local_res is not None and local_res.ok and local_res.new_version)
+            else ""
+        )
         try:
             node_results = propagate_update_to_nodes(
-                target_cfg, node_ref=single_node, restart=True, all_users=is_default
+                target_cfg,
+                node_ref=single_node,
+                restart=True,
+                all_users=is_default,
+                target_version=target_ver,
             )
         except KeyError as exc:
             console.error(str(exc))
@@ -1978,13 +1987,13 @@ def run_update_cmd(config: AppConfig, console: Console, args: argparse.Namespace
             if not node_results:
                 console.info(tr("No hay nodos híbridos activos.", "No enabled hybrid nodes."))
             else:
-                rows = [[r.node_name, f"@{r.slug}", r.status, r.detail[:64]] for r in node_results]
+                rows = [[r.node_name, f"@{r.slug}", r.status, r.detail[:140]] for r in node_results]
                 console.print_table(
                     [tr("NODO", "NODE"), "SUFIJO", tr("ESTADO", "STATUS"), "DETALLE"], rows
                 )
 
     ok_all = (local_res is None or local_res.ok) and all(
-        r.ok or r.status == "no_ssh" for r in node_results
+        r.ok or r.status in {"no_ssh", "queued"} for r in node_results
     )
     if console.json_mode:
         console.emit_json(
