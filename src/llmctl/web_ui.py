@@ -54,6 +54,7 @@ from llmctl.config import (
     verify_web_password,
 )
 from llmctl.context_budget import (
+    clear_runtime_ctx_size,
     compute_context_budget,
     fit_messages_to_context,
     fit_tools_to_context,
@@ -2423,6 +2424,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 ok, detail = load_model_via_api(
                     infer_cfg, infer_model, timeout=300.0, requester=request_json
                 )
+                clear_runtime_ctx_size(infer_cfg.api_root, infer_model)
                 after_hw = _compact_hardware_vram()
                 after_used = after_hw.get("vram_used_gb")
                 _, rows = list_router_models(state.config, timeout=1.5)
@@ -2483,6 +2485,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 ok, detail = unload_model_via_api(
                     infer_cfg, infer_model, timeout=20.0, requester=request_json
                 )
+                clear_runtime_ctx_size(infer_cfg.api_root, infer_model)
                 if ok:
                     state.clear_model_vram(alias)
                 _, rows = list_router_models(state.config, timeout=1.5)

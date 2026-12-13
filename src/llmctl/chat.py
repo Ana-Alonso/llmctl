@@ -63,7 +63,7 @@ from llmctl.nodes import InferenceNode, load_nodes
 from llmctl.presets import list_presets
 from llmctl.research import run_research_cli
 from llmctl.skills import expand_skill_slash_command
-from llmctl.troubleshoot import diagnose_error
+from llmctl.troubleshoot import diagnose_error, simplify_error_message
 from llmctl.ui import Console
 from llmctl.user_context import (
     add_user_fact,
@@ -857,7 +857,7 @@ def _send_turn(
             }
             data: Any = None
             include_tools_ns = bool(mcp_tools and round_idx < max_rounds - 1)
-            for ctx_retry in range(3):
+            for ctx_retry in range(4):
                 payload = {
                     "model": infer_alias,
                     "messages": fitted_messages,
@@ -868,7 +868,7 @@ def _send_turn(
                     payload["max_tokens"] = max_tokens
                 if reasoning_effort in VALID_REASONING_EFFORTS:
                     payload["reasoning_effort"] = reasoning_effort
-                if include_tools_ns:
+                if include_tools_ns and mcp_tools:
                     payload["tools"] = mcp_tools
                     payload["tool_choice"] = "auto"
                 try:
@@ -882,13 +882,22 @@ def _send_turn(
                     break
                 except HttpError as exc:
                     ovf = parse_ctx_overflow_error(str(exc))
-                    if ovf is not None and ctx_retry < 2:
+                    if ovf is not None and ctx_retry < 3:
                         _req_t, avail_ctx = ovf
+                        chat_ctx = avail_ctx
                         record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
-                        if ctx_retry >= 1:
+                        if ctx_retry == 0 and include_tools_ns:
+                            mcp_tools = fit_tools_to_context(mcp_tools, avail_ctx, aggressive=True)
+                        elif ctx_retry == 1 and include_tools_ns:
+                            mcp_tools = fit_tools_to_context(
+                                mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
+                            )
+                        elif ctx_retry >= 2:
                             include_tools_ns = False
                         target_ctx = (
-                            avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
+                            avail_ctx
+                            if ctx_retry == 0
+                            else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
                         )
                         fitted_messages, _ = fit_messages_to_context(
                             infer_cfg,
@@ -900,7 +909,7 @@ def _send_turn(
                             requester=request_json,
                         )
                         continue
-                    console.error(str(exc))
+                    console.error(simplify_error_message(str(exc)))
                     hint = diagnose_error(str(exc))
                     if hint:
                         console.hint(hint)
@@ -966,7 +975,7 @@ def _send_turn(
     pred_tps = 0.0
     for round_idx in range(max_rounds):
         include_tools_st = bool(mcp_tools and round_idx < max_rounds - 1)
-        ctx_retries_left = 2
+        ctx_retries_left = 3
         while True:
             payload = {
                 "model": infer_alias,
@@ -1089,11 +1098,20 @@ def _send_turn(
                 ovf = parse_ctx_overflow_error(str(exc))
                 if ovf is not None and ctx_retries_left > 0 and not content_parts:
                     _req_t, avail_ctx = ovf
+                    chat_ctx = avail_ctx
                     record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
-                    if ctx_retries_left == 1:
+                    if ctx_retries_left == 3 and include_tools_st:
+                        mcp_tools = fit_tools_to_context(mcp_tools, avail_ctx, aggressive=True)
+                    elif ctx_retries_left == 2 and include_tools_st:
+                        mcp_tools = fit_tools_to_context(
+                            mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
+                        )
+                    elif ctx_retries_left <= 1:
                         include_tools_st = False
                     target_ctx = (
-                        avail_ctx if ctx_retries_left == 2 else max(1024, int(avail_ctx * 0.75))
+                        avail_ctx
+                        if ctx_retries_left >= 3
+                        else max(1024, int(avail_ctx * (0.78 if ctx_retries_left == 2 else 0.65)))
                     )
                     ctx_retries_left -= 1
                     fitted_messages, _ = fit_messages_to_context(
@@ -1113,11 +1131,11 @@ def _send_turn(
                         tr(
                             "La llamada se cortó antes de terminar ({err}).",
                             "Stream cut off before completion ({err}).",
-                            err=exc,
+                            err=simplify_error_message(str(exc)),
                         )
                     )
                 else:
-                    console.error(str(exc))
+                    console.error(simplify_error_message(str(exc)))
                     hint = diagnose_error(str(exc))
                     if hint:
                         console.hint(hint)

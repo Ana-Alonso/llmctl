@@ -611,6 +611,9 @@ def tune_preset_from_web(
             updates_map["cpu-moe"] = None
         updated = set_preset_options(config.models_ini, clean_alias, updates_map)
         mark_preset_tuned(config, clean_alias, updated.options)
+        from llmctl.context_budget import clear_runtime_ctx_size
+
+        clear_runtime_ctx_size(config.api_root, clean_alias)
     return {
         "alias": clean_alias,
         "fit_status": est.fit_status,
@@ -660,6 +663,9 @@ def update_preset_options_from_web(
     if validation_errors:
         raise ValueError(" · ".join(validation_errors))
     preset = set_preset_options(config.models_ini, clean_alias, updates)
+    from llmctl.context_budget import clear_runtime_ctx_size
+
+    clear_runtime_ctx_size(config.api_root, clean_alias)
     reloaded = False
     reload_detail = ""
     if reload_model:

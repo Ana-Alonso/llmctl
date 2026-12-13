@@ -78,8 +78,22 @@ def record_runtime_ctx_size(api_root: str, model: str, ctx_size: int) -> None:
         return
     with _RUNTIME_CTX_LOCK:
         _RUNTIME_CTX_CACHE[(clean_root, clean_model)] = val
+
+
+def clear_runtime_ctx_size(api_root: str = "", model: str = "") -> None:
+    """Invalidate cached runtime `n_ctx` after preset edits, tuning, or model reloads."""
+    clean_root = (api_root or "").strip().rstrip("/").lower()
+    clean_model = (model or "").strip().lower()
+    with _RUNTIME_CTX_LOCK:
+        if not clean_root:
+            _RUNTIME_CTX_CACHE.clear()
+            return
         if clean_model:
-            _RUNTIME_CTX_CACHE.setdefault((clean_root, ""), val)
+            _RUNTIME_CTX_CACHE.pop((clean_root, clean_model), None)
+            _RUNTIME_CTX_CACHE.pop((clean_root, ""), None)
+        else:
+            for key in [k for k in _RUNTIME_CTX_CACHE if k[0] == clean_root]:
+                _RUNTIME_CTX_CACHE.pop(key, None)
 
 
 def get_runtime_ctx_size(api_root: str, model: str) -> int | None:
@@ -606,18 +620,82 @@ def _trim_text_for_budget(text: str, max_tokens: int) -> str:
     )
 
 
+def _drop_oldest_atomic_turn(msgs: list[dict[str, Any]]) -> None:
+    """Remove the oldest turn in-place without leaving orphaned `role='tool'` messages."""
+    if not msgs:
+        return
+    first = msgs.pop(0)
+    if first.get("role") == "assistant" and first.get("tool_calls"):
+        while msgs and msgs[0].get("role") == "tool":
+            msgs.pop(0)
+    else:
+        while msgs and msgs[0].get("role") == "tool":
+            msgs.pop(0)
+
+
+def _sanitize_tool_sequence(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure every `role='tool'` message has a preceding `assistant(tool_calls)` parent."""
+    out: list[dict[str, Any]] = []
+    idx = 0
+    n = len(msgs)
+    while idx < n:
+        m = msgs[idx]
+        role = m.get("role")
+        if role == "tool":
+            idx += 1
+            continue
+        if role == "assistant" and m.get("tool_calls"):
+            j = idx + 1
+            tool_group: list[dict[str, Any]] = []
+            while j < n and msgs[j].get("role") == "tool":
+                tool_group.append(msgs[j])
+                j += 1
+            if tool_group:
+                out.append(m)
+                out.extend(tool_group)
+            elif str(m.get("content") or "").strip():
+                stripped = dict(m)
+                stripped.pop("tool_calls", None)
+                out.append(stripped)
+            idx = j
+            continue
+        out.append(m)
+        idx += 1
+    return out
+
+
+def _split_protected_tail(
+    non_sys: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split `non_sys` into `(prior, tail)`, keeping active `assistant+tool` pairs atomic."""
+    if not non_sys:
+        return [], []
+    if non_sys[-1].get("role") != "tool":
+        return non_sys[:-1], [non_sys[-1]]
+    cut = len(non_sys) - 1
+    while cut > 0 and non_sys[cut - 1].get("role") == "tool":
+        cut -= 1
+    if (
+        cut > 0
+        and non_sys[cut - 1].get("role") == "assistant"
+        and non_sys[cut - 1].get("tool_calls")
+    ):
+        cut -= 1
+    return non_sys[:cut], non_sys[cut:]
+
+
 def _enforce_hard_message_budget(
     sys_msgs: list[dict[str, Any]],
     prior_msgs: list[dict[str, Any]],
-    last_msg: dict[str, Any],
+    last_msg: dict[str, Any] | list[dict[str, Any]],
     *,
     max_input_tokens: int,
     tools: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Deterministically guarantee `[sys_msgs + prior_msgs + last_msg]` fits `max_input_tokens`."""
+    """Deterministically guarantee `[sys_msgs + prior_msgs + tail]` fits `max_input_tokens`."""
     sys_work = [dict(m) for m in sys_msgs]
-    prior_work = [dict(m) for m in prior_msgs]
-    last_work = dict(last_msg)
+    prior_work = _sanitize_tool_sequence([dict(m) for m in prior_msgs])
+    tail_work = [dict(m) for m in last_msg] if isinstance(last_msg, list) else [dict(last_msg)]
 
     # 1. Cap bulky system/RAG/memory blocks to at most 40% of input budget
     max_sys_tokens = max(320, int(max_input_tokens * 0.40))
@@ -627,26 +705,25 @@ def _enforce_hard_message_budget(
             if isinstance(sm.get("content"), str) and estimate_tokens(sm["content"]) > per_sys:
                 sm["content"] = _trim_text_for_budget(sm["content"], per_sys)
 
-    # 2. Drop oldest prior turns one by one while over budget
+    # 2. Drop oldest atomic prior turns one by one while over budget
     while (
         prior_work
-        and estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        and estimate_messages_tokens([*sys_work, *prior_work, *tail_work], tools=tools)
         > max_input_tokens
     ):
-        # Keep a rolling summary system item if it's the only prior context, else drop oldest
         if len(prior_work) == 1 and prior_work[0].get("role") == "system":
             break
-        prior_work.pop(0)
+        _drop_oldest_atomic_turn(prior_work)
 
     # 3. Trim any remaining oversized prior message
     if (
         prior_work
-        and estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        and estimate_messages_tokens([*sys_work, *prior_work, *tail_work], tools=tools)
         > max_input_tokens
     ):
         avail_prior = max(
             160,
-            max_input_tokens - estimate_messages_tokens([*sys_work, last_work], tools=tools) - 40,
+            max_input_tokens - estimate_messages_tokens([*sys_work, *tail_work], tools=tools) - 40,
         )
         per_prior = max(120, avail_prior // len(prior_work))
         for pm in prior_work:
@@ -654,14 +731,14 @@ def _enforce_hard_message_budget(
                 pm["content"] = _trim_text_for_budget(pm["content"], per_prior)
         while (
             prior_work
-            and estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+            and estimate_messages_tokens([*sys_work, *prior_work, *tail_work], tools=tools)
             > max_input_tokens
         ):
-            prior_work.pop(0)
+            _drop_oldest_atomic_turn(prior_work)
 
-    # 4. If still over budget, trim system blocks further and finally cap last_msg text
+    # 4. If still over budget, trim system blocks further and finally cap tail message text
     if (
-        estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        estimate_messages_tokens([*sys_work, *prior_work, *tail_work], tools=tools)
         > max_input_tokens
     ):
         for sm in sys_work:
@@ -669,26 +746,28 @@ def _enforce_hard_message_budget(
                 sys_cap = max(160, int(max_input_tokens * 0.22))
                 sm["content"] = _trim_text_for_budget(sm["content"], sys_cap)
     if (
-        estimate_messages_tokens([*sys_work, *prior_work, last_work], tools=tools)
+        estimate_messages_tokens([*sys_work, *prior_work, *tail_work], tools=tools)
         > max_input_tokens
     ):
         tools_tok = estimate_messages_tokens([], tools=tools)
         overhead = estimate_messages_tokens([*sys_work, *prior_work]) + tools_tok
-        img_tok = IMAGE_TOKEN_ALLOWANCE * len(_extract_message_images(last_work))
-        avail_last = max(220, max_input_tokens - overhead - img_tok - 32)
-        if isinstance(last_work.get("content"), str):
-            last_work["content"] = _trim_text_for_budget(last_work["content"], avail_last)
-        elif isinstance(last_work.get("content"), list):
-            new_parts = []
-            for part in last_work["content"]:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    trimmed = _trim_text_for_budget(str(part.get("text") or ""), avail_last)
-                    new_parts.append({**part, "text": trimmed})
-                else:
-                    new_parts.append(part)
-            last_work["content"] = new_parts
+        img_tok = sum(IMAGE_TOKEN_ALLOWANCE * len(_extract_message_images(tm)) for tm in tail_work)
+        avail_tail = max(220, max_input_tokens - overhead - img_tok - 32)
+        per_tail = max(120, avail_tail // max(1, len(tail_work)))
+        for tm in tail_work:
+            if isinstance(tm.get("content"), str) and estimate_tokens(tm["content"]) > per_tail:
+                tm["content"] = _trim_text_for_budget(tm["content"], per_tail)
+            elif isinstance(tm.get("content"), list):
+                new_parts = []
+                for part in tm["content"]:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        trimmed = _trim_text_for_budget(str(part.get("text") or ""), per_tail)
+                        new_parts.append({**part, "text": trimmed})
+                    else:
+                        new_parts.append(part)
+                tm["content"] = new_parts
 
-    return [*sys_work, *prior_work, last_work]
+    return [*sys_work, *_sanitize_tool_sequence([*prior_work, *tail_work])]
 
 
 def fit_messages_to_context(
@@ -760,8 +839,8 @@ def fit_messages_to_context(
             "rolling_summary_saved": False,
         }
 
-    last_msg = non_sys[-1]
-    prior_msgs = non_sys[:-1]
+    prior_msgs, tail_msgs = _split_protected_tail(non_sys)
+    last_msg = tail_msgs[-1]
     summarized_turns = 0
     rolling_saved = False
 
@@ -772,7 +851,7 @@ def fit_messages_to_context(
             prev_count, prev_summary = (
                 get_conversation_summary(config, conv_id) if conv_id.strip() else (0, "")
             )
-            keep_tail = prior_msgs[-2:]
+            keep_tail = _sanitize_tool_sequence(prior_msgs[-2:])
             if prev_summary:
                 prior_msgs = [
                     {
@@ -808,7 +887,7 @@ def fit_messages_to_context(
                 else:
                     prior_msgs = keep_tail
         fitted = _enforce_hard_message_budget(
-            sys_msgs, prior_msgs, last_msg, max_input_tokens=max_input_tokens, tools=tools
+            sys_msgs, prior_msgs, tail_msgs, max_input_tokens=max_input_tokens, tools=tools
         )
         return fitted, {
             "chunked": True,
