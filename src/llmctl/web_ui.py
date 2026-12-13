@@ -9,6 +9,7 @@ import json
 import queue
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -228,6 +229,7 @@ from llmctl.updater import (
     check_latest_release,
     collect_update_nodes,
     propagate_update_to_nodes,
+    schedule_detached_restart,
     update_local_llmctl,
 )
 from llmctl.user_context import (
@@ -1966,6 +1968,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_user_del = re.match(r"^/api/users/([A-Za-z0-9_-]+)$", parsed.path)
             if m_user_del:
+                target_uid = m_user_del.group(1)
+                active_uid = self._active_user_id()
+                active_u = get_user(state.config, active_uid)
+                if target_uid != active_uid and active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede eliminar a otros usuarios."},
+                    )
+                    return
                 qs_del = urllib.parse.parse_qs(parsed.query)
                 purge_flag = (qs_del.get("purge_data", ["0"])[0] or "").lower() in {
                     "1",
@@ -1973,11 +1984,24 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     "yes",
                 }
                 try:
-                    removed = delete_user(state.config, m_user_del.group(1), purge_data=purge_flag)
+                    removed = delete_user(state.config, target_uid, purge_data=purge_flag)
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
-                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                extra_hdrs: dict[str, str] | None = None
+                switched_to_default = False
+                if removed and target_uid == active_uid:
+                    switched_to_default = True
+                    extra_hdrs = {
+                        "Set-Cookie": "llmctl_user=default; Path=/; HttpOnly; SameSite=Lax"
+                    }
+                if removed:
+                    publish_live_event("users_updated", deleted_user_id=target_uid)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"deleted": removed, "switched_to_default": switched_to_default},
+                    extra_headers=extra_hdrs,
+                )
                 return
             m_att = re.match(r"^/api/attachments/([a-f0-9]+)$", parsed.path)
             if m_att:
@@ -2184,7 +2208,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 node_results = []
                 try:
                     if scope in {"local", "all"}:
-                        local_res = update_local_llmctl(restart=restart_flag)
+                        # Defer restart until after node propagation & HTTP response so
+                        # `llmctl-web` does not kill itself mid-request.
+                        local_res = update_local_llmctl(restart=False)
                     if scope in {"nodes", "all"} or node_ref is not None:
                         act_u = get_user(state.config, self._active_user_id())
                         is_admin = act_u is None or act_u.role == "admin"
@@ -2206,14 +2232,26 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 ok_all = (local_res is None or local_res.ok) and all(
                     r.ok or r.status in {"no_ssh", "queued"} for r in node_results
                 )
+                will_restart = bool(
+                    restart_flag
+                    and local_res is not None
+                    and local_res.ok
+                    and shutil.which("llmctl") is not None
+                )
+                local_payload = local_res.to_dict() if local_res is not None else None
+                if local_payload is not None and will_restart:
+                    local_payload["restarted"] = True
                 self._send_json(
                     HTTPStatus.OK if ok_all else HTTPStatus.BAD_GATEWAY,
                     {
                         "ok": ok_all,
-                        "local": local_res.to_dict() if local_res is not None else None,
+                        "restart_scheduled": will_restart,
+                        "local": local_payload,
                         "nodes": [r.to_dict() for r in node_results],
                     },
                 )
+                if will_restart:
+                    schedule_detached_restart(delay_seconds=1.2)
                 return
 
             if path == "/api/models/parallel-limit":
@@ -2545,6 +2583,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/users":
+                active_u = get_user(state.config, self._active_user_id())
+                if active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede crear usuarios."},
+                    )
+                    return
                 try:
                     acc = create_user(
                         state.config,
@@ -2555,6 +2600,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                publish_live_event("users_updated", created_user_id=acc.id)
                 self._send_json(HTTPStatus.CREATED, {"user": acc.to_dict()})
                 return
 

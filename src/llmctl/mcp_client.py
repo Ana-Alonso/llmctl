@@ -11,9 +11,11 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -912,6 +914,7 @@ def _stdio_mcp_session(
 
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
     out_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    stderr_lines: deque[str] = deque(maxlen=200)
 
     def _reader() -> None:
         assert proc.stdout is not None
@@ -927,7 +930,16 @@ def _stdio_mcp_session(
                 out_q.put(msg)
         out_q.put(None)
 
+    def _stderr_reader() -> None:
+        assert proc.stderr is not None
+        for raw_line in proc.stderr:
+            line = raw_line.decode("utf-8", errors="replace").rstrip()
+            if line:
+                stderr_lines.append(line)
+
     threading.Thread(target=_reader, daemon=True).start()
+    stderr_thread = threading.Thread(target=_stderr_reader, daemon=True)
+    stderr_thread.start()
 
     def _send(payload: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -935,10 +947,19 @@ def _stdio_mcp_session(
         proc.stdin.flush()
 
     def _wait_id(req_id: int) -> dict[str, Any]:
-        deadline = timeout
+        end_time = time.monotonic() + max(0.1, float(timeout))
         while True:
+            remaining = end_time - time.monotonic()
+            if remaining <= 0:
+                raise McpError(
+                    tr(
+                        "Timeout esperando respuesta MCP ({s}s).",
+                        "Timed out waiting for MCP response ({s}s).",
+                        s=int(timeout),
+                    )
+                )
             try:
-                msg = out_q.get(timeout=deadline)
+                msg = out_q.get(timeout=remaining)
             except queue.Empty as exc:
                 raise McpError(
                     tr(
@@ -948,11 +969,8 @@ def _stdio_mcp_session(
                     )
                 ) from exc
             if msg is None:
-                err_txt = (
-                    proc.stderr.read().decode("utf-8", errors="replace").strip()
-                    if proc.stderr is not None
-                    else ""
-                )
+                stderr_thread.join(timeout=0.5)
+                err_txt = "\n".join(stderr_lines).strip()
                 raise McpError(err_txt or "El proceso MCP cerró stdout inesperadamente.")
             if msg.get("id") == req_id:
                 if "error" in msg:
@@ -985,7 +1003,19 @@ def _stdio_mcp_session(
             proc.stdin.close()
         with contextlib.suppress(OSError):
             proc.terminate()
+        try:
             proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=2.0)
+        except OSError:
+            pass
+        with contextlib.suppress(OSError):
+            proc.stdout.close()
+        with contextlib.suppress(OSError):
+            proc.stderr.close()
     return results
 
 
