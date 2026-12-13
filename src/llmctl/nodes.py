@@ -2088,6 +2088,8 @@ def sync_node_with_central(
             pull_params: dict[str, str] = {}
             if eff_link.central_user and eff_link.central_user.strip():
                 pull_params["central_user"] = eff_link.central_user.strip()
+            if eff_link.node_name and eff_link.node_name.strip():
+                pull_params["node"] = eff_link.node_name.strip()
             if sync_scopes:
                 pull_params["scopes"] = ",".join(sync_scopes)
             if pull_params:

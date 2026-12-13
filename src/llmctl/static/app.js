@@ -3055,7 +3055,10 @@ function connectNotificationStream() {
       scheduleLiveRefresh('mcps', () => loadMcps(), 120);
     });
     es.addEventListener('commands_updated', () => {
-      scheduleLiveRefresh('commands', () => loadCustomCommands(), 100);
+      scheduleLiveRefresh('commands', () => {
+        loadCustomCommands();
+        loadCustomCommandsAndSkills();
+      }, 100);
     });
     es.addEventListener('nodes_updated', () => {
       scheduleLiveRefresh('nodes', () => {
@@ -3064,7 +3067,10 @@ function connectNotificationStream() {
       }, 120);
     });
     es.addEventListener('users_updated', () => {
-      scheduleLiveRefresh('users', () => loadUsers(), 140);
+      scheduleLiveRefresh('users', async () => {
+        await loadUsers();
+        if (state.activeView === 'memory') loadMemory();
+      }, 140);
     });
     es.addEventListener('conversations_updated', () => {
       scheduleLiveRefresh('sidebar_convs', () => loadConversations(), 150);
@@ -3843,13 +3849,18 @@ async function openProjectWorkspace(projectId) {
   }
 }
 
-/* Slash `/` Command Autocomplete (/learn + custom commands + general MCP connectors) */
+/* Slash `/` Command Autocomplete (/learn + custom commands + skills + general MCP connectors) */
 async function loadCustomCommands() {
   try {
-    const r = await fetch('/api/commands');
-    if (!r.ok) return;
-    const d = await r.json();
-    state.customCommands = Array.isArray(d.commands) ? d.commands : [];
+    const [r, sr] = await Promise.all([fetch('/api/commands'), fetch('/api/skills')]);
+    if (r.ok) {
+      const d = await r.json();
+      state.customCommands = Array.isArray(d.commands) ? d.commands : [];
+    }
+    if (sr.ok) {
+      const sd = await sr.json();
+      state.userSkills = Array.isArray(sd.skills) ? sd.skills : [];
+    }
     if (state.slashOpen) updateSlashMenu();
   } catch (_) {}
 }
@@ -3868,6 +3879,14 @@ function buildSlashCandidates(query) {
       cmd: `/${c.name}`,
       desc: c.description || `Comando personalizado /${c.name}`,
       custom: true,
+    });
+  }
+  for (const sk of (state.userSkills || [])) {
+    if (!sk || !sk.name) continue;
+    out.push({
+      cmd: `/${sk.name}`,
+      desc: `Skill · ${sk.description || sk.name}`,
+      skill: true,
     });
   }
   const activeMcps = state.mcpServers.filter(s => s.enabled && s.last_status === 'connected' && s.slug);
@@ -3906,7 +3925,7 @@ function renderSlashMenu() {
   menu.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'slash-head';
-  head.innerHTML = '<span>Comandos (/learn, personalizados y MCP)</span><span>Tab / Enter</span>';
+  head.innerHTML = '<span>Comandos (/learn, personalizados, skills y MCP)</span><span>Tab / Enter</span>';
   menu.appendChild(head);
   if (!state.slashItems.length) {
     const empty = document.createElement('div');
@@ -4158,7 +4177,8 @@ async function loadCustomCommandsAndSkills() {
     }
     if (skRes.ok) {
       const sd = await skRes.json();
-      renderSkillsCard(sd.skills || []);
+      state.userSkills = Array.isArray(sd.skills) ? sd.skills : [];
+      renderSkillsCard(state.userSkills);
     }
     if (ragRes.ok) {
       const rd = await ragRes.json();
@@ -5097,9 +5117,11 @@ if ($('confirmTransferNodeDataBtn')) {
   $('confirmTransferNodeDataBtn').onclick = async () => {
     const purge_local = Boolean($('nodeTransferPurgeChk')?.checked);
     const central_password = ($('nodeTransferPassword')?.value || '').trim();
+    const targetUser = (state.nodeLink?.central_user || 'default').trim() || 'default';
+    const targetCentral = (state.nodeLink?.central_url || 'el servidor central').trim();
     const msg = purge_local
-      ? 'Se transferirán todas las BBDD y JSON locales al servidor central y después se limpiará la copia local en este nodo. ¿Continuar?'
-      : 'Se empaquetarán y transferirán todas las BBDD y JSON locales de este nodo al servidor central (conservando copia local). ¿Continuar?';
+      ? `Se transferirán todas las BBDD y JSON locales al servidor central (${targetCentral}, usuario destino: «${targetUser}») y después se limpiará la copia local en este nodo. ¿Continuar?`
+      : `Se empaquetarán y transferirán todas las BBDD y JSON locales de este nodo al servidor central (${targetCentral}, usuario destino: «${targetUser}»), conservando copia local. ¿Continuar?`;
     if (!(await uiConfirm(msg, { title: 'Transferir datos al servidor central', confirmLabel: 'Transferir' }))) return;
     const btn = $('confirmTransferNodeDataBtn');
     const out = $('nodeTransferResult');

@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sqlite3
+import threading
 from array import array
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import asdict, dataclass
@@ -307,6 +308,7 @@ def index_document(
     title: str,
     text: str,
     embed_model: str | None = None,
+    auto_embed: bool = True,
     requester: Callable[..., Any] = request_json,
 ) -> int:
     """Replace and index all chunks for `(source_type, source_id)` into `rag.db`."""
@@ -352,7 +354,49 @@ def index_document(
                         for cid, v in zip(chunk_ids, vecs, strict=True)
                     ],
                 )
+    elif auto_embed and chunk_ids:
+        _maybe_schedule_auto_embeddings(config, chunk_ids, chunks, requester=requester)
     return len(chunk_ids)
+
+
+def _maybe_schedule_auto_embeddings(
+    config: AppConfig,
+    chunk_ids: list[int],
+    chunks: list[str],
+    *,
+    requester: Callable[..., Any] = request_json,
+) -> None:
+    """Best-effort background Level 2 embedding generation when enabled in `rag_config.json`."""
+    try:
+        rcfg = load_rag_config(config)
+    except Exception:
+        return
+    if not rcfg.get("embeddings_enabled"):
+        return
+    eff_model = str(rcfg.get("embed_model") or "").strip() or detect_embedding_model(config)
+    if not eff_model:
+        return
+
+    def _worker() -> None:
+        try:
+            vecs = fetch_embeddings(
+                config, chunks, embed_model=eff_model, timeout=15.0, requester=requester
+            )
+            if not vecs or len(vecs) != len(chunk_ids):
+                return
+            with _connect(rag_db_path(config)) as (conn, _):
+                conn.executemany(
+                    "INSERT OR REPLACE INTO rag_embeddings (chunk_id, embed_model, dim, vec) "
+                    "VALUES (?, ?, ?, ?)",
+                    [
+                        (cid, eff_model, len(v), _pack_vector(v))
+                        for cid, v in zip(chunk_ids, vecs, strict=True)
+                    ],
+                )
+        except Exception:
+            return
+
+    threading.Thread(target=_worker, name="llmctl-rag-auto-embed", daemon=True).start()
 
 
 def delete_source_chunks(config: AppConfig, *, source_type: str, source_id: str) -> int:
@@ -622,6 +666,112 @@ def get_rag_stats(config: AppConfig) -> dict[str, object]:
     }
 
 
+_SHARED_SPACE_TEXT_EXTS = {
+    ".md",
+    ".txt",
+    ".rst",
+    ".csv",
+    ".json",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".html",
+    ".css",
+    ".sql",
+    ".sh",
+}
+_SHARED_SPACE_MAX_FILE_BYTES = 128 * 1024
+_SHARED_SPACE_MAX_FILES = 200
+
+
+def index_shared_spaces(
+    config: AppConfig,
+    *,
+    embed_model: str | None = None,
+    requester: Callable[..., Any] = request_json,
+) -> int:
+    """Index readable text files from the user's custom `SharedSpace` folders into `rag.db`."""
+    from llmctl.users import list_user_shared_spaces_for_config
+
+    roots: list[tuple[str, str, Path]] = []
+    seen_roots: set[str] = set()
+    for sp in list_user_shared_spaces_for_config(config):
+        loc = (sp.location or "").strip()
+        if not loc:
+            continue
+        p = Path(loc).expanduser()
+        if p.is_dir():
+            key = os.path.normpath(os.path.realpath(str(p)))
+            if key not in seen_roots:
+                seen_roots.add(key)
+                roots.append((sp.id, sp.name or sp.id, p))
+
+    synced_root = config.state_dir / "shared_spaces"
+    if synced_root.is_dir():
+        for child in sorted(synced_root.iterdir()):
+            if not child.is_dir():
+                continue
+            key = os.path.normpath(os.path.realpath(str(child)))
+            if key not in seen_roots:
+                seen_roots.add(key)
+                roots.append((child.name, child.name, child))
+
+    total_chunks = 0
+    indexed_files = 0
+    active_source_ids: set[str] = set()
+    for sp_id, sp_name, root_dir in roots:
+        real_root = os.path.normpath(os.path.realpath(str(root_dir)))
+        root_prefix = real_root + os.sep
+        for fp in sorted(root_dir.rglob("*")):
+            if indexed_files >= _SHARED_SPACE_MAX_FILES:
+                break
+            if not fp.is_file() or fp.suffix.lower() not in _SHARED_SPACE_TEXT_EXTS:
+                continue
+            real_fp = os.path.normpath(os.path.realpath(str(fp)))
+            if not real_fp.startswith(root_prefix):
+                continue
+            try:
+                if fp.stat().st_size > _SHARED_SPACE_MAX_FILE_BYTES:
+                    continue
+                content = fp.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if not content:
+                continue
+            rel = fp.relative_to(root_dir).as_posix()
+            sid = f"{sp_id}:{rel}"
+            active_source_ids.add(sid)
+            total_chunks += index_document(
+                config,
+                project_id="",
+                source_type="shared_space",
+                source_id=sid,
+                title=f"Espacio {sp_name} · {rel}",
+                text=content,
+                embed_model=embed_model,
+                auto_embed=False,
+                requester=requester,
+            )
+            indexed_files += 1
+
+    # Remove stale shared_space chunks whose files or spaces were deleted
+    with _connect(rag_db_path(config)) as (conn, _):
+        old_rows = conn.execute(
+            "SELECT DISTINCT source_id FROM rag_chunks WHERE source_type = 'shared_space'"
+        ).fetchall()
+    for row in old_rows:
+        old_sid = str(row[0] or "")
+        if old_sid and old_sid not in active_source_ids:
+            delete_source_chunks(config, source_type="shared_space", source_id=old_sid)
+
+    return total_chunks
+
+
 def reindex_workspace_rag(
     config: AppConfig,
     *,
@@ -714,13 +864,21 @@ def reindex_workspace_rag(
             title=f"Memoria · {fact.category}",
             text=f"[{fact.category}] {fact.text}",
             embed_model=embed_model,
+            auto_embed=False,
             requester=requester,
         )
+
+    shared_chunks = index_shared_spaces(
+        config,
+        embed_model=embed_model,
+        requester=requester,
+    )
 
     return {
         "project_chunks": proj_chunks,
         "file_chunks": file_chunks,
         "conversation_chunks": conv_chunks,
         "memory_chunks": mem_chunks,
-        "total_chunks": proj_chunks + file_chunks + conv_chunks + mem_chunks,
+        "shared_space_chunks": shared_chunks,
+        "total_chunks": proj_chunks + file_chunks + conv_chunks + mem_chunks + shared_chunks,
     }

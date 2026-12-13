@@ -200,7 +200,13 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.service.systemd import SystemdBackend
-from llmctl.skills import import_local_skills, install_skill_from_github, list_skills, remove_skill
+from llmctl.skills import (
+    expand_skill_slash_command,
+    import_local_skills,
+    install_skill_from_github,
+    list_skills,
+    remove_skill,
+)
 from llmctl.slash_commands import (
     delete_custom_slash_command,
     expand_custom_slash_command,
@@ -1493,7 +1499,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     if raw_scopes_qs
                     else None
                 )
-                raw_zip = export_user_data_zip(target_cfg, include_secrets=False, scopes=req_scopes)
+                req_node = str((qs.get("node") or [""])[0]).strip()
+                raw_zip = export_user_data_zip(
+                    target_cfg,
+                    include_secrets=False,
+                    scopes=req_scopes,
+                    sync_node_ref=req_node,
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1927,6 +1939,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     state.config, self._active_user_id(), m_space_del.group(1)
                 )
                 if removed:
+                    with contextlib.suppress(Exception):
+                        from llmctl.rag import index_shared_spaces
+
+                        index_shared_spaces(ucfg)
                     publish_live_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
@@ -1967,6 +1983,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not removed:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Skill no encontrada"})
                     return
+                publish_live_event("commands_updated", user_id=self._active_user_id())
                 self._send_json(HTTPStatus.OK, {"deleted": True, "name": sk_name})
                 return
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
@@ -2036,6 +2053,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_node:
                 removed = delete_node(ucfg, m_node.group(1))
                 if removed:
+                    with contextlib.suppress(Exception):
+                        from llmctl.rag import index_shared_spaces
+
+                        index_shared_spaces(ucfg)
                     publish_live_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
@@ -2538,6 +2559,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
                 updated_u = get_user(state.config, uid)
+                with contextlib.suppress(Exception):
+                    from llmctl.rag import index_shared_spaces
+
+                    index_shared_spaces(ucfg)
                 publish_live_event("nodes_updated", user_id=uid)
                 self._send_json(
                     HTTPStatus.CREATED,
@@ -3481,6 +3506,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             m["content"] = expanded_custom_prompt
                         break
                 last_user_plain = expanded_custom_prompt
+
+            # Expand installed user skill (`/skill <name> ...` or `/<skill-name> ...`)
+            matched_skill, skill_sys_block, skill_user_prompt = expand_skill_slash_command(
+                ucfg.skills_dir, last_user_plain
+            )
+            if matched_skill is not None:
+                for m in reversed(messages):
+                    if m.get("role") == "user":
+                        if isinstance(m.get("content"), str):
+                            m["content"] = skill_user_prompt
+                        break
+                last_user_plain = skill_user_prompt
+                if messages and messages[0].get("role") == "system":
+                    messages[0]["content"] = f"{messages[0]['content']}\n\n{skill_sys_block}"
+                else:
+                    messages.insert(0, {"role": "system", "content": skill_sys_block})
 
             use_mcps = bool(body.get("use_mcps", True))
             mcp_servers = load_mcp_servers(ucfg) if use_mcps else []
