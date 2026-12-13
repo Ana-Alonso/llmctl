@@ -49,6 +49,7 @@ from llmctl.nodes import (
     diagnose_remote_forward_failure,
     find_active_local_bridge,
     find_node,
+    get_local_bridge_status,
     is_remote_forward_failure,
     load_node_link,
     load_nodes,
@@ -983,6 +984,18 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
         console.line(f"  Servidor central: {link.central_url}")
         if link.central_ssh:
             console.line(f"  SSH central:      {link.central_ssh} (puerto {link.ssh_port})")
+            bst = get_local_bridge_status(link)
+            if bst.get("active"):
+                b_txt = (
+                    f"Activo (PID {bst['pid']} · "
+                    f"127.0.0.1:{link.local_port} -> :{link.remote_port})"
+                )
+            elif link.auto_bridge:
+                err_part = f" ({bst['error']})" if bst.get("error") else ""
+                b_txt = f"Desconectado · auto-reconexión ON{err_part}"
+            else:
+                b_txt = "Desconectado · auto-reconexión OFF"
+            console.line(f"  Túnel SSH:        {b_txt}")
         console.line(f"  Usuario central:  {link.central_user}")
         console.line(f"  Puente puertos:   127.0.0.1:{link.local_port} -> :{link.remote_port}")
         if c_status.get("online"):
@@ -1430,6 +1443,19 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
                         ssh_port=sport,
                         local_port=lport,
                         remote_port=final_rport,
+                        central_user=(
+                            existing_link.central_user if existing_link is not None else "default"
+                        ),
+                        auto_sync=(existing_link.auto_sync if existing_link is not None else True),
+                        sync_interval_s=(
+                            existing_link.sync_interval_s if existing_link is not None else 30
+                        ),
+                        central_api_key=(
+                            existing_link.central_api_key if existing_link is not None else ""
+                        ),
+                        auto_bridge=True,
+                        last_bridge_status="active",
+                        last_bridge_error="",
                     ),
                 )
                 with contextlib.suppress(Exception):

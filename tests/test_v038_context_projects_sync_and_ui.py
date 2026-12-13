@@ -1197,3 +1197,147 @@ def test_v0382_node_connected_no_tunnel_coherence_and_user_rename(tmp_path: Path
 
     assert "user-rename-btn" in SPA_JS
     assert "Conectado (sin túnel" in SPA_JS
+
+
+def test_v0383_persistent_ssh_bridge_autoreconnect_and_endpoint(tmp_path: Path) -> None:
+    """Verify persistent SSH bridges survive reboots via ensure_persistent_ssh_bridge,
+    auto-recover from busy remote ports, detect missing SSH keys, and expose API/UI controls."""
+    from types import SimpleNamespace
+
+    from llmctl.nodes import (
+        build_node_bridge_command,
+        ensure_persistent_ssh_bridge,
+        get_local_bridge_status,
+        load_node_link,
+    )
+    from llmctl.ssh_sessions import SshConnection
+
+    cfg = _make_cfg(tmp_path / "persistent_bridge", port=18140)
+    link = save_node_link(
+        cfg,
+        NodeLinkConfig(
+            node_name="fedora",
+            central_url="http://100.73.253.60:8090",
+            central_ssh="pc@100.73.253.60",
+            local_port=8081,
+            remote_port=18081,
+            auto_bridge=True,
+        ),
+    )
+
+    # 1. Batch-mode command includes non-interactive options
+    cmd = build_node_bridge_command(
+        "pc@100.73.253.60",
+        local_port=8081,
+        remote_port=18081,
+        ssh_bin="/usr/bin/ssh",
+        background=True,
+        batch_mode=True,
+    )
+    assert "-f" in cmd and "BatchMode=yes" in cmd and "ConnectTimeout=8" in cmd
+
+    # 2. Already running bridge -> returns immediately without spawning
+    fake_conn = SshConnection(
+        pid=4242,
+        ppid=1,
+        user="ana",
+        kind="bridge",
+        target="pc@100.73.253.60",
+        forwards=["-R 127.0.0.1:18081:127.0.0.1:8081"],
+    )
+    with patch("llmctl.nodes.find_active_local_bridge", return_value=fake_conn):
+        res_running = ensure_persistent_ssh_bridge(cfg, link)
+        assert res_running["ok"] is True
+        assert res_running["already_running"] is True
+        assert res_running["pid"] == 4242
+        st = get_local_bridge_status(load_node_link(cfg))
+        assert st["active"] is True and st["pid"] == 4242
+
+    # 3. Missing bridge -> spawns cleanly & persists active state
+    with (
+        patch("llmctl.nodes.find_active_local_bridge", side_effect=[None, fake_conn]),
+        patch("llmctl.nodes.sys.platform", "linux"),
+        patch(
+            "llmctl.nodes.subprocess.run",
+            return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+        ),
+    ):
+        res_rec = ensure_persistent_ssh_bridge(cfg, link, ssh_bin="/usr/bin/ssh")
+        assert res_rec["ok"] is True
+        assert res_rec["reconnected"] is True
+        assert res_rec["pid"] == 4242
+
+    # 4. Port conflict on central -> auto-switches to next free port & persists remote_port
+    calls = {"n": 0}
+
+    def _port_busy_then_ok(*_a: Any, **_k: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return SimpleNamespace(
+                returncode=255, stdout="", stderr="Error: remote port forwarding failed"
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    with (
+        patch("llmctl.nodes.find_active_local_bridge", return_value=None),
+        patch("llmctl.nodes.sys.platform", "linux"),
+        patch("llmctl.nodes.subprocess.run", side_effect=_port_busy_then_ok),
+        patch(
+            "llmctl.nodes.diagnose_remote_forward_failure",
+            return_value={"reason": "port_in_use", "next_free_port": 18082},
+        ),
+    ):
+        res_alt = ensure_persistent_ssh_bridge(cfg, link, ssh_bin="/usr/bin/ssh")
+        assert res_alt["ok"] is True
+        assert res_alt["remote_port"] == 18082
+        reloaded_link = load_node_link(cfg)
+        assert reloaded_link is not None and reloaded_link.remote_port == 18082
+
+    # 5. Missing SSH key -> friendly ssh-copy-id guidance persisted
+    with (
+        patch("llmctl.nodes.find_active_local_bridge", return_value=None),
+        patch("llmctl.nodes.sys.platform", "linux"),
+        patch(
+            "llmctl.nodes.subprocess.run",
+            return_value=SimpleNamespace(
+                returncode=255, stdout="", stderr="Permission denied (publickey,password)."
+            ),
+        ),
+    ):
+        res_auth = ensure_persistent_ssh_bridge(cfg, load_node_link(cfg), ssh_bin="/usr/bin/ssh")
+        assert res_auth["ok"] is False
+        assert res_auth.get("auth_required") is True
+        assert "ssh-copy-id" in res_auth["error"]
+
+    # 6. POST /api/node-link/bridge & UI markers
+    srv, base_url = _start_server(cfg)
+    try:
+        with (
+            patch(
+                "llmctl.web_ui.ensure_persistent_ssh_bridge",
+                return_value={
+                    "ok": True,
+                    "active": True,
+                    "reconnected": True,
+                    "remote_port": 18082,
+                },
+            ),
+            patch("llmctl.web_ui.register_node_with_central", return_value={"ok": True}),
+            patch("llmctl.nodes.find_active_local_bridge", return_value=fake_conn),
+        ):
+            st_b, body_b = _http_json(f"{base_url}/api/node-link/bridge", method="POST", payload={})
+            assert st_b == 200
+            assert body_b["ok"] is True
+            assert body_b["bridge"]["remote_port"] == 18082
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    for marker in (
+        'id="nodeBridgeStatusLine"',
+        'id="reconnectBridgeBtn"',
+        'id="nodeEditAutoBridgeChk"',
+        'id="nodeLinkAutoBridgeChk"',
+    ):
+        assert marker in SPA_HTML
+    assert "/api/node-link/bridge" in SPA_JS

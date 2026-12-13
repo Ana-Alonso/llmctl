@@ -131,6 +131,8 @@ from llmctl.nodes import (
     collect_hybrid_models,
     compute_state_fingerprint,
     delete_node,
+    ensure_persistent_ssh_bridge,
+    get_local_bridge_status,
     is_heartbeat_fresh,
     load_node_link,
     load_nodes,
@@ -1472,6 +1474,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             active_u.node_sharing.to_dict() if active_u is not None else {}
                         ),
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
+                        "bridge_status": get_local_bridge_status(cur_link),
                         "central_status": central_status,
                         "sync_state": sync_state,
                         "local_data_counts": inv_counts,
@@ -1510,6 +1513,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {
                         "node_link": cur_link.to_dict() if cur_link is not None else None,
+                        "bridge_status": get_local_bridge_status(cur_link),
                         "central_status": central_status,
                         "local_data_counts": inv_counts,
                     },
@@ -2851,12 +2855,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 or ""
                             ).strip(),
                             central_api_key=str(body.get("central_api_key") or "").strip(),
+                            auto_bridge=bool(
+                                body.get(
+                                    "auto_bridge",
+                                    prev_link.auto_bridge if prev_link is not None else True,
+                                )
+                            ),
                         ),
                         clear_central_api_key=bool(body.get("clear_central_api_key", False)),
                     )
                 except (ValueError, TypeError, OSError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                bridge_res: dict[str, Any] | None = None
+                if saved_link.central_ssh and saved_link.auto_bridge:
+                    with contextlib.suppress(Exception):
+                        bridge_res = ensure_persistent_ssh_bridge(state.config, saved_link)
+                        saved_link = load_node_link(state.config) or saved_link
                 reg_res = register_node_with_central(state.config, saved_link)
                 saved_link = load_node_link(state.config) or saved_link
                 central_status = probe_central_server(saved_link)
@@ -2866,8 +2881,46 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         "node_link": saved_link.to_dict(),
+                        "bridge": bridge_res,
+                        "bridge_status": get_local_bridge_status(saved_link),
                         "central_status": central_status,
                         "registration": reg_res,
+                    },
+                )
+                return
+
+            if path == "/api/node-link/bridge":
+                cur_link = load_node_link(state.config)
+                if cur_link is None or not cur_link.enabled:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "Este dispositivo no está vinculado como nodo."},
+                    )
+                    return
+                if not cur_link.central_ssh.strip():
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "error": (
+                                "Configura primero «SSH del servidor central» en «Editar vínculo»."
+                            ),
+                        },
+                    )
+                    return
+                bridge_res = ensure_persistent_ssh_bridge(state.config, cur_link, force=True)
+                cur_link = load_node_link(state.config) or cur_link
+                if bridge_res.get("ok"):
+                    with contextlib.suppress(Exception):
+                        register_node_with_central(state.config, cur_link)
+                publish_live_event("nodes_updated")
+                status_code = HTTPStatus.OK if bridge_res.get("ok") else HTTPStatus.BAD_GATEWAY
+                self._send_json(
+                    status_code,
+                    {
+                        "ok": bool(bridge_res.get("ok")),
+                        "bridge": bridge_res,
+                        "bridge_status": get_local_bridge_status(cur_link),
                     },
                 )
                 return
@@ -2875,6 +2928,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path in {"/api/node-link/sync", "/api/nodes/sync"}:
                 cur_link = load_node_link(state.config)
                 if cur_link is not None and cur_link.enabled:
+                    if cur_link.central_ssh.strip() and cur_link.auto_bridge:
+                        with contextlib.suppress(Exception):
+                            ensure_persistent_ssh_bridge(state.config, cur_link)
+                            cur_link = load_node_link(state.config) or cur_link
                     res = sync_node_with_central(state.config, cur_link, force=True)
                     publish_live_event("nodes_updated")
                     if res.get("pulled"):

@@ -1111,11 +1111,13 @@
           </div>
           <div id="nodeLinkedStatusBox" style="display:none;">
             <p id="nodeLinkedSummary" style="font-size:13px;margin:0 0 8px 0;line-height:1.5;"></p>
-            <div id="nodeSyncStatusLine" style="font-size:12px;color:var(--text-soft);margin-bottom:8px;"></div>
+            <div id="nodeSyncStatusLine" style="font-size:12px;color:var(--text-soft);margin-bottom:6px;"></div>
+            <div id="nodeBridgeStatusLine" style="display:none;font-size:12px;color:var(--text-soft);margin-bottom:8px;"></div>
             <div id="nodeLinkErrorBox" style="display:none;font-size:12px;color:var(--warn,#f59e0b);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45;"></div>
             <div id="nodeLocalDataSummary" style="font-size:12px;color:var(--muted);margin-bottom:12px;"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <a id="openCentralServerLink" class="btn btn-primary" href="#" target="_blank" rel="noopener" style="text-decoration:none;">Abrir servidor central</a>
+              <button type="button" class="btn" id="reconnectBridgeBtn" style="display:none;">Reconectar túnel SSH</button>
               <button type="button" class="btn" id="editNodeLinkBtn">Editar vínculo</button>
               <button type="button" class="btn" id="transferNodeDataBtn">Transferir datos al servidor central</button>
               <button type="button" class="btn btn-sm btn-danger" id="unlinkNodeBtn">Desvincular nodo</button>
@@ -1146,6 +1148,10 @@
               <label class="chk-label" style="margin-top:8px;">
                 <input type="checkbox" id="nodeEditAutoSyncChk" checked />
                 <span>Sincronización automática en segundo plano (cada 30s)</span>
+              </label>
+              <label class="chk-label" style="margin-top:6px;">
+                <input type="checkbox" id="nodeEditAutoBridgeChk" checked />
+                <span>Mantener túnel SSH persistente (reconectar automáticamente al reiniciar)</span>
               </label>
               <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;">
                 <button type="button" class="btn btn-sm" id="cancelEditNodeLinkBtn">Cancelar</button>
@@ -1207,6 +1213,10 @@
                 <label class="chk-label" style="margin-top:8px;">
                   <input type="checkbox" id="nodeLinkAutoSyncChk" checked />
                   <span>Activar sincronización automática con el servidor central</span>
+                </label>
+                <label class="chk-label" style="margin-top:6px;">
+                  <input type="checkbox" id="nodeLinkAutoBridgeChk" checked />
+                  <span>Mantener túnel SSH persistente (reconectar al reiniciar si hay SSH configurado)</span>
                 </label>
                 <div style="margin-top:12px;display:flex;justify-content:flex-end;">
                   <button type="button" class="btn btn-primary" id="saveNodeLinkBtn">Vincular este equipo como nodo</button>
