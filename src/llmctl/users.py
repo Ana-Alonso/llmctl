@@ -364,8 +364,10 @@ def _mkdir_if_contained(raw_path: str, allowed_roots: tuple[str, ...]) -> str | 
     """Create directory only if its normalized canonical path is strictly under *allowed_roots*."""
     norm = os.path.normpath(os.path.realpath(os.path.expanduser(raw_path)))
     for root in allowed_roots:
+        if norm == root:
+            return root
         prefix = root if root.endswith(os.sep) else root + os.sep
-        if norm == root or norm.startswith(prefix):
+        if norm.startswith(prefix):
             with contextlib.suppress(OSError):
                 os.makedirs(norm, exist_ok=True)
             return norm
