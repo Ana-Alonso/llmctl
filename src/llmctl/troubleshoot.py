@@ -254,6 +254,21 @@ def diagnose_error(message: str, *, context: str = "") -> str:
             "How to fix: check your password/API key or sign in again.",
         )
 
+    # Context size overflow (llama-server exceed_context_size_error)
+    if (
+        "exceed_context_size" in low
+        or "exceeds the available context" in low
+        or "supera la ventana de contexto" in low
+    ):
+        return tr(
+            "Cómo solucionarlo: sube la ventana de contexto del modelo con "
+            "'llmctl set <alias> ctx-size 16384' (o 'llmctl tune <alias>' / Ajustes → Modelos) "
+            "y recarga el modelo, o reduce los conectores MCP activos.",
+            "How to fix: increase the model context window with "
+            "'llmctl set <alias> ctx-size 16384' (or 'llmctl tune <alias>' / Settings → Models) "
+            "and reload the model, or disable unused MCP connectors.",
+        )
+
     # Model limit reached (llama-server --models-max)
     if "model limit reached" in low:
         return tr(

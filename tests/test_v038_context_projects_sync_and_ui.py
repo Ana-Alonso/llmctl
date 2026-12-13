@@ -801,6 +801,8 @@ def test_round2_scheduler_and_research_ctx_overflow_recovery(tmp_path: Path) -> 
 
     def flaky_sched_req(_url: str, *, method: str = "POST", payload: Any = None, **_kw: Any) -> Any:
         nonlocal sched_calls
+        if "/chat/completions" not in _url:
+            return {}
         sched_calls += 1
         if sched_calls == 1:
             raise HttpError(

@@ -1890,7 +1890,9 @@ def run_research_cli(
             on_event=_on_event,
         )
     except (ValueError, HttpError) as exc:
-        console.error(str(exc))
+        from llmctl.troubleshoot import simplify_error_message
+
+        console.error(simplify_error_message(str(exc)))
         return None
 
     for w in plan_w:
@@ -1968,7 +1970,9 @@ def run_research_cli(
             on_token=_on_token,
         )
     except (ValueError, HttpError, CapabilityGateError) as exc:
-        console.error(str(exc))
+        from llmctl.troubleshoot import simplify_error_message
+
+        console.error(simplify_error_message(str(exc)))
         return None
 
     if not console.json_mode:
