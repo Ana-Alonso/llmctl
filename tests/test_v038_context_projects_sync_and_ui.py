@@ -1063,6 +1063,19 @@ def test_round2_edge_cases_security_telegram_ctx_and_endpoints(tmp_path: Path) -
     sync_daemon.stop()
 
     # 4. API validation paths: PUT /api/conversations missing fields / 404, DELETE /api/ssh bad pid
+    from llmctl.nodes import _format_central_http_error
+
+    msg_404 = _format_central_http_error(404, '{"error": "Not found"}', "http://10.0.0.1:8090")
+    assert "llmctl update" in msg_404 and "v0.38.0+" in msg_404
+    msg_401 = _format_central_http_error(401, '{"error": "Unauthorized"}', "http://10.0.0.1:8090")
+    assert "API Key" in msg_401
+    assert (
+        _format_central_http_error(500, '{"error": "Fallo interno"}', "http://x") == "Fallo interno"
+    )
+    assert 'id="accountOpenCentralBtn"' in SPA_HTML
+    assert 'id="centralUsersCardTitle"' in SPA_HTML
+    assert "conv-msg-count" in SPA_JS and "conv-msg-count" in SPA_CSS
+
     srv, base_url = _start_server(cfg)
     try:
         with pytest.raises(urllib.error.HTTPError) as exc_bad:

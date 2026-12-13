@@ -2273,7 +2273,7 @@ function renderConversationList() {
         <div class="history-title">${escHtml(c.title)}</div>
         ${shortDate ? `<span class="conv-time-tag" title="${escHtml(fullDate)}">${escHtml(shortDate)}</span>` : ''}
       </div>
-      <div class="history-meta"><span class="conv-model-dot"></span><span>${escHtml(c.model || 'chat')}</span><span>·</span><span>${c.message_count || 0} msgs${srcBadge}</span></div>
+      <div class="history-meta"><span class="conv-model-dot"></span><span class="conv-model-name" title="${escHtml(c.model || 'chat')}">${escHtml(c.model || 'chat')}</span><span style="flex-shrink:0;">·</span><span class="conv-msg-count">${c.message_count || 0} msgs${srcBadge}</span></div>
       ${snippetHtml}`;
     body.onclick = () => openConversation(c.id);
     const acts = document.createElement('div');
@@ -5150,6 +5150,12 @@ function renderNodes() {
       overviewBox.innerHTML = '';
     }
   }
+  const overviewCard = $('nodeSyncOverviewCard');
+  if (overviewCard) {
+    const isLinkedNode = Boolean(state.nodeLink && state.nodeLink.enabled);
+    const hasAnyNodes = Boolean((state.nodes && state.nodes.length) || otherUserNodes.length);
+    overviewCard.style.display = (isLinkedNode && !hasAnyNodes) ? 'none' : '';
+  }
   if (!state.nodes.length) {
     box.innerHTML = '<div style="text-align:center;color:var(--muted);font-size:12.5px;padding:10px 8px;">Aún no hay nodos hijos conectados en este usuario. Vincula un equipo secundario con <code>llmctl node link</code> o añádelo abajo en «Conectar o registrar un nodo hijo».</div>';
     return;
@@ -5426,13 +5432,36 @@ async function loadUsers() {
     }
     const nodeBanner = $('accountNodeRoleBanner');
     const nodeBannerTxt = $('accountNodeRoleText');
+    const openCentralBtn = $('accountOpenCentralBtn');
+    const isNodeDev = Boolean(state.deviceRole === 'node' && d.node_link);
     if (nodeBanner && nodeBannerTxt) {
-      if (state.deviceRole === 'node' && d.node_link) {
+      if (isNodeDev) {
         nodeBanner.style.display = 'block';
         nodeBannerTxt.innerHTML = `Este equipo está vinculado como <strong>nodo secundario</strong> (<code>@${escHtml(d.node_link.slug || d.node_link.node_name)}</code>) conectado al servidor central <code>${escHtml(d.node_link.central_url)}</code> (usuario central: <code>${escHtml(d.node_link.central_user || 'default')}</code>). Los usuarios principales se administran desde el servidor central.`;
+        if (openCentralBtn && d.node_link.central_url) {
+          openCentralBtn.href = safeUrl(d.node_link.central_url);
+          openCentralBtn.style.display = 'inline-flex';
+        }
       } else {
         nodeBanner.style.display = 'none';
+        if (openCentralBtn) openCentralBtn.style.display = 'none';
       }
+    }
+    if ($('centralUsersCardTitle')) {
+      $('centralUsersCardTitle').textContent = isNodeDev
+        ? 'Datos locales sincronizados en este nodo'
+        : 'Usuarios del servidor central (bóvedas privadas aisladas)';
+    }
+    if ($('centralUsersCardBadge')) {
+      $('centralUsersCardBadge').textContent = isNodeDev
+        ? 'Nodo secundario'
+        : 'Aislamiento estricto por usuario';
+    }
+    if ($('centralIsolationExplainer')) {
+      $('centralIsolationExplainer').style.display = isNodeDev ? 'none' : '';
+    }
+    if ($('createUserDisclosure')) {
+      $('createUserDisclosure').style.display = isNodeDev ? 'none' : '';
     }
     if ($('acctQuickMemCount') && $('memoryCount')) $('acctQuickMemCount').textContent = `${$('memoryCount').textContent} recuerdos`;
     if ($('acctQuickModelsCount') && $('modelsNavCount')) $('acctQuickModelsCount').textContent = `${$('modelsNavCount').textContent} modelos`;

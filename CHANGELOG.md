@@ -2,6 +2,16 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.38.1] - 2026-12-13
+
+### Fixed
+- **Clear Outdated-Central Sync Diagnostics (`nodes.py`)**:
+  - Replaced raw `{"error": "Not found"}` / HTTP 404 JSON strings during child-node auto-sync with an actionable message explaining that the central server needs `llmctl update` (v0.38.0+) and restart; also formatted HTTP 401 and structured JSON errors cleanly.
+- **Secondary Node Web UI Clarity (`static/index.html`, `static/app.js`, `static/styles.css`)**:
+  - Hid the empty *"Aún no hay nodos hijos conectados"* card on linked secondary nodes that do not host sub-nodes so the device's own role and sync card appears first.
+  - Replaced *"Usuarios del servidor central"* / *"+ Añadir nuevo usuario aislado"* on secondary nodes with *"Datos locales sincronizados en este nodo"* plus a direct button to open user management on the central server.
+  - Fixed sidebar conversation message counters (`8 msgs`) getting clipped when paired with long model names.
+
 ## [0.38.0] - 2026-12-13
 
 ### Added
