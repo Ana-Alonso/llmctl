@@ -1589,6 +1589,27 @@ def _collect_local_node_models(config: AppConfig) -> list[str]:
     return []
 
 
+def _format_central_http_error(code: int, raw_body: str, central_url: str) -> str:
+    """Turn raw HTTP error payloads from a central server into actionable Spanish diagnostics."""
+    if code == 404:
+        return (
+            f"El servidor central ({central_url}) usa una versión anterior de llmctl sin "
+            "sincronización automática. Actualízalo con `llmctl update` (v0.38.0+) y reinícialo."
+        )
+    if code == 401:
+        return (
+            "El servidor central exige autenticación Homelab. Configura la API Key del central "
+            "en «Editar vínculo»."
+        )
+    detail = raw_body.strip()
+    if detail.startswith("{"):
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
+            parsed = json.loads(detail)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                detail = str(parsed["error"]).strip()
+    return detail[:200] if detail else f"HTTP {code}"
+
+
 def register_node_with_central(
     config: AppConfig,
     link: NodeLinkConfig | None = None,
@@ -1631,8 +1652,12 @@ def register_node_with_central(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as err:
-        detail = err.read().decode("utf-8", errors="replace")[:200]
-        return {"ok": False, "status_code": err.code, "error": detail or f"HTTP {err.code}"}
+        raw_body = err.read().decode("utf-8", errors="replace")[:400]
+        return {
+            "ok": False,
+            "status_code": err.code,
+            "error": _format_central_http_error(err.code, raw_body, base),
+        }
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -1754,6 +1779,9 @@ def sync_node_with_central(
                 pushed = True
                 imported_central = pdata.get("imported") or {}
                 central_fp = str(pdata.get("central_fingerprint") or central_fp)
+        except urllib.error.HTTPError as err:
+            raw_body = err.read().decode("utf-8", errors="replace")[:400]
+            sync_err = _format_central_http_error(err.code, raw_body, base)
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             sync_err = f"Push sync: {exc}"
 
@@ -1781,6 +1809,9 @@ def sync_node_with_central(
                 pulled = True
                 local_fp = compute_state_fingerprint(config)
                 central_fp = str(gdata.get("central_fingerprint") or central_fp)
+        except urllib.error.HTTPError as err:
+            raw_body = err.read().decode("utf-8", errors="replace")[:400]
+            sync_err = _format_central_http_error(err.code, raw_body, base)
         except (
             urllib.error.URLError,
             TimeoutError,
