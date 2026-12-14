@@ -975,6 +975,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             str(body["fallback_model"]) if "fallback_model" in body else None
                         ),
                         enabled=bool(body["enabled"]) if "enabled" in body else None,
+                        timeout_s=(
+                            int(body["timeout_s"])
+                            if "timeout_s" in body and body["timeout_s"] not in {None, ""}
+                            else (
+                                int(body["timeout"])
+                                if "timeout" in body and body["timeout"] not in {None, ""}
+                                else None
+                            )
+                        ),
                     )
                 except (ValueError, TypeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
@@ -4224,6 +4233,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     max_runs=int(body.get("max_runs") or 50),
                     offline_policy=str(body.get("offline_policy") or "fallback"),
                     fallback_model=str(body.get("fallback_model") or ""),
+                    timeout_s=int(body.get("timeout_s") or body.get("timeout") or 0),
                 )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

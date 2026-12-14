@@ -1908,6 +1908,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=50,
         help="Retención: últimas N ejecuciones a conservar por tarea (default: 50)",
     )
+    p_sch_add.add_argument(
+        "--timeout",
+        type=int,
+        default=0,
+        help="Timeout en segundos por llamada LLM (0 = usar [scheduler].timeout en config.toml)",
+    )
     p_sch_ed = sch_sub.add_parser("edit", parents=[shared], help="Editar una tarea programada")
     p_sch_ed.add_argument("task_id", type=int, help="ID numérico de la tarea a editar")
     p_sch_ed.add_argument("--title", default=None, help="Nuevo título corto")
@@ -1931,6 +1937,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_sch_ed.add_argument("--fallback-model", default=None, help="Nuevo modelo de respaldo")
     p_sch_ed.add_argument("--max-runs", type=int, default=None, help="Nuevo límite de historial")
+    p_sch_ed.add_argument(
+        "--timeout",
+        type=int,
+        default=None,
+        help="Timeout en segundos por llamada LLM (0 = usar config.toml)",
+    )
     p_sch_run = sch_sub.add_parser("run", parents=[shared], help="Ejecutar tarea ahora")
     p_sch_run.add_argument("task_id", type=int, help="ID numérico de la tarea")
     p_sch_run.add_argument("--no-notify", action="store_true", help="No enviar avisos externos")

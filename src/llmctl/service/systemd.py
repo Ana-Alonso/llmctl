@@ -32,6 +32,32 @@ def _systemd_quote(arg: str) -> str:
     return arg
 
 
+def _systemd_web_path(home: Path | None = None) -> str:
+    """Build a deterministic PATH for llmctl-web.service including ~/.local/bin for uvx/npx MCPs."""
+    user_home = home if home is not None else Path.home()
+    candidates = [
+        str(user_home / ".local" / "bin"),
+        str(user_home / ".cargo" / "bin"),
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ]
+    for tool in ("uvx", "uv", "npx", "node"):
+        found = shutil.which(tool)
+        if found:
+            parent = str(Path(found).parent)
+            if parent and parent not in candidates:
+                candidates.insert(2, parent)
+    deduped: list[str] = []
+    for entry in candidates:
+        if entry and entry not in deduped:
+            deduped.append(entry)
+    return ":".join(deduped)
+
+
 def _server_lib_dir(binary: Path) -> Path | None:
     """Return the directory containing sibling `.so` libraries for *binary*, if any."""
     candidates: list[Path] = []
@@ -250,6 +276,7 @@ class SystemdBackend(ServiceBackend):
     def render_web_unit(self) -> str:
         argv = build_web_proxy_argv(self.config)
         exec_start = " ".join(_systemd_quote(part) for part in argv)
+        web_path = _systemd_web_path().replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         return (
             "[Unit]\n"
             "Description=llmctl Web UI & Deep Research Proxy (managed by llmctl)\n"
@@ -257,6 +284,7 @@ class SystemdBackend(ServiceBackend):
             "Requires=llama-server.service\n\n"
             "[Service]\n"
             "Type=simple\n"
+            f'Environment="PATH={web_path}"\n'
             f"ExecStart={exec_start}\n"
             "Restart=on-failure\n"
             "RestartSec=3\n\n"

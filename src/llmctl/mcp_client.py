@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -549,6 +549,45 @@ def slugify_mcp_name(name: str) -> str:
     return cleaned or "mcp"
 
 
+def _mcp_fallback_bin_dirs(home: Path | None = None) -> list[str]:
+    """Return user/system bin dirs where uvx/npx/node commonly live outside systemd's PATH."""
+    user_home = home if home is not None else Path.home()
+    dirs = [
+        str(user_home / ".local" / "bin"),
+        str(user_home / ".cargo" / "bin"),
+    ]
+    if os.name != "nt":
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
+    return dirs
+
+
+def _augment_mcp_path(existing_path: str, *, home: Path | None = None) -> str:
+    """Append common user/system bin dirs (such as ~/.local/bin) missing from *existing_path*."""
+    parts = [p for p in existing_path.split(os.pathsep) if p] if existing_path else []
+    for candidate in _mcp_fallback_bin_dirs(home=home):
+        if candidate and candidate not in parts:
+            parts.append(candidate)
+    return os.pathsep.join(parts)
+
+
+def resolve_mcp_command(
+    command: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Locate a Stdio MCP executable, falling back to ~/.local/bin and ~/.cargo/bin."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+    if os.sep in cmd or (os.altsep and os.altsep in cmd):
+        path_obj = Path(cmd).expanduser()
+        return str(path_obj) if path_obj.is_file() else None
+    source_env = env if env is not None else os.environ
+    search_path = _augment_mcp_path(str(source_env.get("PATH") or ""), home=home)
+    return shutil.which(cmd, path=search_path)
+
+
 def list_popular_mcp_catalog() -> list[dict[str, object]]:
     """Return curated personal/productivity/homelab MCP presets with runtime availability."""
     out: list[dict[str, object]] = []
@@ -561,7 +600,7 @@ def list_popular_mcp_catalog() -> list[dict[str, object]]:
                 "slug": slugify_mcp_name(str(item.get("name") or "")),
                 "runtime_available": True
                 if transport == "http"
-                else bool(cmd and shutil.which(cmd)),
+                else bool(cmd and resolve_mcp_command(cmd)),
             }
         )
     return out
@@ -891,9 +930,11 @@ def _stdio_mcp_session(
     *,
     timeout: float = 15.0,
 ) -> list[dict[str, Any]]:
-    argv = [server.command, *server.args]
     child_env = dict(os.environ)
     child_env.update(server.env)
+    child_env["PATH"] = _augment_mcp_path(child_env.get("PATH", ""))
+    resolved_cmd = resolve_mcp_command(server.command, env=child_env) or server.command
+    argv = [resolved_cmd, *server.args]
     try:
         proc = subprocess.Popen(
             argv,
@@ -1085,6 +1126,36 @@ def call_mcp_tool(
     return json.dumps(res, ensure_ascii=False)
 
 
+def _mcp_tool_openai_name(server_id: str, raw_name: str) -> str:
+    safe_sid = _SAFE_TOOL_RE.sub("_", server_id)[:18] or "srv"
+    safe_tname = _SAFE_TOOL_RE.sub("_", raw_name)[:36]
+    return f"mcp_{safe_sid}_{safe_tname}"
+
+
+def _extract_mcp_tool_hints(
+    servers: Sequence[McpServerConfig],
+) -> dict[str, dict[str, Any]]:
+    """Collect MCP annotations (readOnlyHint/destructiveHint) and raw names keyed by fn_name."""
+    hints: dict[str, dict[str, Any]] = {}
+    for srv in servers:
+        if not srv.enabled or not srv.cached_tools:
+            continue
+        for tool in srv.cached_tools:
+            raw_name = str(tool.get("name") or "").strip()
+            if not raw_name:
+                continue
+            fn_name = _mcp_tool_openai_name(srv.id, raw_name)
+            ann = tool.get("annotations")
+            ann_dict: dict[str, Any] = dict(ann) if isinstance(ann, dict) else {}
+            if "readOnlyHint" not in ann_dict and isinstance(tool.get("readOnlyHint"), bool):
+                ann_dict["readOnlyHint"] = tool["readOnlyHint"]
+            if "destructiveHint" not in ann_dict and isinstance(tool.get("destructiveHint"), bool):
+                ann_dict["destructiveHint"] = tool["destructiveHint"]
+            ann_dict["raw_name"] = raw_name
+            hints[fn_name] = ann_dict
+    return hints
+
+
 def build_openai_tools_from_mcps(
     servers: Sequence[McpServerConfig],
 ) -> tuple[list[dict[str, Any]], dict[str, tuple[McpServerConfig, str]]]:
@@ -1095,13 +1166,11 @@ def build_openai_tools_from_mcps(
     for srv in servers:
         if not srv.enabled or not srv.cached_tools:
             continue
-        safe_sid = _SAFE_TOOL_RE.sub("_", srv.id)[:18] or "srv"
         for tool in srv.cached_tools:
             raw_name = str(tool.get("name") or "").strip()
             if not raw_name:
                 continue
-            safe_tname = _SAFE_TOOL_RE.sub("_", raw_name)[:36]
-            fn_name = f"mcp_{safe_sid}_{safe_tname}"
+            fn_name = _mcp_tool_openai_name(srv.id, raw_name)
             params = tool.get("inputSchema")
             if not isinstance(params, dict):
                 params = {"type": "object", "properties": {}}
@@ -1163,6 +1232,462 @@ SEARCH_TOOLS_FN_NAME = "llmctl__search_tools"
 DIRECT_MCP_TOOL_LIMIT = 10
 ROUTED_MCP_TOP_K = 8
 _MCP_TOKEN_RE = re.compile(r"[A-Za-z0-9À-ÿ_]{2,}")
+_CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_SYNTHESIS_VERBS = frozenset(
+    {
+        "crea",
+        "crear",
+        "genera",
+        "generar",
+        "haz",
+        "hacer",
+        "prepara",
+        "preparar",
+        "redacta",
+        "redactar",
+        "elabora",
+        "elaborar",
+        "create",
+        "generate",
+        "make",
+        "prepare",
+        "draft",
+        "write",
+    }
+)
+_SYNTHESIS_FILLERS = frozenset(
+    {
+        "un",
+        "una",
+        "el",
+        "la",
+        "mi",
+        "mis",
+        "a",
+        "an",
+        "the",
+        "my",
+        "breve",
+        "corto",
+        "diario",
+        "diaria",
+        "semanal",
+        "matutino",
+        "matutina",
+        "ejecutivo",
+        "ejecutiva",
+        "daily",
+        "weekly",
+        "morning",
+        "short",
+        "quick",
+    }
+)
+_SYNTHESIS_NOUNS = frozenset(
+    {
+        "resumen",
+        "informe",
+        "reporte",
+        "briefing",
+        "cuestionario",
+        "plan",
+        "menu",
+        "menú",
+        "lista",
+        "listado",
+        "sintesis",
+        "síntesis",
+        "digest",
+        "summary",
+        "report",
+        "overview",
+        "brief",
+    }
+)
+
+_READ_ONLY_TOOL_VERBS = frozenset(
+    {
+        "get",
+        "list",
+        "read",
+        "search",
+        "find",
+        "fetch",
+        "show",
+        "view",
+        "query",
+        "check",
+        "status",
+        "info",
+        "describe",
+        "count",
+        "summary",
+        "summarize",
+        "current",
+        "lookup",
+        "browse",
+        "inspect",
+        "ls",
+        "cat",
+        "stat",
+        "load",
+        "poll",
+        "preview",
+        "resolve",
+        "convert",
+    }
+)
+_WRITE_TOOL_VERBS = frozenset(
+    {
+        "create",
+        "add",
+        "new",
+        "write",
+        "update",
+        "edit",
+        "modify",
+        "patch",
+        "set",
+        "put",
+        "post",
+        "delete",
+        "remove",
+        "rm",
+        "drop",
+        "clear",
+        "purge",
+        "destroy",
+        "wipe",
+        "bulk",
+        "manage",
+        "move",
+        "rename",
+        "copy",
+        "share",
+        "unshare",
+        "send",
+        "upload",
+        "mkdir",
+        "complete",
+        "archive",
+        "assign",
+        "import",
+        "toggle",
+        "enable",
+        "disable",
+        "start",
+        "stop",
+        "restart",
+        "kill",
+        "exec",
+        "run",
+        "invite",
+        "cancel",
+        "decline",
+        "accept",
+        "reply",
+        "forward",
+        "publish",
+        "revoke",
+        "replace",
+        "append",
+        "insert",
+        "save",
+    }
+)
+_DESTRUCTIVE_TOOL_VERBS = frozenset(
+    {
+        "delete",
+        "remove",
+        "rm",
+        "drop",
+        "clear",
+        "purge",
+        "destroy",
+        "wipe",
+        "bulk",
+        "revoke",
+        "kill",
+        "cancel",
+    }
+)
+_DESTRUCTIVE_QUERY_VERBS = frozenset(
+    {
+        "borra",
+        "borrar",
+        "bórrame",
+        "borrame",
+        "elimina",
+        "eliminar",
+        "elimíname",
+        "eliminame",
+        "suprime",
+        "suprimir",
+        "vacía",
+        "vacia",
+        "vaciar",
+        "cancela",
+        "cancelar",
+        "delete",
+        "remove",
+        "drop",
+        "purge",
+        "wipe",
+        "destroy",
+        "cancel",
+        "bulk",
+    }
+)
+_WRITE_QUERY_VERBS = _DESTRUCTIVE_QUERY_VERBS | frozenset(
+    {
+        "crea",
+        "crear",
+        "créame",
+        "creame",
+        "añade",
+        "anade",
+        "añadir",
+        "anadir",
+        "agrega",
+        "agregar",
+        "actualiza",
+        "actualizar",
+        "modifica",
+        "modificar",
+        "edita",
+        "editar",
+        "cambia",
+        "cambiar",
+        "envía",
+        "envia",
+        "enviar",
+        "manda",
+        "mandar",
+        "escribe",
+        "escribir",
+        "guarda",
+        "guardar",
+        "sube",
+        "subir",
+        "mueve",
+        "mover",
+        "renombra",
+        "renombrar",
+        "comparte",
+        "compartir",
+        "completa",
+        "completar",
+        "agendar",
+        "agéndame",
+        "agendame",
+        "create",
+        "add",
+        "update",
+        "edit",
+        "modify",
+        "send",
+        "write",
+        "save",
+        "upload",
+        "move",
+        "rename",
+        "share",
+        "complete",
+        "book",
+    }
+)
+_QUERY_STOPWORDS = frozenset(
+    {
+        "de",
+        "del",
+        "la",
+        "las",
+        "el",
+        "los",
+        "un",
+        "una",
+        "unos",
+        "unas",
+        "en",
+        "con",
+        "por",
+        "para",
+        "que",
+        "qué",
+        "mi",
+        "mis",
+        "tu",
+        "tus",
+        "su",
+        "sus",
+        "me",
+        "te",
+        "se",
+        "al",
+        "lo",
+        "es",
+        "son",
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "my",
+        "your",
+        "this",
+        "that",
+        "are",
+        "is",
+        "of",
+        "to",
+        "in",
+        "on",
+        "at",
+        "dame",
+        "hazme",
+        "puedes",
+        "quiero",
+        "necesito",
+        "give",
+        "please",
+        "show",
+        "tell",
+        "about",
+        "what",
+        "have",
+        "tengo",
+        "tienes",
+        "hay",
+    }
+)
+_BILINGUAL_TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "calendario": ("calendar", "event", "events"),
+    "agenda": ("calendar", "event", "events"),
+    "evento": ("calendar", "event", "events"),
+    "eventos": ("calendar", "event", "events"),
+    "cita": ("calendar", "event", "events"),
+    "citas": ("calendar", "event", "events"),
+    "reunion": ("calendar", "event", "events", "meeting"),
+    "reunión": ("calendar", "event", "events", "meeting"),
+    "reuniones": ("calendar", "event", "events", "meeting"),
+    "tarea": ("todo", "todos", "task", "tasks"),
+    "tareas": ("todo", "todos", "task", "tasks"),
+    "pendiente": ("todo", "todos", "task", "tasks"),
+    "pendientes": ("todo", "todos", "task", "tasks"),
+    "recordatorio": ("todo", "todos", "reminder"),
+    "recordatorios": ("todo", "todos", "reminder"),
+    "todo": ("todo", "todos", "task", "tasks"),
+    "todos": ("todo", "todos", "task", "tasks"),
+    "task": ("todo", "todos", "task", "tasks"),
+    "tasks": ("todo", "todos", "task", "tasks"),
+    "hoy": ("time", "current", "clock", "date"),
+    "mañana": ("time", "current", "clock", "date"),
+    "manana": ("time", "current", "clock", "date"),
+    "hora": ("time", "current", "clock"),
+    "reloj": ("time", "current", "clock"),
+    "fecha": ("time", "current", "date"),
+    "ahora": ("time", "current", "clock"),
+    "today": ("time", "current", "clock", "date"),
+    "tomorrow": ("time", "current", "clock", "date"),
+    "clock": ("time", "current", "clock"),
+    "nota": ("note", "notes"),
+    "notas": ("note", "notes"),
+    "apunte": ("note", "notes"),
+    "apuntes": ("note", "notes"),
+    "archivo": ("file", "files", "webdav", "document"),
+    "archivos": ("file", "files", "webdav", "document"),
+    "fichero": ("file", "files", "webdav"),
+    "ficheros": ("file", "files", "webdav"),
+    "carpeta": ("folder", "directory", "file", "files"),
+    "carpetas": ("folder", "directory", "file", "files"),
+    "documento": ("document", "file", "files"),
+    "documentos": ("document", "file", "files"),
+    "contacto": ("contact", "contacts"),
+    "contactos": ("contact", "contacts"),
+    "telefono": ("contact", "contacts", "phone"),
+    "teléfono": ("contact", "contacts", "phone"),
+    "correo": ("mail", "email", "message", "messages", "inbox"),
+    "correos": ("mail", "email", "message", "messages", "inbox"),
+    "mensaje": ("message", "messages", "mail"),
+    "mensajes": ("message", "messages", "mail"),
+    "tablero": ("deck", "board", "card"),
+    "tableros": ("deck", "board", "card"),
+    "tarjeta": ("deck", "board", "card"),
+    "tarjetas": ("deck", "board", "card"),
+    "sensor": ("sensor", "state", "entity"),
+    "sensores": ("sensor", "state", "entity"),
+    "contenedor": ("container", "docker"),
+    "contenedores": ("container", "docker"),
+}
+
+
+def _split_tool_name_tokens(name: str) -> list[str]:
+    spaced = _CAMEL_SPLIT_RE.sub(" ", name).replace("_", " ").replace("-", " ")
+    return [tok for tok in spaced.lower().split() if tok]
+
+
+def _classify_tool_access(
+    tool_def: dict[str, Any],
+    hint: Mapping[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """Classify a tool as ('read'|'write'|'destructive'|'unknown', is_explicit_readonly)."""
+    fn = tool_def.get("function") or {}
+    fn_name = str(fn.get("name") or "")
+    raw_name = str(hint.get("raw_name") or fn_name) if hint else fn_name
+    tokens = _split_tool_name_tokens(raw_name)
+
+    if hint:
+        if hint.get("readOnlyHint") is True:
+            return "read", True
+        if hint.get("destructiveHint") is True:
+            return "destructive", False
+        if hint.get("readOnlyHint") is False:
+            if any(tok in _DESTRUCTIVE_TOOL_VERBS for tok in tokens):
+                return "destructive", False
+            return "write", False
+
+    if any(tok in _DESTRUCTIVE_TOOL_VERBS for tok in tokens):
+        return "destructive", False
+    if any(tok in _WRITE_TOOL_VERBS for tok in tokens):
+        return "write", False
+    if any(tok in _READ_ONLY_TOOL_VERBS for tok in tokens):
+        return "read", False
+    return "unknown", False
+
+
+def _detect_query_intent(query: str) -> tuple[bool, bool]:
+    """Return (wants_write, wants_destructive) while ignoring benign summary-creation phrases."""
+    tokens = _MCP_TOKEN_RE.findall(query.lower())
+    filtered: list[str] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok in _SYNTHESIS_VERBS:
+            j = i + 1
+            while j < n and j - i <= 3 and tokens[j] in _SYNTHESIS_FILLERS:
+                j += 1
+            if j < n and tokens[j] in _SYNTHESIS_NOUNS:
+                i = j + 1
+                continue
+        filtered.append(tok)
+        i += 1
+    wants_destructive = any(tok in _DESTRUCTIVE_QUERY_VERBS for tok in filtered)
+    wants_write = wants_destructive or any(tok in _WRITE_QUERY_VERBS for tok in filtered)
+    return wants_write, wants_destructive
+
+
+def _tool_access_sort_rank(access: str, explicit_ro: bool) -> int:
+    if access == "read" and explicit_ro:
+        return 0
+    if access == "read":
+        return 1
+    if access == "unknown":
+        return 2
+    if access == "write":
+        return 3
+    return 4
+
 
 _SEARCH_TOOLS_SCHEMA: dict[str, Any] = {
     "type": "function",
@@ -1209,14 +1734,41 @@ def bm25_rank_openai_tools(
     query: str,
     *,
     top_k: int = ROUTED_MCP_TOP_K,
+    tool_hints: Mapping[str, Mapping[str, Any]] | None = None,
+    prefer_read_only: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """Rank OpenAI tool definitions against *query* using pure-Python BM25 lexical similarity."""
+    """Rank OpenAI tool definitions using BM25 + readOnlyHint priority + concept coverage."""
     if not tool_defs:
         return []
     k = max(1, min(len(tool_defs), int(top_k)))
-    q_terms = list(dict.fromkeys(_MCP_TOKEN_RE.findall(query.lower())))
+    wants_write, wants_destructive = _detect_query_intent(query)
+    read_only_bias = (not wants_write) if prefer_read_only is None else bool(prefer_read_only)
+
+    access_info: list[tuple[str, bool]] = []
+    for t in tool_defs:
+        fn_name = str((t.get("function") or {}).get("name") or "")
+        hint = tool_hints.get(fn_name) if tool_hints else None
+        access_info.append(_classify_tool_access(t, hint))
+
+    raw_q_terms = list(dict.fromkeys(_MCP_TOKEN_RE.findall(query.lower())))
+    q_terms = [t for t in raw_q_terms if t not in _QUERY_STOPWORDS] or raw_q_terms
     if not q_terms:
-        return list(tool_defs[:k])
+        order = list(range(len(tool_defs)))
+        if read_only_bias:
+            order.sort(key=lambda i: (_tool_access_sort_rank(*access_info[i]), i))
+        return [tool_defs[i] for i in order[:k]]
+
+    # Build weighted query terms with ES<->EN domain expansions linked to their source concept
+    weighted_terms: list[tuple[str, float, int]] = []
+    seen_term_weight: dict[str, int] = {}
+    for cid, term in enumerate(q_terms):
+        seen_term_weight[term] = len(weighted_terms)
+        weighted_terms.append((term, 1.0, cid))
+    for cid, term in enumerate(q_terms):
+        for syn in _BILINGUAL_TOOL_SYNONYMS.get(term, ()):
+            if syn not in seen_term_weight:
+                seen_term_weight[syn] = len(weighted_terms)
+                weighted_terms.append((syn, 0.75, cid))
 
     docs = [_tool_searchable_tokens(t) for t in tool_defs]
     n_docs = len(docs)
@@ -1229,40 +1781,93 @@ def bm25_rank_openai_tools(
 
     k1 = 1.5
     b = 0.75
-    scored: list[tuple[float, int]] = []
+    adj_scores: list[float] = []
+    multipliers: list[float] = []
+    matched_concepts: list[set[int]] = []
+
     for idx, doc in enumerate(docs):
+        access, explicit_ro = access_info[idx]
+        if read_only_bias:
+            if access == "read" and explicit_ro:
+                mult = 1.8
+            elif access == "read":
+                mult = 1.5
+            elif access == "unknown":
+                mult = 1.0
+            elif access == "write":
+                mult = 0.30
+            else:
+                mult = 0.15
+        elif access == "destructive" and not wants_destructive:
+            mult = 0.45
+        else:
+            mult = 1.0
+        multipliers.append(mult)
+
         if not doc:
-            scored.append((0.0, idx))
+            adj_scores.append(0.0)
+            matched_concepts.append(set())
             continue
         tf_map: dict[str, int] = {}
         for tok in doc:
             tf_map[tok] = tf_map.get(tok, 0) + 1
         dl = len(doc)
         score = 0.0
-        for term in q_terms:
+        concepts: set[int] = set()
+        for term, weight, cid in weighted_terms:
             tf = tf_map.get(term, 0)
+            if tf <= 0 and len(term) >= 4:
+                # Partial prefix boost for Spanish/English stems (e.g. calend -> calendar)
+                for tok, cnt in tf_map.items():
+                    if tok.startswith(term[:4]) or (len(tok) >= 4 and term.startswith(tok[:4])):
+                        tf += cnt
+                        break
             if tf <= 0:
-                # Partial prefix/substring boost for Spanish/English stems (e.g. calend -> calendar)
-                if len(term) >= 4:
-                    for tok, cnt in tf_map.items():
-                        if tok.startswith(term[:4]) or term.startswith(tok[:4]):
-                            tf += cnt
-                            break
-                if tf <= 0:
-                    continue
+                continue
+            concepts.add(cid)
             doc_freq = df.get(term, 1)
             idf = math.log(((n_docs - doc_freq + 0.5) / (doc_freq + 0.5)) + 1.0)
             denom = tf + k1 * (1.0 - b + b * (dl / max(1.0, avgdl)))
-            score += idf * ((tf * (k1 + 1.0)) / max(1e-6, denom))
-        scored.append((score, idx))
+            score += weight * idf * ((tf * (k1 + 1.0)) / max(1e-6, denom))
+        adj_scores.append(score * mult)
+        matched_concepts.append(concepts)
 
-    scored.sort(key=lambda pair: (-pair[0], pair[1]))
-    positive = [tool_defs[idx] for sc, idx in scored if sc > 0.0][:k]
+    # Greedily select up to k positive matches, boosting tools that cover uncovered query concepts
+    remaining = [idx for idx, sc in enumerate(adj_scores) if sc > 0.0]
+    selected_indices: list[int] = []
+    covered_concepts: set[int] = set()
+    while remaining and len(selected_indices) < k:
+        best_idx = remaining[0]
+        best_eff = -1.0
+        for idx in remaining:
+            new_concepts = matched_concepts[idx] - covered_concepts
+            novelty = (
+                min(1.8, 1.0 + 0.35 * len(new_concepts))
+                if (multipliers[idx] >= 1.0 and new_concepts)
+                else 1.0
+            )
+            eff = adj_scores[idx] * novelty
+            if eff > best_eff or (eff == best_eff and idx < best_idx):
+                best_eff = eff
+                best_idx = idx
+        selected_indices.append(best_idx)
+        covered_concepts.update(matched_concepts[best_idx])
+        remaining.remove(best_idx)
+
+    positive = [tool_defs[idx] for idx in selected_indices]
     if len(positive) >= k:
         return positive
-    # Fill remaining slots deterministically without duplicates
+
+    # Fill remaining slots deterministically without duplicates (read-only tools first when biased)
     seen_names = {str((t.get("function") or {}).get("name") or "") for t in positive}
-    for _, idx in scored:
+    fallback_order = list(range(len(tool_defs)))
+    if read_only_bias:
+        fallback_order.sort(
+            key=lambda i: (_tool_access_sort_rank(*access_info[i]), -adj_scores[i], i)
+        )
+    else:
+        fallback_order.sort(key=lambda i: (-adj_scores[i], i))
+    for idx in fallback_order:
         cand = tool_defs[idx]
         cname = str((cand.get("function") or {}).get("name") or "")
         if cname not in seen_names:
@@ -1279,6 +1884,7 @@ def route_mcp_tools(
     *,
     direct_limit: int = DIRECT_MCP_TOOL_LIMIT,
     top_k: int = ROUTED_MCP_TOP_K,
+    prefer_read_only: bool | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, tuple[McpServerConfig, str]],
@@ -1289,7 +1895,8 @@ def route_mcp_tools(
 
     - When total tools <= *direct_limit*: passes all tool schemas directly (0 overhead).
     - When total tools > *direct_limit*: selects top-*top_k* tools by BM25 similarity to
-      *user_query* and appends the `llmctl__search_tools` meta-tool for on-demand discovery.
+      *user_query* (prioritizing `readOnlyHint: true` tools on read/summary prompts) and appends
+      the `llmctl__search_tools` meta-tool for on-demand discovery.
 
     Returns `(active_tools, full_dispatch, all_tools_by_name, catalog_system_hint)`.
     """
@@ -1302,7 +1909,14 @@ def route_mcp_tools(
     if len(all_tools) <= max(1, int(direct_limit)):
         return all_tools, dispatch, all_by_name, ""
 
-    selected = bm25_rank_openai_tools(all_tools, user_query, top_k=top_k)
+    tool_hints = _extract_mcp_tool_hints(servers)
+    selected = bm25_rank_openai_tools(
+        all_tools,
+        user_query,
+        top_k=top_k,
+        tool_hints=tool_hints,
+        prefer_read_only=prefer_read_only,
+    )
     active = [*selected, _SEARCH_TOOLS_SCHEMA]
     srv_summary = ", ".join(
         f"{s.name} ({len(s.cached_tools)})" for s in servers if s.enabled and s.cached_tools
