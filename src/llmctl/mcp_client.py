@@ -1233,14 +1233,76 @@ DIRECT_MCP_TOOL_LIMIT = 10
 ROUTED_MCP_TOP_K = 8
 _MCP_TOKEN_RE = re.compile(r"[A-Za-z0-9À-ÿ_]{2,}")
 _CAMEL_SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_SYNTHESIS_PHRASE_RE = re.compile(
-    r"\b(?:crea(?:r)?|genera(?:r)?|haz|hacer|prepara(?:r)?|redacta(?:r)?|elabora(?:r)?|"
-    r"create|generate|make|prepare|draft|write)\s+"
-    r"(?:un|una|el|la|mi|mis|a|an|the|my)?\s*"
-    r"(?:breve\s+|corto\s+|diario\s+|semanal\s+|matutino\s+|ejecutivo\s+)?"
-    r"(?:resumen|informe|reporte|briefing|cuestionario|plan|men[uú]|lista|listado|"
-    r"s[ií]ntesis|digest|summary|report|overview|brief)\b",
-    re.IGNORECASE,
+_SYNTHESIS_VERBS = frozenset(
+    {
+        "crea",
+        "crear",
+        "genera",
+        "generar",
+        "haz",
+        "hacer",
+        "prepara",
+        "preparar",
+        "redacta",
+        "redactar",
+        "elabora",
+        "elaborar",
+        "create",
+        "generate",
+        "make",
+        "prepare",
+        "draft",
+        "write",
+    }
+)
+_SYNTHESIS_FILLERS = frozenset(
+    {
+        "un",
+        "una",
+        "el",
+        "la",
+        "mi",
+        "mis",
+        "a",
+        "an",
+        "the",
+        "my",
+        "breve",
+        "corto",
+        "diario",
+        "diaria",
+        "semanal",
+        "matutino",
+        "matutina",
+        "ejecutivo",
+        "ejecutiva",
+        "daily",
+        "weekly",
+        "morning",
+        "short",
+        "quick",
+    }
+)
+_SYNTHESIS_NOUNS = frozenset(
+    {
+        "resumen",
+        "informe",
+        "reporte",
+        "briefing",
+        "cuestionario",
+        "plan",
+        "menu",
+        "menú",
+        "lista",
+        "listado",
+        "sintesis",
+        "síntesis",
+        "digest",
+        "summary",
+        "report",
+        "overview",
+        "brief",
+    }
 )
 
 _READ_ONLY_TOOL_VERBS = frozenset(
@@ -1595,10 +1657,23 @@ def _classify_tool_access(
 
 def _detect_query_intent(query: str) -> tuple[bool, bool]:
     """Return (wants_write, wants_destructive) while ignoring benign summary-creation phrases."""
-    cleaned = _SYNTHESIS_PHRASE_RE.sub(" ", query.lower())
-    tokens = _MCP_TOKEN_RE.findall(cleaned)
-    wants_destructive = any(tok in _DESTRUCTIVE_QUERY_VERBS for tok in tokens)
-    wants_write = wants_destructive or any(tok in _WRITE_QUERY_VERBS for tok in tokens)
+    tokens = _MCP_TOKEN_RE.findall(query.lower())
+    filtered: list[str] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok in _SYNTHESIS_VERBS:
+            j = i + 1
+            while j < n and j - i <= 3 and tokens[j] in _SYNTHESIS_FILLERS:
+                j += 1
+            if j < n and tokens[j] in _SYNTHESIS_NOUNS:
+                i = j + 1
+                continue
+        filtered.append(tok)
+        i += 1
+    wants_destructive = any(tok in _DESTRUCTIVE_QUERY_VERBS for tok in filtered)
+    wants_write = wants_destructive or any(tok in _WRITE_QUERY_VERBS for tok in filtered)
     return wants_write, wants_destructive
 
 

@@ -514,7 +514,7 @@ def test_systemd_and_launchd_web_units_include_local_bin_path(tmp_path: Path) ->
     sysd = SystemdBackend(cfg, unit_dir=tmp_path / "systemd")
     web_unit = sysd.render_web_unit()
     assert 'Environment="PATH=' in web_unit
-    assert local_bin in web_unit
+    assert local_bin.replace("\\", "\\\\") in web_unit
     assert "/usr/bin" in web_unit
 
     ld = LaunchdBackend(cfg, agents_dir=tmp_path / "LaunchAgents")
