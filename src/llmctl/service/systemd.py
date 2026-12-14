@@ -94,7 +94,7 @@ def _diagnose_systemd_failure(unit: str, log_tail: str, port: int, api_root: str
     ):
         suggested_port = 8090
         with contextlib.suppress(OSError):
-            suggested_port = find_free_port("0.0.0.0", port + 1)  # noqa: S104
+            suggested_port = find_free_port("*", port + 1)
         hint = (
             f"El puerto {port} ya está ocupado por otro servicio. "
             f"Cámbialo en un comando con: llmctl config --port {suggested_port} && llmctl restart"
