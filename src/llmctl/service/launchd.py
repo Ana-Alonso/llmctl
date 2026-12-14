@@ -88,14 +88,26 @@ class LaunchdBackend(ServiceBackend):
         }
 
     def build_web_plist_dict(self) -> dict[str, object]:
+        user_home = Path.home()
+        path_parts = [
+            str(user_home / ".local" / "bin"),
+            str(user_home / ".cargo" / "bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
         return {
             "Label": LAUNCHD_WEB_LABEL,
             "ProgramArguments": build_web_proxy_argv(self.config),
+            "EnvironmentVariables": {"PATH": ":".join(dict.fromkeys(path_parts))},
             "RunAtLoad": True,
             "KeepAlive": {"SuccessfulExit": False},
             "StandardOutPath": str(self.log_path),
             "StandardErrorPath": str(self.log_path),
-            "WorkingDirectory": str(Path.home()),
+            "WorkingDirectory": str(user_home),
         }
 
     def _run_launchctl(self, *args: str) -> subprocess.CompletedProcess[str]:

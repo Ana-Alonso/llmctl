@@ -30,6 +30,13 @@ from llmctl.top import fetch_server_slots
 
 DEFAULT_MAX_RUNS_PER_TASK = 50
 DEFAULT_SCHEDULER_CONCURRENCY = 1
+DEFAULT_SCHEDULER_TIMEOUT_S = 300
+MIN_SCHEDULER_TIMEOUT_S = 10
+MAX_SCHEDULER_TIMEOUT_S = 7200
+DEFAULT_SCHEDULER_MCP_TOP_K_CPU = 5
+DEFAULT_SCHEDULER_MCP_TOP_K_GPU = 6
+DEFAULT_SCHEDULER_DIRECT_LIMIT_CPU = 8
+DEFAULT_SCHEDULER_DIRECT_LIMIT_GPU = 10
 VALID_OFFLINE_POLICIES = frozenset({"fallback", "defer", "skip"})
 
 _SCHED_SCHEMA = """
@@ -50,7 +57,8 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     last_error TEXT NOT NULL DEFAULT '',
     max_runs INTEGER NOT NULL DEFAULT 50,
     offline_policy TEXT NOT NULL DEFAULT 'fallback',
-    fallback_model TEXT NOT NULL DEFAULT ''
+    fallback_model TEXT NOT NULL DEFAULT '',
+    timeout_s INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_runs (
@@ -138,6 +146,7 @@ class ScheduledTask:
     max_runs: int = DEFAULT_MAX_RUNS_PER_TASK
     offline_policy: str = "fallback"
     fallback_model: str = ""
+    timeout_s: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -231,6 +240,10 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
         if "fallback_model" not in cols:
             conn.execute(
                 "ALTER TABLE scheduled_tasks ADD COLUMN fallback_model TEXT NOT NULL DEFAULT ''"
+            )
+        if "timeout_s" not in cols:
+            conn.execute(
+                "ALTER TABLE scheduled_tasks ADD COLUMN timeout_s INTEGER NOT NULL DEFAULT 0"
             )
         if not existed and os.name != "nt":
             with contextlib.suppress(OSError):
@@ -547,14 +560,60 @@ def build_schedule_expr(
 _TASK_SELECT_COLS = (
     "id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
     "rigor_level, depth, enabled, last_run_at, last_status, last_error, max_runs, "
-    "offline_policy, fallback_model"
+    "offline_policy, fallback_model, timeout_s"
 )
+
+
+def _sanitize_task_timeout_s(raw: int | None) -> int:
+    if raw is None:
+        return 0
+    val = int(raw)
+    if val <= 0:
+        return 0
+    return max(MIN_SCHEDULER_TIMEOUT_S, min(MAX_SCHEDULER_TIMEOUT_S, val))
+
+
+def resolve_task_timeout_s(config: AppConfig, task: ScheduledTask) -> float:
+    """Resolve effective LLM request timeout (seconds): per-task override > config.toml > 300s."""
+    if task.timeout_s and int(task.timeout_s) > 0:
+        return float(_sanitize_task_timeout_s(task.timeout_s))
+    cfg_timeout = int(getattr(config, "scheduler_timeout", DEFAULT_SCHEDULER_TIMEOUT_S) or 0)
+    if cfg_timeout > 0:
+        return float(_sanitize_task_timeout_s(cfg_timeout))
+    return float(DEFAULT_SCHEDULER_TIMEOUT_S)
+
+
+def resolve_scheduler_mcp_limits(
+    config: AppConfig,
+    *,
+    is_remote_node: bool = False,
+) -> tuple[int, int]:
+    """Return `(direct_limit, top_k)` for scheduled MCP routing (adaptive on CPU-only hosts)."""
+    configured = int(getattr(config, "scheduler_mcp_top_k", 0) or 0)
+    if configured > 0:
+        top_k = max(1, min(20, configured))
+        direct_limit = max(top_k, min(16, top_k + 3))
+        return direct_limit, top_k
+    if is_remote_node:
+        return DEFAULT_SCHEDULER_DIRECT_LIMIT_GPU, DEFAULT_SCHEDULER_MCP_TOP_K_GPU
+    is_cpu_only = True
+    try:
+        from llmctl.hardware import detect_hardware
+
+        hw = detect_hardware(sys_platform=config.sys_platform)
+        is_cpu_only = hw.vram_total_gb <= 0
+    except Exception:
+        is_cpu_only = True
+    if is_cpu_only:
+        return DEFAULT_SCHEDULER_DIRECT_LIMIT_CPU, DEFAULT_SCHEDULER_MCP_TOP_K_CPU
+    return DEFAULT_SCHEDULER_DIRECT_LIMIT_GPU, DEFAULT_SCHEDULER_MCP_TOP_K_GPU
 
 
 def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
     raw_pol = str(row[15]).strip().lower() if len(row) > 15 and row[15] is not None else "fallback"
     pol = raw_pol if raw_pol in VALID_OFFLINE_POLICIES else "fallback"
     fb = str(row[16]).strip() if len(row) > 16 and row[16] is not None else ""
+    t_out = _sanitize_task_timeout_s(int(row[17])) if len(row) > 17 and row[17] is not None else 0
     return ScheduledTask(
         id=int(row[0]),
         created_at=str(row[1]),
@@ -577,6 +636,7 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
         ),
         offline_policy=pol,
         fallback_model=fb,
+        timeout_s=t_out,
     )
 
 
@@ -595,6 +655,7 @@ def create_scheduled_task(
     max_runs: int = DEFAULT_MAX_RUNS_PER_TASK,
     offline_policy: str = "fallback",
     fallback_model: str = "",
+    timeout_s: int = 0,
 ) -> ScheduledTask:
     clean_prompt = prompt.strip()
     if not clean_prompt:
@@ -609,14 +670,15 @@ def create_scheduled_task(
     if clean_pol not in VALID_OFFLINE_POLICIES:
         clean_pol = "fallback"
     clean_fb = fallback_model.strip()
+    clean_timeout = _sanitize_task_timeout_s(timeout_s)
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with _connect(_ensure_schedules_db(config)) as conn:
         cur = conn.execute(
             "INSERT INTO scheduled_tasks "
             "(created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, max_runs, offline_policy, fallback_model) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "rigor_level, depth, enabled, max_runs, offline_policy, fallback_model, timeout_s) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now_iso,
                 clean_title,
@@ -631,6 +693,7 @@ def create_scheduled_task(
                 clean_max_runs,
                 clean_pol,
                 clean_fb,
+                clean_timeout,
             ),
         )
         tid = int(cur.lastrowid or 0)
@@ -717,6 +780,7 @@ def update_scheduled_task(
     offline_policy: str | None = None,
     fallback_model: str | None = None,
     enabled: bool | None = None,
+    timeout_s: int | None = None,
 ) -> ScheduledTask | None:
     """Update an existing scheduled task atomically in SQLite."""
     existing = get_scheduled_task(config, task_id)
@@ -745,12 +809,15 @@ def update_scheduled_task(
         next_pol = cand_pol if cand_pol in VALID_OFFLINE_POLICIES else "fallback"
     next_fb = fallback_model.strip() if fallback_model is not None else existing.fallback_model
     next_enabled = bool(enabled) if enabled is not None else existing.enabled
+    next_timeout = (
+        _sanitize_task_timeout_s(timeout_s) if timeout_s is not None else existing.timeout_s
+    )
 
     with _connect(_ensure_schedules_db(config)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET title = ?, prompt = ?, schedule_expr = ?, "
             "schedule_label = ?, model = ?, max_runs = ?, offline_policy = ?, "
-            "fallback_model = ?, enabled = ? WHERE id = ?",
+            "fallback_model = ?, enabled = ?, timeout_s = ? WHERE id = ?",
             (
                 next_title,
                 next_prompt,
@@ -761,6 +828,7 @@ def update_scheduled_task(
                 next_pol,
                 next_fb,
                 1 if next_enabled else 0,
+                next_timeout,
                 int(task_id),
             ),
         )
@@ -1015,8 +1083,11 @@ def execute_scheduled_task(
                 sys_parts.append(user_ctx)
 
             mcp_servers = load_mcp_servers(config)
+            direct_limit, mcp_top_k = resolve_scheduler_mcp_limits(
+                config, is_remote_node=infer_node is not None
+            )
             sched_tools, mcp_dispatch, all_mcp_by_name, catalog_hint = route_mcp_tools(
-                mcp_servers, task.prompt, direct_limit=16, top_k=10
+                mcp_servers, task.prompt, direct_limit=direct_limit, top_k=mcp_top_k
             )
             if catalog_hint:
                 sys_parts.append(catalog_hint)
@@ -1049,6 +1120,7 @@ def execute_scheduled_task(
 
             raw = ""
             tools_enabled = bool(sched_tools)
+            task_timeout_s = resolve_task_timeout_s(config, task)
             for _tool_round in range(5):
                 if _tool_round > 0:
                     sched_msgs, _ = fit_messages_to_context(
@@ -1075,7 +1147,7 @@ def execute_scheduled_task(
                             method="POST",
                             payload=payload,
                             token=infer_cfg.api_key,
-                            timeout=300.0,
+                            timeout=task_timeout_s,
                         )
                         break
                     except HttpError as ctx_exc:

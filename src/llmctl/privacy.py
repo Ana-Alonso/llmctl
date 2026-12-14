@@ -568,6 +568,7 @@ def import_user_data_zip(
                         depth=str(s.get("depth") or "standard"),
                         offline_policy=str(s.get("offline_policy") or "fallback"),
                         fallback_model=str(s.get("fallback_model") or ""),
+                        timeout_s=int(s.get("timeout_s") or 0),
                     )
                     existing_titles.add(title.lower())
                     imported["schedules"] += 1

@@ -24,6 +24,8 @@ DEFAULT_MODELS_MAX = 1
 DEFAULT_SEARCH_PROVIDER = "duckduckgo"
 DEFAULT_RESEARCH_DEPTH = "standard"
 DEFAULT_RESEARCH_RIGOR = 3
+DEFAULT_SCHEDULER_TIMEOUT = 300
+DEFAULT_SCHEDULER_MCP_TOP_K = 0  # 0 = auto (5 on CPU-only, 6 with GPU/remote node)
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}  # noqa: S104
 _LOCAL_ONLY_BIND_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -377,6 +379,8 @@ class AppConfig:
     homelab_ssh_enabled: bool = False
     homelab_ssh_target: str = ""
     homelab_ssh_port: int = 22
+    scheduler_timeout: int = DEFAULT_SCHEDULER_TIMEOUT
+    scheduler_mcp_top_k: int = DEFAULT_SCHEDULER_MCP_TOP_K
     sys_platform: str = field(default_factory=lambda: sys.platform)
 
     @property
@@ -444,6 +448,8 @@ class AppConfig:
             "homelab_ssh_enabled": self.homelab_ssh_enabled,
             "homelab_ssh_target": self.homelab_ssh_target,
             "homelab_ssh_port": self.homelab_ssh_port,
+            "scheduler_timeout": self.scheduler_timeout,
+            "scheduler_mcp_top_k": self.scheduler_mcp_top_k,
             "is_remote": self.is_remote,
         }
 
@@ -498,6 +504,12 @@ research_rigor = 3
 # while llama-server runs internally on upstream_port (e.g. 8081)
 proxy = false
 upstream_port = 8081
+
+[scheduler]
+# Timeout in seconds for each scheduled task LLM request (default: 300; e.g. 600 on slow CPUs)
+timeout = 300
+# Max MCP tools routed via BM25 per scheduled task (0 = auto: 5 on CPU-only, 6 with GPU)
+mcp_top_k = 0
 """
 
 
@@ -1033,6 +1045,7 @@ def load_config(
     search_sec = _toml_section(raw, "search")
     web_sec = _toml_section(raw, "web")
     homelab_sec = _toml_section(raw, "homelab")
+    scheduler_sec = _toml_section(raw, "scheduler")
 
     active_profile = str(
         profile_override
@@ -1239,6 +1252,28 @@ def load_config(
     except (TypeError, ValueError):
         homelab_ssh_port = 22
 
+    sched_timeout_raw = (
+        environ.get("LLMCTL_SCHEDULER_TIMEOUT")
+        or scheduler_sec.get("timeout")
+        or scheduler_sec.get("timeout_s")
+        or DEFAULT_SCHEDULER_TIMEOUT
+    )
+    try:
+        scheduler_timeout = max(10, min(7200, int(sched_timeout_raw)))
+    except (TypeError, ValueError):
+        scheduler_timeout = DEFAULT_SCHEDULER_TIMEOUT
+
+    sched_top_k_env = environ.get("LLMCTL_SCHEDULER_MCP_TOP_K", "").strip()
+    sched_top_k_raw = (
+        sched_top_k_env
+        if sched_top_k_env
+        else scheduler_sec.get("mcp_top_k", DEFAULT_SCHEDULER_MCP_TOP_K)
+    )
+    try:
+        scheduler_mcp_top_k = max(0, min(20, int(sched_top_k_raw)))
+    except (TypeError, ValueError):
+        scheduler_mcp_top_k = DEFAULT_SCHEDULER_MCP_TOP_K
+
     return AppConfig(
         config_file=cfg_file,
         models_ini=models_ini,
@@ -1275,5 +1310,7 @@ def load_config(
         homelab_ssh_enabled=homelab_ssh_enabled,
         homelab_ssh_target=homelab_ssh_target,
         homelab_ssh_port=homelab_ssh_port,
+        scheduler_timeout=scheduler_timeout,
+        scheduler_mcp_top_k=scheduler_mcp_top_k,
         sys_platform=plat,
     )

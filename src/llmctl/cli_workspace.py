@@ -691,6 +691,7 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
                 max_runs=int(getattr(args, "max_runs", 50) or 50),
                 offline_policy=str(getattr(args, "offline_policy", "fallback") or "fallback"),
                 fallback_model=str(getattr(args, "fallback_model", "") or ""),
+                timeout_s=int(getattr(args, "timeout", 0) or 0),
             )
         except ValueError as exc:
             console.error(str(exc))
@@ -744,6 +745,7 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
                 max_runs=getattr(args, "max_runs", None),
                 offline_policy=getattr(args, "offline_policy", None),
                 fallback_model=getattr(args, "fallback_model", None),
+                timeout_s=getattr(args, "timeout", None),
             )
         except ValueError as exc:
             console.error(str(exc))
