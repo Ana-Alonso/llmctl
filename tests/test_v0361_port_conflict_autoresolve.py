@@ -137,3 +137,16 @@ def test_systemd_restart_auto_reassigns_occupied_foreign_port(
         assert f"puerto {busy_port} ocupado" in res.message.lower()
         unit_text = sysd.unit_path.read_text(encoding="utf-8")
         assert f"--port {cfg.port}" in unit_text
+
+
+def test_resolve_probe_bind_host_never_returns_wildcard() -> None:
+    from llmctl.config import _resolve_probe_bind_host
+
+    for raw in ("", WILDCARD_IPV4, "::", "*"):
+        bind_host, is_wild = _resolve_probe_bind_host(raw)
+        assert bind_host == "127.0.0.1"
+        assert is_wild is True
+
+    assert _resolve_probe_bind_host("127.0.0.1") == ("127.0.0.1", False)
+    assert _resolve_probe_bind_host("localhost") == ("127.0.0.1", False)
+    assert _resolve_probe_bind_host("192.168.1.42") == ("192.168.1.42", False)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import os
 import secrets
 import shutil
@@ -732,15 +733,31 @@ def _linux_proc_port_in_use(port: int) -> bool:
     return False
 
 
+def _resolve_probe_bind_host(host: str) -> tuple[str, bool]:
+    """Map *host* to a concrete non-wildcard IPv4 probe address and wildcard flag."""
+    clean = host.strip()
+    if clean in _WILDCARD_BIND_HOSTS:
+        return "127.0.0.1", True
+    if clean.lower() == "localhost":
+        return "127.0.0.1", False
+    try:
+        parsed = ipaddress.ip_address(clean)
+    except ValueError:
+        return "127.0.0.1", False
+    if parsed.is_unspecified:
+        return "127.0.0.1", True
+    if isinstance(parsed, ipaddress.IPv4Address):
+        return socket.inet_ntop(socket.AF_INET, parsed.packed), False
+    return "127.0.0.1", False
+
+
 def is_port_free(host: str, port: int) -> bool:
     """Return True when TCP *port* can be bound cleanly on *host* (no listener active)."""
-    clean_host = host.strip()
     port_num = int(port)
-    is_wildcard = clean_host in _WILDCARD_BIND_HOSTS
+    bind_host, is_wildcard = _resolve_probe_bind_host(host)
     if is_wildcard and _linux_proc_port_in_use(port_num):
         return False
 
-    bind_host = "127.0.0.1" if is_wildcard else clean_host
     excl_opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

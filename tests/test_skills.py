@@ -103,3 +103,31 @@ def test_import_local_and_run_skill(
     rc = skills.run_skill("demo-skill", "qwen", tmp_config, console, prompt="Hazlo")
     assert rc == 0
     assert "OK aplicado" in out.getvalue()
+
+
+def test_github_skill_source_rejects_path_traversal(tmp_path: Path) -> None:
+    bad_sources = [
+        "owner/repo/../../etc",
+        "https://github.com/owner/repo/tree/main/../../../etc",
+        "https://github.com/owner/repo/../../secret",
+        "../repo",
+        "owner/..",
+        "owner/repo/sub\\..\\escape",
+    ]
+    for src in bad_sources:
+        assert skills.parse_github_source(src) is None
+        with pytest.raises(ValueError):
+            skills.install_skill_from_github(src, tmp_path / "skills")
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("# Escaped\n", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        skills._discover_skill_dirs(outside, allowed_root=repo_root)
+    with pytest.raises(ValueError):
+        skills._install_skill_dir(outside, tmp_path / "skills", allowed_src_root=repo_root)
+    with pytest.raises(ValueError):
+        skills._install_skill_dir(outside, tmp_path / "skills", name_override="../escape")

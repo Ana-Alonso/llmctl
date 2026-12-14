@@ -18,6 +18,34 @@ from llmctl.http_client import HttpError, download_bytes, request_json
 from llmctl.ui import Console
 
 OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/.*)?$")
+_SAFE_GH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _validate_github_subpath(raw_subpath: str | None) -> str | None:
+    """Validate and normalize a GitHub repository subpath, rejecting traversal segments."""
+    if not raw_subpath:
+        return None
+    if "\\" in raw_subpath or "\x00" in raw_subpath:
+        return None
+    parts = [p for p in raw_subpath.split("/") if p]
+    if not parts:
+        return None
+    for part in parts:
+        if part in {".", ".."} or ":" in part or "\x00" in part:
+            return None
+    return "/".join(parts)
+
+
+def _resolve_contained_path(base_dir: Path, target_path: Path) -> str:
+    """Return canonical normalized *target_path* strictly inside *base_dir*, else raise."""
+    base_norm = os.path.normpath(os.path.realpath(str(base_dir)))
+    target_norm = os.path.normpath(os.path.realpath(str(target_path)))
+    if target_norm == base_norm:
+        return base_norm
+    prefix = base_norm if base_norm.endswith(os.sep) else base_norm + os.sep
+    if not target_norm.startswith(prefix):
+        raise ValueError(f"Ruta fuera del directorio permitido: {target_path.name!r}")
+    return target_norm
 
 
 @dataclass
@@ -96,33 +124,66 @@ def parse_github_source(source: str) -> tuple[str, str, str | None, str | None] 
         if len(parts) < 2:
             return None
         owner, repo = parts[0], parts[1].removesuffix(".git")
+        if (
+            owner in {".", ".."}
+            or repo in {".", ".."}
+            or not _SAFE_GH_SEGMENT_RE.match(owner)
+            or not _SAFE_GH_SEGMENT_RE.match(repo)
+        ):
+            return None
         ref: str | None = None
-        subpath: str | None = None
+        raw_subpath: str | None = None
         if len(parts) >= 4 and parts[2] in {"tree", "blob"}:
             ref = parts[3]
-            subpath = "/".join(parts[4:]) or None
+            if ref in {".", ".."} or "\\" in ref or "\x00" in ref:
+                return None
+            raw_subpath = "/".join(parts[4:]) or None
         elif len(parts) > 2:
-            subpath = "/".join(parts[2:])
+            raw_subpath = "/".join(parts[2:])
+        if raw_subpath is not None:
+            subpath = _validate_github_subpath(raw_subpath)
+            if subpath is None:
+                return None
+        else:
+            subpath = None
         return owner, repo, ref, subpath
 
     if OWNER_REPO_RE.match(cleaned):
         parts = cleaned.split("/")
         owner, repo = parts[0], parts[1].removesuffix(".git")
-        subpath = "/".join(parts[2:]) or None
+        if (
+            owner in {".", ".."}
+            or repo in {".", ".."}
+            or not _SAFE_GH_SEGMENT_RE.match(owner)
+            or not _SAFE_GH_SEGMENT_RE.match(repo)
+        ):
+            return None
+        raw_subpath = "/".join(parts[2:]) or None
+        if raw_subpath is not None:
+            subpath = _validate_github_subpath(raw_subpath)
+            if subpath is None:
+                return None
+        else:
+            subpath = None
         return owner, repo, None, subpath
 
     return None
 
 
-def _discover_skill_dirs(root: Path) -> list[Path]:
+def _discover_skill_dirs(root: Path, *, allowed_root: Path | None = None) -> list[Path]:
     """Find every directory under *root* containing a SKILL.md file."""
-    if not root.exists():
+    if allowed_root is not None:
+        root_norm = _resolve_contained_path(allowed_root, root)
+    else:
+        root_norm = os.path.normpath(os.path.realpath(str(root)))
+
+    if not os.path.exists(root_norm):
         return []
-    if (root / "SKILL.md").is_file():
-        return [root]
+    if os.path.isfile(os.path.join(root_norm, "SKILL.md")):
+        return [Path(root_norm)]
 
     discovered: list[Path] = []
-    for current_root, dirnames, filenames in os.walk(root):
+    for current_root, dirnames, filenames in os.walk(root_norm):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         if "SKILL.md" in filenames:
             discovered.append(Path(current_root))
@@ -130,15 +191,38 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
     return discovered
 
 
-def _install_skill_dir(src_dir: Path, skills_dir: Path, *, name_override: str | None = None) -> str:
+def _install_skill_dir(
+    src_dir: Path,
+    skills_dir: Path,
+    *,
+    name_override: str | None = None,
+    allowed_src_root: Path | None = None,
+) -> str:
     skills_dir.mkdir(parents=True, exist_ok=True)
     skill_name = (name_override or src_dir.name).strip()
-    if not skill_name or "/" in skill_name or "\\" in skill_name or skill_name in {".", ".."}:
+    if (
+        not skill_name
+        or "/" in skill_name
+        or "\\" in skill_name
+        or "\x00" in skill_name
+        or skill_name in {".", ".."}
+    ):
         raise ValueError(f"Nombre de skill inválido: {skill_name!r}")
-    dst_dir = skills_dir / skill_name
-    if dst_dir.exists():
-        shutil.rmtree(dst_dir)
-    shutil.copytree(src_dir, dst_dir, symlinks=False)
+
+    base_skills = os.path.normpath(os.path.realpath(str(skills_dir)))
+    dst_norm = os.path.normpath(os.path.realpath(os.path.join(base_skills, skill_name)))
+    skills_prefix = base_skills if base_skills.endswith(os.sep) else base_skills + os.sep
+    if not dst_norm.startswith(skills_prefix):
+        raise ValueError(f"Nombre de skill inválido: {skill_name!r}")
+
+    if allowed_src_root is not None:
+        src_norm = _resolve_contained_path(allowed_src_root, src_dir)
+    else:
+        src_norm = os.path.normpath(os.path.realpath(str(src_dir)))
+
+    if os.path.exists(dst_norm):
+        shutil.rmtree(dst_norm)
+    shutil.copytree(src_norm, dst_norm, symlinks=False)
     return skill_name
 
 
@@ -213,9 +297,19 @@ def add_skill(
             return 1
 
         top_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-        repo_root = top_dirs[0] if len(top_dirs) == 1 else tmp_path
-        search_root = (repo_root / subpath) if subpath else repo_root
-        candidates = _discover_skill_dirs(search_root)
+        repo_root = Path(
+            os.path.normpath(os.path.realpath(str(top_dirs[0] if len(top_dirs) == 1 else tmp_path)))
+        )
+        try:
+            search_root = (
+                Path(_resolve_contained_path(repo_root, repo_root / subpath))
+                if subpath
+                else repo_root
+            )
+            candidates = _discover_skill_dirs(search_root, allowed_root=repo_root)
+        except ValueError as exc:
+            console.error(str(exc))
+            return 1
 
         # If root itself is a single skill, name it after the repo (or subpath leaf)
         name_map: dict[Path, str] = {}
@@ -229,6 +323,7 @@ def add_skill(
             skill_filter=skill_filter,
             install_all=install_all,
             name_map=name_map,
+            allowed_src_root=repo_root,
         )
 
 
@@ -240,6 +335,7 @@ def _finish_skill_install(
     skill_filter: str | None = None,
     install_all: bool = False,
     name_map: dict[Path, str] | None = None,
+    allowed_src_root: Path | None = None,
 ) -> int:
     if not candidates:
         console.error("No se encontró ningún archivo SKILL.md en el origen indicado.")
@@ -276,7 +372,13 @@ def _finish_skill_install(
                 return 0
 
     installed = [
-        _install_skill_dir(cand, skills_dir, name_override=names[cand]) for cand in selected
+        _install_skill_dir(
+            cand,
+            skills_dir,
+            name_override=names[cand],
+            allowed_src_root=allowed_src_root,
+        )
+        for cand in selected
     ]
 
     if console.json_mode:
@@ -321,9 +423,13 @@ def install_skill_from_github(
             raise RuntimeError(f"Error extrayendo archivo de skills: {exc}") from exc
 
         top_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-        repo_root = top_dirs[0] if len(top_dirs) == 1 else tmp_path
-        search_root = (repo_root / subpath) if subpath else repo_root
-        candidates = _discover_skill_dirs(search_root)
+        repo_root = Path(
+            os.path.normpath(os.path.realpath(str(top_dirs[0] if len(top_dirs) == 1 else tmp_path)))
+        )
+        search_root = (
+            Path(_resolve_contained_path(repo_root, repo_root / subpath)) if subpath else repo_root
+        )
+        candidates = _discover_skill_dirs(search_root, allowed_root=repo_root)
         if not candidates:
             raise ValueError(f"No se encontró ningún archivo SKILL.md en {owner}/{repo}.")
 
@@ -340,7 +446,12 @@ def install_skill_from_github(
                 raise ValueError(f"No se encontró la skill '{skill_filter}' en {owner}/{repo}.")
 
         return [
-            _install_skill_dir(cand, skills_dir, name_override=name_map.get(cand))
+            _install_skill_dir(
+                cand,
+                skills_dir,
+                name_override=name_map.get(cand),
+                allowed_src_root=repo_root,
+            )
             for cand in candidates
         ]
 
