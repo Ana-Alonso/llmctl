@@ -2,7 +2,7 @@
 
 All notable changes to `llmctl` are documented in this file.
 
-## [Unreleased]
+## [0.41.0] - 2026-12-15
 
 ### Added
 - **Per-User Authentication, Session-Bound RBAC & Revocable Node Tokens (`users.py`, `web_sessions.py`, `web_ui.py`, `static/js/central_console.js`)**:
