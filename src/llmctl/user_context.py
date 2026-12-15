@@ -175,13 +175,23 @@ def delete_user_fact(config: AppConfig, fact_id: str) -> bool:
     target = fact_id.strip()
     if not target:
         return False
+    removed_text = ""
     with _MEMORY_LOCK:
         store = load_user_memory(config)
         before = len(store.facts)
+        for f in store.facts:
+            if f.id == target:
+                removed_text = f.text
+                break
         store.facts = [f for f in store.facts if f.id != target]
         if len(store.facts) == before:
             return False
         save_user_memory(config, store)
+    if removed_text:
+        with contextlib.suppress(Exception):
+            from llmctl.privacy import record_tombstone
+
+            record_tombstone(config, "memory_facts", removed_text)
     with contextlib.suppress(Exception):
         from llmctl.rag import delete_source_chunks
 

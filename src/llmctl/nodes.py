@@ -1759,6 +1759,7 @@ def compute_state_fingerprint(config: AppConfig) -> str:
     tracked = (
         st_dir / "history.db",
         st_dir / "user_memory.json",
+        st_dir / "tombstones.json",
         cfg_dir / "slash_commands.json",
         cfg_dir / "mcp_servers.json",
         cfg_dir / "schedules.db",
@@ -2122,7 +2123,9 @@ def sync_node_with_central(
                 gdata = json.loads(resp.read().decode("utf-8", errors="replace"))
             b64_zip = str(gdata.get("content_b64") or "") if isinstance(gdata, dict) else ""
             if b64_zip:
-                imported_local = import_user_data_zip(config, base64.b64decode(b64_zip))
+                imported_local = import_user_data_zip(
+                    config, base64.b64decode(b64_zip), apply_tombstones=True
+                )
                 pulled = True
                 local_fp = compute_state_fingerprint(config)
                 central_fp = str(gdata.get("central_fingerprint") or central_fp)

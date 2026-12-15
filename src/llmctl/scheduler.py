@@ -890,10 +890,79 @@ def update_scheduled_task(
 
 
 def delete_scheduled_task(config: AppConfig, task_id: int, *, is_global: bool = False) -> bool:
+    existing = get_scheduled_task(config, task_id, is_global=is_global)
     with _connect(_ensure_schedules_db(config, is_global=is_global)) as conn:
         conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
         cur = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (int(task_id),))
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+    if deleted and existing is not None and not is_global:
+        with contextlib.suppress(Exception):
+            from llmctl.privacy import record_tombstone
+
+            record_tombstone(config, "schedules", existing.title)
+    return deleted
+
+
+def reassign_scheduled_task(
+    base_config: AppConfig,
+    task_id: int,
+    *,
+    from_global: bool,
+    from_user_id: str,
+    to_global: bool,
+    to_user_id: str,
+) -> ScheduledTask | None:
+    """Move a scheduled task and its run history between Global and a user vault."""
+    from llmctl.users import config_for_user, resolve_active_user_id
+
+    src_uid = "" if from_global else resolve_active_user_id(base_config, from_user_id)
+    dst_uid = "" if to_global else resolve_active_user_id(base_config, to_user_id)
+    if from_global == to_global and src_uid == dst_uid:
+        src_cfg = base_config if from_global else config_for_user(base_config, src_uid)
+        return get_scheduled_task(src_cfg, task_id, is_global=from_global)
+
+    src_cfg = base_config if from_global else config_for_user(base_config, src_uid)
+    dst_cfg = base_config if to_global else config_for_user(base_config, dst_uid)
+    existing = get_scheduled_task(src_cfg, task_id, is_global=from_global)
+    if existing is None:
+        return None
+    runs = list_scheduled_runs(src_cfg, task_id, limit=500, is_global=from_global)
+
+    moved = create_scheduled_task(
+        dst_cfg,
+        title=existing.title,
+        prompt=existing.prompt,
+        schedule_expr=existing.schedule_expr,
+        schedule_label=existing.schedule_label,
+        mode=existing.mode,
+        model=existing.model,
+        rigor_level=existing.rigor_level,
+        depth=existing.depth,
+        enabled=existing.enabled,
+        max_runs=existing.max_runs,
+        offline_policy=existing.offline_policy,
+        fallback_model=existing.fallback_model,
+        timeout_s=existing.timeout_s,
+        scope="global" if to_global else "user",
+        target_user="" if to_global else dst_uid,
+        is_global=to_global,
+    )
+    with _connect(_ensure_schedules_db(dst_cfg, is_global=to_global)) as conn:
+        conn.execute(
+            "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
+            "WHERE id = ?",
+            (existing.last_run_at, existing.last_status, existing.last_error, moved.id),
+        )
+        for r in reversed(runs):
+            conn.execute(
+                "INSERT INTO scheduled_runs (task_id, ran_at, status, output_md, elapsed_s) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (moved.id, r.ran_at, r.status, r.output_md, r.elapsed_s),
+            )
+    with _connect(_ensure_schedules_db(src_cfg, is_global=from_global)) as conn:
+        conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
+        conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (int(task_id),))
+    return get_scheduled_task(dst_cfg, moved.id, is_global=to_global)
 
 
 def list_scheduled_runs(

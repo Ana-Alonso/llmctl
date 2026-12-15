@@ -2,6 +2,38 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Per-User Authentication, Session-Bound RBAC & Revocable Node Tokens (`users.py`, `web_sessions.py`, `web_ui.py`, `static/js/central_console.js`)**:
+  - Added per-user PBKDF2-SHA256 passwords (`PUT /api/users/<id>/password`) and optional username login (`POST /api/auth/login`), binding `web_sessions` rows to `user_id` so non-admin `member` accounts cannot spoof `X-LLMCTL-User`, cookies, or switch to other users (`403 Forbidden`).
+  - Added revocable per-node bearer tokens (`llmctl_nt_*`) via `GET/POST /api/users/node-tokens` and `DELETE /api/users/node-tokens/<id>`, strictly locked to their owning user across `/api/nodes/register` and `/api/nodes/sync/bundle`.
+- **Sync Deletion Tombstones & Read-Only Central Global Tasks on Secondary Nodes (`privacy.py`, `history.py`, `user_context.py`, `scheduler.py`, `nodes.py`)**:
+  - Recorded deletion tombstones in `tombstones.json` for conversations, projects, memory facts, and scheduled tasks so deleted records never resurrect during bidirectional central ↔ node sync.
+  - Exported central global tasks inside `/api/nodes/sync/bundle` so linked secondary nodes display them in read-only mode without duplicate execution.
+- **Task Reassignment, Operational Alerts & Full Central Server Backups (`scheduler.py`, `web_central.py`, `privacy.py`, `web_ui.py`)**:
+  - Added `reassign_scheduled_task()` and inline `Global ↔ User` reassignment in `PUT /api/schedules/<id>` (migrating task definitions and run history atomically).
+  - Added live operational alerts (`collect_central_alerts()`) in `GET /api/central/overview` for offline nodes, failed tasks, high GPU VRAM, and unprotected Homelab exposure.
+  - Added admin-only full central server ZIP backup (`GET /api/central/backup`) covering all user vaults, `global_schedules.json`, and `models.ini`.
+- **Modular Backend & Zero-Build Frontend Architecture + CI JS Checks (`web_central.py`, `web_spa.py`, `static/js/central_console.js`, `.github/workflows/ci-linux.yml`)**:
+  - Extracted Central Server overview/alerts into `web_central.py` and the Central Console JS into `static/js/central_console.js`, assembled automatically by `web_spa.py`.
+  - Added `node --check` validation for all JS files in Linux CI plus automated SPA DOM/JS integrity tests.
+
+## [0.40.0] - 2026-12-15
+
+### Added
+- **Global (Unassigned → All Nodes) vs User-Assigned Scheduled Tasks (`scheduler.py`, `web_ui.py`, `cli.py`, `cli_workspace.py`, `live_sync.py`)**:
+  - Dedicated `global_schedules.db` store for unassigned central-server tasks (`scope="global"`, `target_user=""`) executed across the central server and all registered nodes, notifying all users via their own isolated notification settings.
+  - User-assigned tasks (`scope="user"`) execute strictly in that user's isolated context and notify only that user.
+  - Added `--global` / `--all-nodes` and `--user <uid>` CLI flags to `llmctl schedule add` / `ls`, plus strict `user_id` tagging on browser test notifications and `schedule_updated` SSE events.
+- **Central Server Management Console UI (`static/index.html`, `static/styles.css`, `static/app.js`)**:
+  - Automatic Central Server Console (`body.role-central`) with a direct 1-click sidebar for Users, Tasks, Notifications, Memories, Projects, Conversations, Models, Nodes, Diagnostics, and Data, plus a `Panel central` KPI & per-user matrix view, dedicated Conversations & Projects overview managers, and inline user context ribbons while keeping the chat-first UI on secondary nodes (`body.role-node`).
+
+## [0.39.0 - 0.39.8] - 2026-12-14
+
+### Added & Fixed
+- **Scheduler, Context & Security Hardening**: Read-only BM25 MCP routing priority, adaptive CPU/GPU `top_k`, configurable task timeouts, `~/.local/bin` MCP PATH resolution, update propagation to linked child nodes via auto-sync heartbeat, runtime context cache isolation, atomic tool-call pair preservation, SSRF redirect blocking, Homelab proxy auth guards, Deep Research SSE replay/cancellation fixes, and CodeQL path-injection & non-wildcard socket probe hardening.
+
 ## [0.38.3] - 2026-12-13
 
 ### Added

@@ -25,6 +25,8 @@ from llmctl.history import (
     count_research_reports,
     count_web_conversations,
     create_project,
+    delete_project,
+    delete_web_conversation,
     history_db_path,
     list_project_files,
     list_projects,
@@ -49,6 +51,7 @@ from llmctl.rag import clear_rag_index, rag_db_path
 from llmctl.scheduler import (
     clear_all_schedules,
     create_scheduled_task,
+    delete_scheduled_task,
     list_scheduled_runs,
     list_scheduled_tasks,
     schedules_db_path,
@@ -61,9 +64,117 @@ from llmctl.slash_commands import (
 from llmctl.user_context import (
     add_user_fact,
     clear_user_memory,
+    delete_user_fact,
     load_user_memory,
     user_memory_path,
 )
+
+TOMBSTONE_CATEGORIES: tuple[str, ...] = (
+    "conversations",
+    "projects",
+    "memory_facts",
+    "schedules",
+)
+
+
+def tombstones_path(config: AppConfig) -> Path:
+    """Return path to per-user sync deletion tombstones (`tombstones.json`)."""
+    return config.state_dir / "tombstones.json"
+
+
+def synced_central_global_schedules_path(config: AppConfig) -> Path:
+    """Return path where secondary nodes cache read-only central global tasks."""
+    return config.state_dir / "central_global_schedules.json"
+
+
+def load_tombstones(config: AppConfig) -> dict[str, dict[str, str]]:
+    """Load recorded deletion tombstones (`category -> {key: iso_timestamp}`)."""
+    out: dict[str, dict[str, str]] = {cat: {} for cat in TOMBSTONE_CATEGORIES}
+    path = tombstones_path(config)
+    if not path.is_file():
+        return out
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return out
+    if not isinstance(raw, dict):
+        return out
+    for cat in TOMBSTONE_CATEGORIES:
+        bucket = raw.get(cat)
+        if isinstance(bucket, dict):
+            out[cat] = {
+                str(k).strip(): str(v).strip()
+                for k, v in bucket.items()
+                if str(k).strip() and str(v).strip()
+            }
+    return out
+
+
+def _save_tombstones(config: AppConfig, data: dict[str, dict[str, str]]) -> None:
+    path = tombstones_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trimmed: dict[str, dict[str, str]] = {}
+    for cat in TOMBSTONE_CATEGORIES:
+        items = sorted(data.get(cat, {}).items(), key=lambda kv: kv[1], reverse=True)[:2000]
+        trimmed[cat] = dict(items)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def record_tombstone(config: AppConfig, category: str, key: str) -> None:
+    """Record a deleted item key so bidirectional central <-> node sync never resurrects it."""
+    clean_cat = category.strip().lower()
+    clean_key = key.strip()
+    if clean_cat not in TOMBSTONE_CATEGORIES or not clean_key:
+        return
+    if clean_cat in {"memory_facts", "schedules"}:
+        clean_key = clean_key.lower()
+    data = load_tombstones(config)
+    data[clean_cat][clean_key] = datetime.now(UTC).isoformat(timespec="seconds")
+    with contextlib.suppress(OSError):
+        _save_tombstones(config, data)
+
+
+def merge_tombstones(
+    config: AppConfig, incoming: dict[str, Any] | None
+) -> dict[str, dict[str, str]]:
+    """Merge incoming sync tombstones with local tombstones and persist the union."""
+    merged = load_tombstones(config)
+    changed = False
+    if isinstance(incoming, dict):
+        for cat in TOMBSTONE_CATEGORIES:
+            inc_bucket = incoming.get(cat)
+            if not isinstance(inc_bucket, dict):
+                continue
+            for raw_k, raw_ts in inc_bucket.items():
+                k = str(raw_k).strip()
+                ts = str(raw_ts).strip()
+                if not k or not ts:
+                    continue
+                if cat in {"memory_facts", "schedules"}:
+                    k = k.lower()
+                cur_ts = merged[cat].get(k, "")
+                if ts > cur_ts:
+                    merged[cat][k] = ts
+                    changed = True
+    if changed:
+        with contextlib.suppress(OSError):
+            _save_tombstones(config, merged)
+    return merged
+
+
+def load_synced_central_global_schedules(config: AppConfig) -> list[dict[str, Any]]:
+    """Load read-only central global tasks cached on a linked secondary node."""
+    path = synced_central_global_schedules_path(config)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
 
 MAX_IMPORT_ZIP_BYTES = 50 * 1024 * 1024
 VALID_PURGE_SCOPES = frozenset(
@@ -217,6 +328,7 @@ def export_user_data_zip(
     include_secrets: bool = False,
     scopes: Sequence[str] | None = None,
     sync_node_ref: str = "",
+    central_global_schedules: Sequence[dict[str, Any]] | None = None,
 ) -> bytes:
     """Export local user data (full or filtered by *scopes*) as a portable UTF-8 JSON ZIP."""
     scope_set = {str(s).strip().lower() for s in scopes if str(s).strip()} if scopes else None
@@ -357,6 +469,7 @@ def export_user_data_zip(
         },
     }
 
+    tombstones_payload = load_tombstones(config)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         entries: dict[str, object] = {
@@ -374,14 +487,72 @@ def export_user_data_zip(
             "skills.json": skills_payload,
             "rag_config.json": rag_config_payload,
             "shared_space_files.json": shared_space_files_payload,
+            "tombstones.json": tombstones_payload,
         }
+        if central_global_schedules is not None:
+            entries["global_schedules.json"] = list(central_global_schedules)
         for name, data in entries.items():
             zf.writestr(name, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return buf.getvalue()
 
 
+def export_full_central_backup_zip(
+    base_config: AppConfig,
+    *,
+    include_secrets: bool = False,
+) -> bytes:
+    """Create a complete central-server backup ZIP containing all users, global tasks & models."""
+    from llmctl.users import config_for_user, list_users
+
+    users = list_users(base_config)
+    global_tasks = [
+        {
+            **t.to_dict(),
+            "runs": [
+                r.to_dict()
+                for r in list_scheduled_runs(base_config, t.id, limit=500, is_global=True)
+            ],
+        }
+        for t in list_scheduled_tasks(base_config, is_global=True)
+    ]
+    manifest = {
+        "format": "llmctl-central-backup-v1",
+        "llmctl_version": __version__,
+        "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "secrets_redacted": not include_secrets,
+        "users_count": len(users),
+        "global_schedules_count": len(global_tasks),
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+        zf.writestr(
+            "users.json",
+            json.dumps([u.to_dict() for u in users], indent=2, ensure_ascii=False) + "\n",
+        )
+        zf.writestr(
+            "global_schedules.json",
+            json.dumps(global_tasks, indent=2, ensure_ascii=False) + "\n",
+        )
+        if base_config.models_ini.is_file():
+            with contextlib.suppress(OSError):
+                zf.writestr(
+                    "models.ini",
+                    base_config.models_ini.read_text(encoding="utf-8", errors="replace"),
+                )
+        for usr in users:
+            u_cfg = config_for_user(base_config, usr.id)
+            u_zip = export_user_data_zip(u_cfg, include_secrets=include_secrets)
+            zf.writestr(f"users/{usr.id}/export.zip", u_zip)
+    return buf.getvalue()
+
+
 def import_user_data_zip(
-    config: AppConfig, raw_zip: bytes, *, reindex_rag: bool = True
+    config: AppConfig,
+    raw_zip: bytes,
+    *,
+    reindex_rag: bool = True,
+    apply_tombstones: bool = False,
 ) -> dict[str, int]:
     """Restore projects, conversations, user memory, and schedules from an exported ZIP."""
     if len(raw_zip) > MAX_IMPORT_ZIP_BYTES:
@@ -418,6 +589,38 @@ def import_user_data_zip(
             except (UnicodeDecodeError, json.JSONDecodeError):
                 return None
 
+        # 0. Sync tombstones & read-only central global tasks (when syncing central <-> node)
+        active_tombstones: dict[str, dict[str, str]] = {cat: {} for cat in TOMBSTONE_CATEGORIES}
+        if apply_tombstones:
+            raw_tombs = _read_json("tombstones.json")
+            active_tombstones = merge_tombstones(
+                config, raw_tombs if isinstance(raw_tombs, dict) else None
+            )
+            for dead_cid in active_tombstones["conversations"]:
+                delete_web_conversation(config, dead_cid)
+            for dead_pid in active_tombstones["projects"]:
+                delete_project(config, dead_pid)
+            dead_mem_keys = set(active_tombstones["memory_facts"])
+            if dead_mem_keys:
+                cur_mem = load_user_memory(config)
+                for f_obj in list(cur_mem.facts):
+                    if f_obj.text.strip().lower() in dead_mem_keys:
+                        delete_user_fact(config, f_obj.id)
+            dead_sched_keys = set(active_tombstones["schedules"])
+            if dead_sched_keys:
+                for t_obj in list_scheduled_tasks(config):
+                    if t_obj.title.strip().lower() in dead_sched_keys:
+                        delete_scheduled_task(config, t_obj.id)
+            raw_global_scheds = _read_json("global_schedules.json")
+            if isinstance(raw_global_scheds, list):
+                g_cache = synced_central_global_schedules_path(config)
+                g_cache.parent.mkdir(parents=True, exist_ok=True)
+                with contextlib.suppress(OSError):
+                    g_cache.write_text(
+                        json.dumps(raw_global_scheds, indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+
         # 1. Projects (keep mapping of old project id -> new or existing id)
         existing_projs = {p.name.strip().lower(): p.id for p in list_projects(config)}
         proj_id_map: dict[str, str] = {}
@@ -430,6 +633,8 @@ def import_user_data_zip(
                 if not pname:
                     continue
                 old_id = str(p.get("id") or "").strip()
+                if apply_tombstones and old_id and old_id in active_tombstones["projects"]:
+                    continue
                 key = pname.lower()
                 if key in existing_projs:
                     if old_id:
@@ -499,6 +704,8 @@ def import_user_data_zip(
                 if not isinstance(msgs, list) or not msgs:
                     continue
                 cid = str(c.get("id") or "").strip()
+                if apply_tombstones and cid and cid in active_tombstones["conversations"]:
+                    continue
                 inc_created = str(c.get("created_at") or "").strip()
                 inc_updated = str(c.get("updated_at") or "").strip()
                 if cid and cid in existing_convs:
@@ -534,9 +741,16 @@ def import_user_data_zip(
             for f in raw_mem["facts"]:
                 if not isinstance(f, dict):
                     continue
+                ftext = str(f.get("text") or "").strip()
+                if (
+                    apply_tombstones
+                    and ftext
+                    and ftext.lower() in active_tombstones["memory_facts"]
+                ):
+                    continue
                 added = add_user_fact(
                     config,
-                    str(f.get("text") or ""),
+                    ftext,
                     category=str(f.get("category") or "contexto"),
                     source_conv_id=str(f.get("source_conv_id") or ""),
                 )
@@ -553,7 +767,13 @@ def import_user_data_zip(
                 title = str(s.get("title") or "").strip()
                 prompt = str(s.get("prompt") or "").strip()
                 expr = str(s.get("schedule_expr") or "").strip()
-                if not title or not prompt or not expr or title.lower() in existing_titles:
+                if (
+                    not title
+                    or not prompt
+                    or not expr
+                    or title.lower() in existing_titles
+                    or (apply_tombstones and title.lower() in active_tombstones["schedules"])
+                ):
                     continue
                 try:
                     create_scheduled_task(
@@ -773,6 +993,8 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         from llmctl.web_sessions import clear_persistent_sessions
 
         clear_persistent_sessions(config)
+        tombstones_path(config).unlink(missing_ok=True)
+        synced_central_global_schedules_path(config).unlink(missing_ok=True)
         return {
             "scope": "all",
             "history_db_removed": hist_removed,
