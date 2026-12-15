@@ -66,6 +66,7 @@ class StateWatcherDaemon:
             ("config_toml", self._config.config_file, "models_updated", ""),
             ("node_link", cfg_dir / "node_link.json", "nodes_updated", ""),
             ("users", cfg_dir / "users.json", "users_updated", ""),
+            ("global_schedules_db", cfg_dir / "global_schedules.db", "schedule_updated", ""),
         ]
         user_pairs: list[tuple[str, AppConfig]] = []
         with contextlib.suppress(Exception):

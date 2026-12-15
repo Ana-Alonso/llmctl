@@ -55,7 +55,120 @@
     </div>
     <button type="button" id="sidebarNodeBadge" style="display:none;margin:0 12px 8px;padding:7px 10px;border-radius:10px;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.12);color:var(--text);font-size:11.5px;text-align:left;cursor:pointer;line-height:1.35;" title="Este equipo actúa como nodo híbrido conectado a un servidor central"></button>
 
-    <nav class="sb-nav">
+    <!-- CENTRAL SERVER MODE: Server badge + instant user scope switcher + flat 10-section navigation -->
+    <div class="central-sb-switcher" id="centralUserSwitcherBox">
+      <div class="central-sb-role-row">
+        <span class="central-role-pill"><span class="status-dot loaded"></span><span>SERVIDOR CENTRAL</span></span>
+        <span class="central-ver-tag" id="centralVerTag"></span>
+      </div>
+      <div class="central-user-select-row">
+        <label class="sr-only" for="centralGlobalUserSelect">Usuario activo</label>
+        <select class="clean-select central-user-select" id="centralGlobalUserSelect" title="Cambiar el espacio de usuario gestionado"></select>
+        <button type="button" class="sb-mini-btn central-add-user-btn" id="centralQuickAddUserBtn" title="Gestionar o crear usuarios">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <nav class="sb-nav central-nav-scroll" id="centralNav" aria-label="Consola del servidor central">
+      <div class="sb-nav-group-lbl">Centro de control</div>
+      <button class="nav-btn active" id="cNavCentral" data-view="central">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Panel central</span>
+        </span>
+      </button>
+      <button class="nav-btn nav-btn-chat-quick" id="cNavChat" data-view="chat">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat e IA</span>
+        </span>
+      </button>
+
+      <div class="sb-nav-group-lbl" id="cNavUserGroupLbl">Usuarios y espacio</div>
+      <button class="nav-btn" id="cNavUsers" data-view="account">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Usuarios</span>
+        </span>
+        <span class="count-pill" id="cNavUsersCount">1</span>
+      </button>
+      <button class="nav-btn" id="cNavScheduled" data-view="scheduled">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>Tareas</span>
+        </span>
+        <span style="display:flex;align-items:center;gap:6px;">
+          <span class="notif-dot" id="cSchedNotifDot" title="Nueva ejecución completada"></span>
+          <span class="count-pill" id="cNavSchedCount">0</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="cNavNotifications" data-view="notifications">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>Notificaciones</span>
+        </span>
+        <span class="count-pill" id="cNavNotifStatus">OFF</span>
+      </button>
+      <button class="nav-btn" id="cNavMemory" data-view="memory">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+          <span>Memorias</span>
+        </span>
+        <span class="count-pill" id="cNavMemCount">0</span>
+      </button>
+      <button class="nav-btn" id="cNavProjects" data-view="project">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Proyectos</span>
+        </span>
+        <span class="count-pill" id="cNavProjCount">0</span>
+      </button>
+      <button class="nav-btn" id="cNavConversations" data-view="conversations">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span>Conversaciones</span>
+        </span>
+        <span class="count-pill" id="cNavConvCount">0</span>
+      </button>
+
+      <div class="sb-nav-group-lbl">Infraestructura</div>
+      <button class="nav-btn" id="cNavModels" data-view="models">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+          <span>Modelos</span>
+        </span>
+        <span class="count-pill" id="cNavModelsCount">0</span>
+      </button>
+      <button class="nav-btn" id="cNavNodes" data-view="nodes">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>
+          <span>Nodos</span>
+        </span>
+        <span class="count-pill" id="cNavNodesCount">0</span>
+      </button>
+      <button class="nav-btn" id="cNavMcps" data-view="mcps">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg>
+          <span>Conectores MCP</span>
+        </span>
+        <span class="count-pill" id="cNavMcpsCount">0</span>
+      </button>
+      <button class="nav-btn" id="cNavHealth" data-view="health">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Diagnósticos</span>
+        </span>
+      </button>
+      <button class="nav-btn" id="cNavPrivacy" data-view="privacy">
+        <span class="nav-btn-left">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Datos</span>
+        </span>
+      </button>
+    </nav>
+
+    <nav class="sb-nav node-only-nav" id="nodeNav">
       <button class="nav-btn nav-btn-new active" id="navChat" data-view="chat">
         <span class="nav-btn-left">
           <span class="new-chat-icon"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
@@ -88,7 +201,7 @@
       </button>
     </nav>
 
-    <div class="sb-scroll">
+    <div class="sb-scroll node-only-scroll" id="nodeSidebarScroll">
       <div>
         <div class="sb-section-title" title="Espacios de trabajo aislados con contexto propio entre sus conversaciones">
           <button type="button" class="sb-section-toggle" id="projSectionToggle" aria-expanded="true">
@@ -253,6 +366,153 @@
         </button>
       </div>
     </div>
+
+    <!-- VIEW CENTRAL: CONSOLA DEL SERVIDOR CENTRAL -->
+    <section class="view-panel" id="centralDashboardView">
+      <div class="view-scroll central-dashboard-scroll">
+        <div class="central-hero">
+          <div class="central-hero-copy">
+            <div class="central-eyebrow">
+              <span class="status-dot loaded"></span>
+              <span>CONSOLA DE SERVIDOR CENTRAL</span>
+              <span class="tag-soft" id="centralDashActiveUserPill">Usuario activo: principal</span>
+            </div>
+            <h1>Centro de control</h1>
+            <p>Administra usuarios aislados, tareas globales o por usuario, notificaciones independientes, memorias, conversaciones, proyectos, modelos, nodos, diagnósticos y datos desde un solo panel.</p>
+          </div>
+          <div class="central-hero-actions">
+            <button type="button" class="btn btn-primary" id="cdNewGlobalTaskBtn">+ Nueva tarea global</button>
+            <button type="button" class="btn" id="cdNewUserBtn">+ Nuevo usuario</button>
+            <button type="button" class="btn" id="cdSyncNodesBtn">Sincronizar nodos</button>
+            <button type="button" class="btn" id="cdOpenChatBtn">Abrir Chat</button>
+          </div>
+        </div>
+
+        <div class="central-kpi-grid" id="centralKpiGrid">
+          <button type="button" class="central-kpi-card" data-jump-view="account">
+            <span class="ckpi-lbl">Usuarios</span>
+            <strong class="ckpi-val" id="ckpiUsers">1</strong>
+            <span class="ckpi-sub" id="ckpiUsersSub">Espacios aislados</span>
+          </button>
+          <button type="button" class="central-kpi-card" data-jump-view="scheduled">
+            <span class="ckpi-lbl">Tareas</span>
+            <strong class="ckpi-val" id="ckpiTasks">0</strong>
+            <span class="ckpi-sub" id="ckpiTasksSub">0 globales · 0 por usuario</span>
+          </button>
+          <button type="button" class="central-kpi-card" data-jump-view="models">
+            <span class="ckpi-lbl">Modelos</span>
+            <strong class="ckpi-val" id="ckpiModels">0</strong>
+            <span class="ckpi-sub" id="ckpiModelsSub">0 cargados en VRAM</span>
+          </button>
+          <button type="button" class="central-kpi-card" data-jump-view="nodes">
+            <span class="ckpi-lbl">Nodos</span>
+            <strong class="ckpi-val" id="ckpiNodes">0</strong>
+            <span class="ckpi-sub" id="ckpiNodesSub">0 online</span>
+          </button>
+          <button type="button" class="central-kpi-card" data-jump-view="conversations">
+            <span class="ckpi-lbl">Contexto</span>
+            <strong class="ckpi-val" id="ckpiContext">0</strong>
+            <span class="ckpi-sub" id="ckpiContextSub">0 chats · 0 proy · 0 mem</span>
+          </button>
+          <button type="button" class="central-kpi-card" data-jump-view="privacy">
+            <span class="ckpi-lbl">Datos locales</span>
+            <strong class="ckpi-val" id="ckpiStorage">0 KB</strong>
+            <span class="ckpi-sub">100% local · 0 telemetría</span>
+          </button>
+        </div>
+
+        <div class="card central-matrix-card">
+          <div class="card-title">
+            <div>
+              <span>Gestión por usuario (notificaciones, tareas y contexto separados)</span>
+              <div style="font-size:12px;font-weight:400;color:var(--muted);margin-top:2px;">Pulsa cualquier sección de un usuario para cambiar a su espacio aislado y abrirla al instante.</div>
+            </div>
+            <button type="button" class="btn btn-sm" data-jump-view="account">Administrar usuarios</button>
+          </div>
+          <div id="centralUsersMatrix" class="central-users-matrix"></div>
+        </div>
+
+        <div class="sb-section-title" style="padding:0;margin:4px 0 8px;"><span>Acceso directo por área de gestión</span></div>
+        <div class="central-deck-grid" id="centralControlDeck">
+          <button type="button" class="central-deck-card" data-jump-view="account">
+            <div class="cdeck-head"><strong>Usuarios</strong><span class="tag-soft" id="cdeckUsers">1</span></div>
+            <p>Crea cuentas aisladas, cambia de espacio activo y gestiona roles.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="scheduled">
+            <div class="cdeck-head"><strong>Tareas programadas</strong><span class="tag-soft" id="cdeckTasks">0</span></div>
+            <p>Globales (todos los nodos) o privadas asignadas a un usuario.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="notifications">
+            <div class="cdeck-head"><strong>Notificaciones</strong><span class="tag-soft" id="cdeckNotifs">App</span></div>
+            <p>Avisos Web, Telegram Bot y Discord independientes por usuario.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="memory">
+            <div class="cdeck-head"><strong>Memorias y Skills</strong><span class="tag-soft" id="cdeckMemory">0</span></div>
+            <p>Recuerdos, comandos /, skills instaladas e índice RAG del usuario.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="conversations">
+            <div class="cdeck-head"><strong>Conversaciones</strong><span class="tag-soft" id="cdeckConvs">0</span></div>
+            <p>Explora, busca, organiza y abre chats e informes Deep Research.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="project">
+            <div class="cdeck-head"><strong>Proyectos</strong><span class="tag-soft" id="cdeckProjs">0</span></div>
+            <p>Espacios temáticos con instrucciones propias y RAG documental.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="models">
+            <div class="cdeck-head"><strong>Modelos</strong><span class="tag-soft" id="cdeckModels">0</span></div>
+            <p>Presets GGUF, Hugging Face, auto-tune y control de VRAM.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="nodes">
+            <div class="cdeck-head"><strong>Nodos híbridos</strong><span class="tag-soft" id="cdeckNodes">0</span></div>
+            <p>Nodos hijos, puentes SSH, sincronización y espacios compartidos.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="health">
+            <div class="cdeck-head"><strong>Diagnósticos</strong><span class="tag-soft">Sistema</span></div>
+            <p>Salud del servidor, slots activos, actualizaciones y logs en vivo.</p>
+          </button>
+          <button type="button" class="central-deck-card" data-jump-view="privacy">
+            <div class="cdeck-head"><strong>Datos y privacidad</strong><span class="tag-soft" id="cdeckData">Local</span></div>
+            <p>Auditoría en disco, copias ZIP, sesiones activas y borrado seguro.</p>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW CONVERSATIONS MANAGER (CENTRAL SERVER) -->
+    <section class="view-panel" id="conversationsView">
+      <div class="view-scroll">
+        <div class="view-head">
+          <div>
+            <h1>Conversaciones e informes</h1>
+            <p>Gestiona todas las conversaciones e informes Deep Research del usuario activo, fíltralos por proyecto o ábrelos directamente en el chat.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-primary" id="convMgrNewChatBtn">+ Nueva conversación</button>
+          </div>
+        </div>
+        <div class="central-scope-bar" data-scope-ribbon></div>
+        <div class="card">
+          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 220px auto;align-items:end;">
+            <div class="field">
+              <label>Buscar conversación</label>
+              <input class="clean-input" id="convMgrSearch" placeholder="Buscar por título o contenido..." />
+            </div>
+            <div class="field">
+              <label>Filtrar por proyecto</label>
+              <select class="clean-select" id="convMgrProjectFilter">
+                <option value="all">Todos los proyectos</option>
+                <option value="none">Sin proyecto</option>
+              </select>
+            </div>
+            <div class="seg-mini" id="convMgrTabSeg">
+              <button type="button" data-tab="convs" class="active">Chats</button>
+              <button type="button" data-tab="reports">Informes</button>
+            </div>
+          </div>
+        </div>
+        <div id="convMgrList" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </section>
 
     <!-- VIEW 0: AJUSTES — CUENTA, USUARIOS Y AISLAMIENTO PRIVADO -->
     <section class="view-panel" id="accountView">
@@ -551,15 +811,21 @@
         <div class="view-head">
           <div>
             <h1>Programado</h1>
-            <p>Rutinas automáticas en segundo plano con aviso por navegador, Telegram o Discord cuando se ejecutan.</p>
-            <div style="margin-top:8px;"><span class="tag-soft ok" id="schedStorageHint" title="Almacenamiento persistente independiente del historial">Persistente en schedules.db</span></div>
+            <p>Rutinas automáticas en segundo plano. En el servidor central, las tareas <strong>sin usuario asignado</strong> se ejecutan en <strong>todos los nodos</strong>; las asignadas a un usuario se ejecutan y notifican solo para ese usuario.</p>
+            <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="tag-soft ok" id="schedStorageHint" title="Almacenamiento persistente independiente del historial">Persistente en schedules.db</span>
+              <span class="tag-soft" id="schedScopeExplainerPill">Sin usuario → todos los nodos · Con usuario → espacio aislado</span>
+            </div>
           </div>
           <div class="seg-mini" id="schedFilterSeg">
             <button type="button" data-filter="all" class="active">Todas</button>
+            <button type="button" data-filter="global" id="schedFilterGlobalBtn">Globales</button>
+            <button type="button" data-filter="user" id="schedFilterUserBtn">Del usuario</button>
             <button type="button" data-filter="active">Activas</button>
             <button type="button" data-filter="paused">Pausadas</button>
           </div>
         </div>
+        <div class="central-scope-bar" data-scope-ribbon></div>
 
         <div class="card" id="schedClockCard">
           <div class="card-title">
@@ -607,6 +873,12 @@
           <input class="clean-input" id="schedTitle" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
           <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea... (también puedes crearla hablando en el chat o por Telegram)" style="width:100%;"></textarea>
           <div class="form-grid">
+            <div class="field" id="schedTargetUserField">
+              <label for="schedTargetUser">Usuario asignado / alcance</label>
+              <select class="clean-select" id="schedTargetUser">
+                <option value="">🌐 Sin usuario (ejecutar en todos los nodos)</option>
+              </select>
+            </div>
             <div class="field">
               <label>Frecuencia</label>
               <select class="clean-select" id="schedPreset">
@@ -672,9 +944,10 @@
         <div class="view-head">
           <div>
             <h1>Gestión de notificaciones</h1>
-            <p>Configura los avisos propios dentro de la aplicación (sin ventanas del navegador), el asistente conversacional de <strong>Telegram</strong> y webhooks de <strong>Discord</strong>.</p>
+            <p>Configura los avisos propios dentro de la aplicación (sin ventanas del navegador), el asistente conversacional de <strong>Telegram</strong> y webhooks de <strong>Discord</strong> de forma independiente para cada usuario.</p>
           </div>
         </div>
+        <div class="central-scope-bar" data-scope-ribbon></div>
 
         <div class="card" id="notifCard">
           <div class="card-title">
@@ -835,6 +1108,10 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;" id="projViewActions"></div>
         </div>
+        <div class="central-scope-bar" data-scope-ribbon></div>
+        <div id="projOverviewArea" style="display:none;">
+          <div id="projOverviewGrid" class="proj-overview-grid"></div>
+        </div>
 
         <div class="card" id="projCreateCard" style="display:none;">
           <div class="card-title"><span>Nuevo proyecto aislado</span></div>
@@ -951,6 +1228,7 @@
             <button type="button" class="btn btn-sm btn-danger" id="clearMemBtn">Vaciar memoria</button>
           </div>
         </div>
+        <div class="central-scope-bar" data-scope-ribbon></div>
 
         <div class="card">
           <div class="card-title"><span>Añadir recuerdo manualmente</span></div>
@@ -1057,6 +1335,7 @@
             <input type="file" id="importDataInput" accept=".zip" style="display:none" />
           </div>
         </div>
+        <div class="central-scope-bar" data-scope-ribbon></div>
 
         <div class="card">
           <div class="card-title"><span>Tus archivos en disco</span></div>
