@@ -2576,9 +2576,7 @@ function renderSchedules() {
 
   const list = $('schedList');
   list.innerHTML = '';
-  const combinedTasks = state.deviceRole !== 'node'
-    ? [...(state.schedGlobalTasks || []), ...(state.schedTasks || [])]
-    : [...(state.schedTasks || [])];
+  const combinedTasks = [...(state.schedGlobalTasks || []), ...(state.schedTasks || [])];
   const filtered = combinedTasks.filter(t => {
     if (state.schedFilter === 'global') return t.scope === 'global';
     if (state.schedFilter === 'user') return t.scope !== 'global';
@@ -2599,10 +2597,11 @@ function renderSchedules() {
     const tKey = taskStateKey(t);
     const tQuery = taskScopeQuery(t);
     const isGlobalTask = t.scope === 'global';
+    const isReadOnly = Boolean(t.read_only);
     const isOpen = Boolean(state.openSchedRuns[tKey]);
     const parsedSch = parseSchedExprForEdit(t.schedule_expr);
     const scopeBadge = isGlobalTask
-      ? '<span class="tag-soft global-scope">🌐 Todos los nodos (Global)</span>'
+      ? `<span class="tag-soft global-scope">${isReadOnly ? '🌐 Central (Global · lectura)' : '🌐 Todos los nodos (Global)'}</span>`
       : `<span class="tag-soft">👤 ${escHtml(t.owner_display_name || t.target_user || (state.activeUser && state.activeUser.display_name) || 'Usuario')}</span>`;
     const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
       : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
@@ -2628,11 +2627,12 @@ function renderSchedules() {
           <div style="font-size:11.5px;color:var(--muted);margin-top:5px;">Modelo: ${escHtml(modelDisp)}${escHtml(polLbl)} ${t.last_run_at ? `· Última ejecución: ${escHtml(t.last_run_at)}` : ''}</div>
         </div>
         <div class="item-actions">
+          ${isReadOnly ? '<span class="tag-soft">Gestionado en central</span>' : `
           <label class="switch" title="Activar / Pausar"><input type="checkbox" ${t.enabled ? 'checked' : ''} class="tog-chk" /><span class="slider"></span></label>
           <button type="button" class="btn btn-sm sched-edit-btn">${ICONS.edit}<span>Editar</span></button>
           <button class="btn btn-sm run-btn">${ICONS.play}<span>Ejecutar ahora</span></button>
           <button class="btn btn-sm runs-btn ${isOpen ? 'btn-primary' : ''}"><span>Historial</span></button>
-          <button class="btn btn-sm btn-danger del-btn">${ICONS.trash}</button>
+          <button class="btn btn-sm btn-danger del-btn">${ICONS.trash}</button>`}
         </div>
       </div>
       <div class="mcp-edit-panel sched-edit-panel" style="display:none;margin-top:10px;">
@@ -2645,6 +2645,14 @@ function renderSchedules() {
           <textarea class="clean-textarea sed-prompt" rows="2">${escHtml(t.prompt)}</textarea>
         </div>
         <div class="form-grid" style="margin-top:0;width:100%;">
+          ${state.deviceRole !== 'node' ? `
+          <div class="field">
+            <label>Reasignar usuario / alcance</label>
+            <select class="clean-select sed-target-user">
+              <option value="">🌐 Sin usuario (todos los nodos)</option>
+              ${(state.users || []).map(u => `<option value="${escHtml(u.id)}">👤 ${escHtml(u.display_name || u.username)} (@${escHtml(u.username || u.id)})</option>`).join('')}
+            </select>
+          </div>` : ''}
           <div class="field">
             <label>Frecuencia</label>
             <select class="clean-select sed-preset">
@@ -2683,8 +2691,16 @@ function renderSchedules() {
       </div>
       <div class="sched-runs-drawer ${isOpen ? 'open' : ''}"></div>`;
     const drawer = card.querySelector('.sched-runs-drawer');
+    if (isReadOnly) {
+      list.appendChild(card);
+      continue;
+    }
     const runsBtn = card.querySelector('.runs-btn');
     const edPanel = card.querySelector('.sched-edit-panel');
+    const sedTargetUser = card.querySelector('.sed-target-user');
+    if (sedTargetUser) {
+      sedTargetUser.value = isGlobalTask ? '' : (t.owner_user_id || t.target_user || 'default');
+    }
     const sedPreset = card.querySelector('.sed-preset');
     const sedDay = card.querySelector('.sed-day');
     const sedModel = card.querySelector('.sed-model');
@@ -2739,6 +2755,9 @@ function renderSchedules() {
         scope: t.scope || 'user',
         user_id: t.owner_user_id || '',
       };
+      if (sedTargetUser) {
+        payload.new_target_user = sedTargetUser.value;
+      }
       const r = await fetch(`/api/schedules/${t.id}${tQuery}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -5824,6 +5843,7 @@ function renderUsersView() {
                 <strong>${escHtml(u.display_name || u.username)}</strong>
                 <span class="tool-badge">@${escHtml(u.username)}</span>
                 <span class="tag-soft ${u.role === 'admin' || u.role === 'node' ? 'ok' : ''}">${roleLabel}</span>
+                ${u.has_password ? '<span class="tag-soft ok">Clave propia</span>' : ''}
                 ${isAct ? '<span class="tag-soft ok">Activo ahora</span>' : ''}
               </div>
               <div class="user-stats-strip">
@@ -5841,10 +5861,24 @@ function renderUsersView() {
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
             ${canRename ? '<button type="button" class="btn btn-sm user-rename-btn" title="Cambiar nombre del usuario">Renombrar</button>' : ''}
+            ${canRename ? '<button type="button" class="btn btn-sm user-pw-btn" title="Establecer o quitar contraseña propia de este usuario">Clave</button>' : ''}
             ${!isAct ? '<button type="button" class="btn btn-sm btn-primary user-switch-btn">Cambiar a este usuario</button>' : ''}
             ${u.id !== 'default' ? `<button type="button" class="btn btn-sm btn-danger user-del-btn" title="Eliminar usuario">${ICONS.trash}</button>` : ''}
           </div>
         </div>
+        ${canRename ? `
+        <div class="user-pw-panel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr auto;align-items:end;">
+            <div class="field">
+              <label>Nueva contraseña para @${escHtml(u.username || u.id)} (deja vacío para quitar)</label>
+              <input class="clean-input user-pw-input" type="password" placeholder="Mín. 4 caracteres (o vacío para desactivar)" />
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-primary user-pw-save">Guardar clave</button>
+              <button type="button" class="btn btn-sm user-pw-cancel">Cancelar</button>
+            </div>
+          </div>
+        </div>` : ''}
         ${canRename ? `
         <div class="user-rename-panel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
           <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 1fr auto;align-items:end;">
@@ -5866,6 +5900,30 @@ function renderUsersView() {
     row.querySelectorAll('.user-node-jump-btn').forEach(btn => {
       btn.onclick = () => switchView('nodes');
     });
+    const pwBtn = row.querySelector('.user-pw-btn');
+    const pwPanel = row.querySelector('.user-pw-panel');
+    if (pwBtn && pwPanel) {
+      pwBtn.onclick = () => {
+        const opening = pwPanel.style.display === 'none';
+        pwPanel.style.display = opening ? 'block' : 'none';
+        if (opening) pwPanel.querySelector('.user-pw-input')?.focus();
+      };
+      row.querySelector('.user-pw-cancel').onclick = () => { pwPanel.style.display = 'none'; };
+      row.querySelector('.user-pw-save').onclick = async () => {
+        const password = pwPanel.querySelector('.user-pw-input')?.value || '';
+        const r = await fetch(`/api/users/${encodeURIComponent(u.id)}/password`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return showToast(d.error || 'No se pudo actualizar la contraseña', 'err');
+        pwPanel.querySelector('.user-pw-input').value = '';
+        pwPanel.style.display = 'none';
+        showToast(password ? `Contraseña guardada para @${u.username}` : `Contraseña eliminada para @${u.username}`, 'ok');
+        await loadUsers();
+      };
+    }
     const renBtn = row.querySelector('.user-rename-btn');
     const renPanel = row.querySelector('.user-rename-panel');
     if (renBtn && renPanel) {
@@ -6125,12 +6183,13 @@ $('loginForm').onsubmit = async (e) => {
   const errEl = $('loginError');
   errEl.classList.remove('show');
   const pw = $('loginPassword').value;
+  const uname = ($('loginUsername')?.value || '').trim();
   const btn = $('loginSubmitBtn');
   btn.disabled = true; btn.textContent = 'Entrando...';
   try {
     const r = await fetch('/api/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: pw }),
+      body: JSON.stringify({ username: uname, password: pw }),
     });
     const d = await r.json();
     if (!r.ok || !d.ok) {
@@ -7628,437 +7687,3 @@ if ($('schedChatInput')) {
     }
   });
 }
-
-// ── Central Server Console (Dashboard, Scope Ribbons, Projects & Conversations) ─
-function fmtBytesShort(bytes) {
-  const n = Number(bytes || 0);
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function syncCentralNavCounts() {
-  const copyTextVal = (srcId, dstId) => {
-    const s = $(srcId);
-    const d = $(dstId);
-    if (s && d) {
-      d.textContent = s.textContent;
-      d.classList.toggle('ok', s.classList.contains('ok'));
-    }
-  };
-  copyTextVal('usersNavCount', 'cNavUsersCount');
-  copyTextVal('schedCount', 'cNavSchedCount');
-  copyTextVal('notifNavStatus', 'cNavNotifStatus');
-  copyTextVal('memoryCount', 'cNavMemCount');
-  copyTextVal('projCount', 'cNavProjCount');
-  copyTextVal('convCount', 'cNavConvCount');
-  copyTextVal('modelsNavCount', 'cNavModelsCount');
-  copyTextVal('nodesCount', 'cNavNodesCount');
-  copyTextVal('mcpCount', 'cNavMcpsCount');
-  if ($('cNavUserGroupLbl') && state.activeUser) {
-    $('cNavUserGroupLbl').textContent = `Espacio · @${state.activeUser.username || state.activeUser.id}`;
-  }
-}
-
-function applyDeviceRoleUI() {
-  const isCentral = state.deviceRole !== 'node';
-  document.body.classList.toggle('role-central', isCentral);
-  document.body.classList.toggle('role-node', !isCentral);
-
-  const sel = $('centralGlobalUserSelect');
-  if (sel && state.users && state.users.length) {
-    const activeId = (state.activeUser && state.activeUser.id) || 'default';
-    sel.innerHTML = state.users.map(u => {
-      const lbl = `${u.display_name || u.username} (@${u.username || u.id})`;
-      return `<option value="${escHtml(u.id)}">${escHtml(lbl)}</option>`;
-    }).join('');
-    sel.value = activeId;
-  }
-  if ($('centralDashActiveUserPill') && state.activeUser) {
-    $('centralDashActiveUserPill').textContent = `Usuario activo: ${state.activeUser.display_name || state.activeUser.username}`;
-  }
-  syncCentralNavCounts();
-
-  if (isCentral && !state.centralInitialLanded) {
-    state.centralInitialLanded = true;
-    if (state.activeView === 'chat' && (!state.messages || !state.messages.length)) {
-      switchView('central');
-    }
-  }
-}
-
-function renderCentralScopeRibbons() {
-  const ribbons = document.querySelectorAll('[data-scope-ribbon]');
-  if (!ribbons.length) return;
-  const activeU = state.activeUser || { id: 'default', username: 'principal', display_name: 'Usuario principal' };
-  const usersOpts = (state.users || [activeU]).map(u => {
-    const sel = u.id === activeU.id ? 'selected' : '';
-    return `<option value="${escHtml(u.id)}" ${sel}>${escHtml(u.display_name || u.username)} (@${escHtml(u.username || u.id)})</option>`;
-  }).join('');
-
-  for (const bar of ribbons) {
-    bar.innerHTML = `
-      <div class="central-scope-bar-left">
-        <span class="status-dot loaded"></span>
-        <span>Espacio activo: <strong>${escHtml(activeU.display_name || activeU.username)}</strong> <code>@${escHtml(activeU.username || activeU.id)}</code></span>
-      </div>
-      <div class="central-scope-bar-right">
-        <label style="font-size:11.5px;color:var(--text-soft);">Cambiar usuario:</label>
-        <select class="clean-select scope-ribbon-select">${usersOpts}</select>
-      </div>`;
-    const rSel = bar.querySelector('.scope-ribbon-select');
-    if (rSel) {
-      rSel.onchange = (e) => switchUserContext(e.target.value, { stayOnCurrentView: true });
-    }
-  }
-}
-
-async function switchUserContext(targetUid, opts = {}) {
-  const stayOnCurrentView = opts.stayOnCurrentView !== false;
-  const targetView = opts.targetView || (stayOnCurrentView ? state.activeView : 'central');
-  const currentId = (state.activeUser && state.activeUser.id) || 'default';
-  if (targetUid && targetUid !== currentId) {
-    const r = await fetch('/api/users/switch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user_id: targetUid }),
-    });
-    if (!r.ok) return showToast('No se pudo cambiar de usuario', 'err');
-    const d = await r.json().catch(() => ({}));
-    const lbl = (d.active_user && (d.active_user.display_name || d.active_user.username)) || targetUid;
-    showToast(`Espacio cambiado a ${lbl}`, 'ok');
-    cancelActiveGeneration();
-    state.selectedModel = '';
-    state.activeProjectId = '';
-    state.currentConvId = null;
-    state.currentConvMeta = null;
-    state.messages = [];
-    state.projectConvsCache = {};
-    state.openProjectFolders = {};
-    if (state.notifEs) {
-      try { state.notifEs.close(); } catch (_) {}
-      state.notifEs = null;
-    }
-    connectNotificationStream();
-    await Promise.all([
-      loadUsers(),
-      refreshConfigOnly(),
-      loadProjects(),
-      loadConversations(),
-      loadHistory(),
-      loadCustomCommands(),
-      loadCustomCommandsAndSkills(),
-      loadSchedules(),
-      loadMcps(),
-      loadNodes(),
-      loadMemory(),
-      loadNotifications(),
-      loadPrivacy(),
-      loadManagedModels(),
-    ]);
-  }
-  if (targetView) {
-    if (targetView === 'project') {
-      state.activeProjectId = '';
-      if ($('projCreateCard')) $('projCreateCard').style.display = 'none';
-      if ($('projDetailArea')) $('projDetailArea').style.display = 'none';
-    }
-    switchView(targetView);
-  }
-  if (state.deviceRole !== 'node') {
-    loadCentralOverview();
-  }
-}
-
-async function loadCentralOverview() {
-  try {
-    const r = await fetch('/api/central/overview');
-    if (!r.ok) return;
-    const d = await r.json();
-    state.centralOverview = d;
-    if ($('centralVerTag') && d.server_version) {
-      $('centralVerTag').textContent = `v${d.server_version}`;
-    }
-    renderCentralDashboard(d);
-    syncCentralNavCounts();
-  } catch (_) {}
-}
-
-function renderCentralDashboard(d) {
-  if (!d) return;
-  const tot = d.totals || {};
-  const sch = d.schedules || {};
-  const mod = d.models || {};
-  const nds = d.nodes || {};
-
-  if ($('ckpiUsers')) $('ckpiUsers').textContent = String(tot.users || 1);
-  if ($('ckpiUsersSub')) {
-    const au = (d.users || []).find(u => u.id === d.active_user_id);
-    $('ckpiUsersSub').textContent = au ? `Activo: ${au.display_name || au.username}` : 'Espacios aislados';
-  }
-  if ($('ckpiTasks')) $('ckpiTasks').textContent = String(sch.total || 0);
-  if ($('ckpiTasksSub')) $('ckpiTasksSub').textContent = `${sch.global_total || 0} globales · ${sch.user_total || 0} por usuario`;
-  if ($('ckpiModels')) $('ckpiModels').textContent = `${mod.loaded || 0}/${mod.total || 0}`;
-  if ($('ckpiModelsSub')) {
-    const gpu = mod.gpu || {};
-    $('ckpiModelsSub').textContent = (gpu.vram_total_gb > 0 && gpu.vram_used_gb != null)
-      ? `VRAM ${gpu.vram_used_gb}/${gpu.vram_total_gb} GB`
-      : `Límite paralelo: ${mod.models_max || 1}`;
-  }
-  if ($('ckpiNodes')) $('ckpiNodes').textContent = `${nds.online || 0}/${nds.total || 0}`;
-  if ($('ckpiNodesSub')) $('ckpiNodesSub').textContent = nds.total ? `${nds.online || 0} online` : 'Sin nodos hijos';
-  if ($('ckpiContext')) $('ckpiContext').textContent = String((tot.conversations || 0) + (tot.projects || 0));
-  if ($('ckpiContextSub')) $('ckpiContextSub').textContent = `${tot.conversations || 0} chats · ${tot.projects || 0} proy · ${tot.memory_facts || 0} mem`;
-  if ($('ckpiStorage')) $('ckpiStorage').textContent = fmtBytesShort(tot.storage_bytes || 0);
-
-  if ($('cdeckUsers')) $('cdeckUsers').textContent = String(tot.users || 1);
-  if ($('cdeckTasks')) $('cdeckTasks').textContent = `${sch.total || 0} (${sch.global_total || 0} global)`;
-  if ($('cdeckMemory')) $('cdeckMemory').textContent = `${tot.memory_facts || 0} recuerdos`;
-  if ($('cdeckConvs')) $('cdeckConvs').textContent = `${tot.conversations || 0} chats`;
-  if ($('cdeckProjs')) $('cdeckProjs').textContent = `${tot.projects || 0} proyectos`;
-  if ($('cdeckModels')) $('cdeckModels').textContent = `${mod.loaded || 0}/${mod.total || 0}`;
-  if ($('cdeckNodes')) $('cdeckNodes').textContent = `${nds.online || 0}/${nds.total || 0}`;
-  if ($('cdeckData')) $('cdeckData').textContent = fmtBytesShort(tot.storage_bytes || 0);
-
-  const matrix = $('centralUsersMatrix');
-  if (!matrix) return;
-  matrix.innerHTML = '';
-  for (const u of (d.users || [])) {
-    const isAct = u.id === d.active_user_id;
-    const st = u.stats || {};
-    const nf = u.notifications || {};
-    const initials = String(u.display_name || u.username || 'U').trim().slice(0, 2);
-    const row = document.createElement('div');
-    row.className = `cmatrix-row ${isAct ? 'is-active' : ''}`;
-    row.innerHTML = `
-      <div class="cmatrix-top">
-        <div class="cmatrix-ident">
-          <div class="user-avatar">${escHtml(initials)}</div>
-          <div>
-            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-              <strong>${escHtml(u.display_name || u.username)}</strong>
-              <span class="tool-badge">@${escHtml(u.username || u.id)}</span>
-              <span class="tag-soft ${u.role === 'admin' ? 'ok' : ''}">${u.role === 'admin' ? 'Admin' : 'Miembro'}</span>
-              ${isAct ? '<span class="tag-soft ok">Activo</span>' : ''}
-            </div>
-          </div>
-        </div>
-        <div class="cmatrix-notifs">
-          <span class="tag-soft ${nf.browser_push_enabled ? 'ok' : ''}" title="Avisos en la Web UI">App ${nf.browser_push_enabled ? 'ON' : 'OFF'}</span>
-          <span class="tag-soft ${nf.telegram_enabled ? 'ok' : ''}" title="Bot de Telegram del usuario">TG ${nf.telegram_enabled ? 'ON' : 'OFF'}</span>
-          <span class="tag-soft ${nf.discord_enabled ? 'ok' : ''}" title="Webhook de Discord del usuario">Discord ${nf.discord_enabled ? 'ON' : 'OFF'}</span>
-        </div>
-      </div>
-      <div class="cmatrix-actions">
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="scheduled">Tareas <strong>${st.schedules || 0}</strong></button>
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="notifications">Notificaciones</button>
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="memory">Memorias <strong>${st.memory_facts || 0}</strong></button>
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="conversations">Chats <strong>${st.conversations || 0}</strong></button>
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="project">Proyectos <strong>${st.projects || 0}</strong></button>
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="nodes">Nodos <strong>${st.nodes || 0}</strong></button>
-        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="privacy">Datos <strong>${fmtBytesShort(st.storage_bytes || 0)}</strong></button>
-      </div>`;
-    for (const jbtn of row.querySelectorAll('.cmatrix-jump')) {
-      jbtn.onclick = () => switchUserContext(jbtn.dataset.u, { targetView: jbtn.dataset.v });
-    }
-    matrix.appendChild(row);
-  }
-}
-
-function renderProjectsOverview() {
-  const area = $('projOverviewArea');
-  const grid = $('projOverviewGrid');
-  if (!area || !grid) return;
-  $('projViewTitle').textContent = 'Proyectos';
-  $('projViewSub').textContent = 'Gestiona los proyectos aislados del usuario activo, sus instrucciones y sus documentos RAG.';
-  $('projCreateCard').style.display = 'none';
-  $('projDetailArea').style.display = 'none';
-  area.style.display = 'block';
-
-  const actBox = $('projViewActions');
-  if (actBox) {
-    actBox.innerHTML = '';
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn btn-primary';
-    addBtn.textContent = '+ Nuevo proyecto';
-    addBtn.onclick = () => showNewProjectForm();
-    actBox.appendChild(addBtn);
-  }
-
-  grid.innerHTML = '';
-  const projs = state.projects || [];
-  if (!projs.length) {
-    grid.innerHTML = '<div class="card" style="grid-column:1/-1;color:var(--muted);font-size:13px;">Este usuario aún no tiene proyectos. Pulsa <strong>+ Nuevo proyecto</strong> para crear uno.</div>';
-    return;
-  }
-  for (const p of projs) {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'proj-overview-card';
-    card.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
-        <span style="display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;">
-          <span class="proj-dot" style="width:10px;height:10px;background:${escHtml(p.color || '#6ea8fe')}"></span>
-          <span>${escHtml(p.name)}</span>
-        </span>
-        <span class="tag-soft">${p.conversation_count || 0} chats</span>
-      </div>
-      <div style="font-size:12px;color:var(--text-soft);line-height:1.45;">${escHtml(p.description || p.instructions || 'Sin descripción')}</div>`;
-    card.onclick = () => openProjectWorkspace(p.id);
-    grid.appendChild(card);
-  }
-}
-
-function renderConversationsManager() {
-  const list = $('convMgrList');
-  if (!list) return;
-  const projFilter = $('convMgrProjectFilter');
-  if (projFilter) {
-    const prev = projFilter.value || 'all';
-    const opts = [
-      '<option value="all">Todos los proyectos</option>',
-      '<option value="none">Sin proyecto</option>',
-      ...(state.projects || []).map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`),
-    ];
-    projFilter.innerHTML = opts.join('');
-    if ([...projFilter.options].some(o => o.value === prev)) projFilter.value = prev;
-  }
-  const q = ($('convMgrSearch')?.value || '').trim().toLowerCase();
-  const pf = projFilter ? projFilter.value : 'all';
-  list.innerHTML = '';
-
-  if (state.convMgrTab === 'reports') {
-    const reps = (state.history || []).filter(r => !q || String(r.topic || '').toLowerCase().includes(q));
-    if (!reps.length) {
-      list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay informes Deep Research para este usuario.</div>';
-      return;
-    }
-    for (const r of reps) {
-      const row = document.createElement('div');
-      row.className = 'item-card';
-      row.innerHTML = `
-        <div class="item-top">
-          <div>
-            <div style="font-size:14px;font-weight:600;">${escHtml(r.topic || 'Informe')}</div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${escHtml(r.created_at || '')} · Rigor ${r.rigor_level || 3}/5 · ${escHtml(r.depth || 'standard')}</div>
-          </div>
-          <div class="item-actions">
-            <button type="button" class="btn btn-sm btn-primary cm-open-rep">Abrir informe</button>
-          </div>
-        </div>`;
-      row.querySelector('.cm-open-rep').onclick = () => openReport(r.id);
-      list.appendChild(row);
-    }
-    return;
-  }
-
-  const projById = {};
-  for (const p of (state.projects || [])) projById[p.id] = p;
-  const convs = (state.conversations || []).filter(c => {
-    if (pf === 'none' && c.project_id) return false;
-    if (pf !== 'all' && pf !== 'none' && c.project_id !== pf) return false;
-    if (q && !String(c.title || '').toLowerCase().includes(q)) return false;
-    return true;
-  });
-  if (!convs.length) {
-    list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay conversaciones que coincidan con este filtro.</div>';
-    return;
-  }
-  for (const c of convs) {
-    const proj = c.project_id ? projById[c.project_id] : null;
-    const row = document.createElement('div');
-    row.className = 'item-card';
-    row.innerHTML = `
-      <div class="item-top">
-        <div>
-          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span>${escHtml(c.title || 'Sin título')}</span>
-            ${proj ? `<span class="tag-soft" style="border-left:3px solid ${escHtml(proj.color || '#6ea8fe')};">${escHtml(proj.name)}</span>` : ''}
-          </div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${c.message_count || 0} mensajes · Actualizada: ${escHtml(c.updated_at || c.created_at || '')}</div>
-        </div>
-        <div class="item-actions">
-          <button type="button" class="btn btn-sm btn-primary cm-open-btn">Abrir en chat</button>
-          <button type="button" class="btn btn-sm btn-danger cm-del-btn">${ICONS.trash}</button>
-        </div>
-      </div>`;
-    row.querySelector('.cm-open-btn').onclick = () => openConversation(c.id);
-    row.querySelector('.cm-del-btn').onclick = async () => {
-      if (!await uiConfirm(`¿Eliminar la conversación «${c.title || 'Sin título'}»?`, { title: 'Eliminar conversación', confirmLabel: 'Eliminar', danger: true })) return;
-      await fetch(`/api/conversations/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
-      await loadConversations();
-      renderConversationsManager();
-      syncCentralNavCounts();
-      showToast('Conversación eliminada');
-    };
-    list.appendChild(row);
-  }
-}
-
-// Central Server Console bindings
-if ($('centralGlobalUserSelect')) {
-  $('centralGlobalUserSelect').onchange = (e) => switchUserContext(e.target.value, { stayOnCurrentView: true });
-}
-if ($('centralQuickAddUserBtn')) {
-  $('centralQuickAddUserBtn').onclick = () => {
-    switchView('account');
-    const det = $('createUserDisclosure');
-    if (det) det.open = true;
-    $('newUserUsername')?.focus();
-  };
-}
-if ($('cdNewGlobalTaskBtn')) {
-  $('cdNewGlobalTaskBtn').onclick = () => {
-    switchView('scheduled');
-    if ($('schedTargetUser')) {
-      $('schedTargetUser').value = '';
-      $('schedTargetUser').dataset.touched = '1';
-      syncSchedOfflineFields();
-    }
-    $('schedTitle')?.focus();
-  };
-}
-if ($('cdNewUserBtn')) {
-  $('cdNewUserBtn').onclick = () => {
-    switchView('account');
-    const det = $('createUserDisclosure');
-    if (det) det.open = true;
-    $('newUserUsername')?.focus();
-  };
-}
-if ($('cdSyncNodesBtn')) {
-  $('cdSyncNodesBtn').onclick = async () => {
-    await fetch('/api/nodes/sync-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-    showToast('Sincronización de nodos lanzada', 'ok');
-    loadCentralOverview();
-    loadNodes();
-  };
-}
-if ($('cdOpenChatBtn')) {
-  $('cdOpenChatBtn').onclick = () => resetToEmptyState({ keepProject: false });
-}
-for (const jb of document.querySelectorAll('.central-kpi-card[data-jump-view], .central-deck-card[data-jump-view], .card button[data-jump-view]')) {
-  jb.onclick = () => {
-    const v = jb.dataset.jumpView;
-    if (v === 'project') state.activeProjectId = '';
-    if (v) switchView(v);
-  };
-}
-if ($('convMgrNewChatBtn')) $('convMgrNewChatBtn').onclick = () => resetToEmptyState({ keepProject: false });
-if ($('convMgrSearch')) $('convMgrSearch').addEventListener('input', () => renderConversationsManager());
-if ($('convMgrProjectFilter')) $('convMgrProjectFilter').addEventListener('change', () => renderConversationsManager());
-if ($('convMgrTabSeg')) {
-  for (const b of $('convMgrTabSeg').querySelectorAll('button')) {
-    b.onclick = () => {
-      state.convMgrTab = b.dataset.tab || 'convs';
-      for (const x of $('convMgrTabSeg').querySelectorAll('button')) x.classList.toggle('active', x === b);
-      renderConversationsManager();
-    };
-  }
-}
-
-syncChatOptsUI();
-applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');
-init();

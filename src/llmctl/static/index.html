@@ -33,6 +33,10 @@
       </div>
       <div class="login-err" id="loginError"></div>
       <div class="field">
+        <label for="loginUsername">Usuario (opcional · vacío = principal / Homelab)</label>
+        <input class="clean-input" type="text" id="loginUsername" autocomplete="username" placeholder="ej: principal, ana..." />
+      </div>
+      <div class="field">
         <label for="loginPassword">Contraseña</label>
         <input class="clean-input" type="password" id="loginPassword" autocomplete="current-password" placeholder="Introduce tu contraseña..." required />
       </div>
@@ -384,9 +388,12 @@
             <button type="button" class="btn btn-primary" id="cdNewGlobalTaskBtn">+ Nueva tarea global</button>
             <button type="button" class="btn" id="cdNewUserBtn">+ Nuevo usuario</button>
             <button type="button" class="btn" id="cdSyncNodesBtn">Sincronizar nodos</button>
+            <button type="button" class="btn" id="cdFullBackupBtn" title="Descargar backup completo de todos los usuarios, tareas globales y modelos">Backup servidor</button>
             <button type="button" class="btn" id="cdOpenChatBtn">Abrir Chat</button>
           </div>
         </div>
+
+        <div id="centralAlertsBox" class="central-alerts-stack" style="display:none;"></div>
 
         <div class="central-kpi-grid" id="centralKpiGrid">
           <button type="button" class="central-kpi-card" data-jump-view="account">
@@ -587,6 +594,22 @@
               </div>
             </div>
           </details>
+        </div>
+
+        <div class="card" id="nodeTokensCard" style="display:none;">
+          <div class="card-title">
+            <span>Tokens revocables para nodos secundarios</span>
+            <span class="tag-soft">Autenticación por usuario</span>
+          </div>
+          <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted);line-height:1.45;">
+            Genera un token dedicado para cada equipo secundario del usuario activo. Cada token queda bloqueado a su propio espacio aislado y puede revocarse en cualquier momento sin afectar a otros dispositivos.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+            <input class="clean-input" id="nodeTokenLabelInput" style="flex:1;min-width:190px;" placeholder="Etiqueta del dispositivo (ej: portátil-trabajo)" />
+            <button type="button" class="btn btn-primary" id="createNodeTokenBtn">Generar token de nodo</button>
+          </div>
+          <div id="nodeTokenRevealBox" class="token-reveal-box" style="display:none;"></div>
+          <div id="nodeTokensList" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
       </div>
     </section>
@@ -1331,6 +1354,7 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" id="exportDataBtn">Exportar mis datos (.zip)</button>
+            <button type="button" class="btn" id="privCentralBackupBtn" style="display:none;" title="Descarga todas las bóvedas de usuarios, tareas globales y models.ini">Backup completo del servidor (.zip)</button>
             <button type="button" class="btn" id="importDataBtn">Importar copia (.zip)</button>
             <input type="file" id="importDataInput" accept=".zip" style="display:none" />
           </div>

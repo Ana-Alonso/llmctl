@@ -1231,6 +1231,12 @@ def delete_project(
         return False
     if deleted:
         with contextlib.suppress(Exception):
+            from llmctl.privacy import record_tombstone
+
+            record_tombstone(config, "projects", pid)
+            for cid in conv_ids:
+                record_tombstone(config, "conversations", cid)
+        with contextlib.suppress(Exception):
             from llmctl.rag import delete_project_chunks
 
             delete_project_chunks(config, pid)
@@ -1546,6 +1552,10 @@ def delete_web_conversation(config: AppConfig, conv_id: str) -> bool:
     except (sqlite3.Error, OSError):
         return False
     if deleted:
+        with contextlib.suppress(Exception):
+            from llmctl.privacy import record_tombstone
+
+            record_tombstone(config, "conversations", cid)
         with contextlib.suppress(Exception):
             from llmctl.rag import delete_source_chunks
 

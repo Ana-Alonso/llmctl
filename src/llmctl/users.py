@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -21,7 +24,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.config import (
+    AppConfig,
+    _restrict_file_permissions,
+    hash_web_password,
+    verify_web_password,
+)
 
 DEFAULT_USER_ID = "default"
 _SAFE_USER_RE = re.compile(r"[^a-z0-9_-]+")
@@ -126,6 +134,48 @@ class NodeSharingPolicy:
 
 
 @dataclass
+class NodeTokenRecord:
+    """Revocable per-node bearer token bound strictly to one user (stored as SHA-256 hash)."""
+
+    id: str
+    label: str
+    token_hash: str
+    prefix: str
+    created_at: str = ""
+    last_used_at: str = ""
+
+    def to_storage_dict(self) -> dict[str, str]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "token_hash": self.token_hash,
+            "prefix": self.prefix,
+            "created_at": self.created_at,
+            "last_used_at": self.last_used_at,
+        }
+
+    def to_public_dict(self) -> dict[str, str]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "prefix": self.prefix,
+            "created_at": self.created_at,
+            "last_used_at": self.last_used_at,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> NodeTokenRecord:
+        return cls(
+            id=str(raw.get("id") or f"nt_{uuid.uuid4().hex[:8]}"),
+            label=str(raw.get("label") or "Nodo").strip()[:80],
+            token_hash=str(raw.get("token_hash") or "").strip(),
+            prefix=str(raw.get("prefix") or "").strip()[:24],
+            created_at=str(raw.get("created_at") or ""),
+            last_used_at=str(raw.get("last_used_at") or ""),
+        )
+
+
+@dataclass
 class UserAccount:
     """An isolated user account on a centralized llmctl server."""
 
@@ -135,8 +185,11 @@ class UserAccount:
     role: str = "member"  # "admin" | "member" | "node"
     created_at: str = ""
     node_sharing: NodeSharingPolicy = field(default_factory=NodeSharingPolicy)
+    password_hash: str = ""
+    node_tokens: list[NodeTokenRecord] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
+        """Public API representation (never exposes password or token hashes)."""
         return {
             "id": self.id,
             "username": self.username,
@@ -144,6 +197,21 @@ class UserAccount:
             "role": self.role,
             "created_at": self.created_at,
             "node_sharing": self.node_sharing.to_dict(),
+            "has_password": bool(self.password_hash),
+            "node_tokens": [t.to_public_dict() for t in self.node_tokens],
+        }
+
+    def to_storage_dict(self) -> dict[str, Any]:
+        """Disk persistence representation saved under owner-only `0600` permissions."""
+        return {
+            "id": self.id,
+            "username": self.username,
+            "display_name": self.display_name,
+            "role": self.role,
+            "created_at": self.created_at,
+            "node_sharing": self.node_sharing.to_dict(),
+            "password_hash": self.password_hash,
+            "node_tokens": [t.to_storage_dict() for t in self.node_tokens],
         }
 
     @classmethod
@@ -154,6 +222,12 @@ class UserAccount:
             role = "member"
         uname = str(raw.get("username") or uid).strip()
         dname = str(raw.get("display_name") or uname).strip()
+        raw_tokens = raw.get("node_tokens")
+        tokens = [
+            NodeTokenRecord.from_dict(item)
+            for item in (raw_tokens if isinstance(raw_tokens, list) else [])
+            if isinstance(item, dict) and str(item.get("token_hash") or "").strip()
+        ]
         return cls(
             id=uid,
             username=uname,
@@ -161,6 +235,8 @@ class UserAccount:
             role=role,
             created_at=str(raw.get("created_at") or ""),
             node_sharing=NodeSharingPolicy.from_dict(raw.get("node_sharing")),
+            password_hash=str(raw.get("password_hash") or "").strip(),
+            node_tokens=tokens,
         )
 
 
@@ -244,7 +320,7 @@ def _save_users(
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(
         json.dumps(
-            {"active_user_id": eff_active, "users": [u.to_dict() for u in users]},
+            {"active_user_id": eff_active, "users": [u.to_storage_dict() for u in users]},
             indent=2,
             ensure_ascii=False,
         )
@@ -587,6 +663,110 @@ def user_shared_space_roots(base_config: AppConfig, user_id: str | None) -> list
             seen.add(key)
             roots.append(p)
     return roots
+
+
+def _hash_node_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def set_user_password(base_config: AppConfig, user_id: str, password: str) -> UserAccount:
+    """Set or clear a per-user password (PBKDF2-SHA256) in `users.json`."""
+    uid = resolve_active_user_id(base_config, user_id)
+    users = list_users(base_config)
+    target = next((u for u in users if u.id == uid), None)
+    if target is None:
+        raise ValueError("Usuario no encontrado.")
+    clean_pw = password.strip()
+    if clean_pw and len(clean_pw) < 4:
+        raise ValueError("La contraseña debe tener al menos 4 caracteres.")
+    target.password_hash = hash_web_password(clean_pw) if clean_pw else ""
+    _save_users(base_config, users)
+    return target
+
+
+def any_user_has_password(base_config: AppConfig) -> bool:
+    """Return True if at least one registered user has a per-user password configured."""
+    return any(bool(u.password_hash) for u in list_users(base_config))
+
+
+def authenticate_user_credentials(
+    base_config: AppConfig,
+    username: str,
+    password: str,
+) -> UserAccount | None:
+    """Verify per-user credentials (falling back to global Homelab hash for `default`)."""
+    clean_pw = password or ""
+    if not clean_pw:
+        return None
+    clean_user = (username or "").strip()
+    target = (
+        get_user(base_config, clean_user) if clean_user else get_user(base_config, DEFAULT_USER_ID)
+    )
+    if target is None:
+        return None
+    if target.password_hash:
+        return target if verify_web_password(clean_pw, target.password_hash) else None
+    if target.id == DEFAULT_USER_ID and base_config.homelab_password_hash:
+        return target if verify_web_password(clean_pw, base_config.homelab_password_hash) else None
+    return None
+
+
+def create_user_node_token(
+    base_config: AppConfig,
+    user_id: str,
+    *,
+    label: str = "Nodo",
+) -> tuple[dict[str, str], str]:
+    """Generate a revocable bearer token scoped strictly to *user_id* (returns `(meta, raw)`)."""
+    uid = resolve_active_user_id(base_config, user_id)
+    users = list_users(base_config)
+    target = next((u for u in users if u.id == uid), None)
+    if target is None:
+        raise ValueError("Usuario no encontrado.")
+    clean_label = (label or "").strip()[:80] or "Nodo"
+    raw_token = f"llmctl_nt_{secrets.token_urlsafe(24)}"
+    rec = NodeTokenRecord(
+        id=f"nt_{uuid.uuid4().hex[:8]}",
+        label=clean_label,
+        token_hash=_hash_node_token(raw_token),
+        prefix=raw_token[:16],
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    target.node_tokens.append(rec)
+    _save_users(base_config, users)
+    return rec.to_public_dict(), raw_token
+
+
+def revoke_user_node_token(base_config: AppConfig, user_id: str, token_id: str) -> bool:
+    """Revoke a per-node token belonging to *user_id*."""
+    uid = resolve_active_user_id(base_config, user_id)
+    users = list_users(base_config)
+    target = next((u for u in users if u.id == uid), None)
+    if target is None:
+        return False
+    before = len(target.node_tokens)
+    target.node_tokens = [t for t in target.node_tokens if t.id != token_id]
+    if len(target.node_tokens) == before:
+        return False
+    _save_users(base_config, users)
+    return True
+
+
+def authenticate_node_token(base_config: AppConfig, raw_token: str) -> str | None:
+    """Validate a revocable per-node bearer token and return its bound `user_id` or `None`."""
+    clean = (raw_token or "").strip()
+    if not clean or not clean.startswith("llmctl_nt_"):
+        return None
+    cand_hash = _hash_node_token(clean)
+    users = list_users(base_config)
+    for usr in users:
+        for tok in usr.node_tokens:
+            if tok.token_hash and hmac.compare_digest(cand_hash, tok.token_hash):
+                tok.last_used_at = datetime.now(UTC).isoformat(timespec="seconds")
+                with contextlib.suppress(OSError):
+                    _save_users(base_config, users)
+                return usr.id
+    return None
 
 
 def config_for_user(base_config: AppConfig, user_id: str | None) -> AppConfig:

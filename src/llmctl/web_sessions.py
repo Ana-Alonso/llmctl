@@ -18,7 +18,8 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
-    expires_at REAL NOT NULL
+    expires_at REAL NOT NULL,
+    user_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_web_sessions_exp ON web_sessions (expires_at);
 """
@@ -41,6 +42,9 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     try:
         conn.execute("PRAGMA secure_delete = ON")
         conn.executescript(_SCHEMA)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(web_sessions)").fetchall()}
+        if "user_id" not in cols:
+            conn.execute("ALTER TABLE web_sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
         if is_new and os.name != "nt":
             with contextlib.suppress(OSError):
                 os.chmod(db_path, 0o600)
@@ -50,44 +54,53 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
         conn.close()
 
 
-def create_persistent_session(config: AppConfig, *, ttl_seconds: float = 7 * 86400.0) -> str:
+def create_persistent_session(
+    config: AppConfig, *, ttl_seconds: float = 7 * 86400.0, user_id: str = ""
+) -> str:
     """Create a random session token, store only its SHA-256 hash in SQLite, and return it."""
     token = secrets.token_urlsafe(32)
     now = time.time()
     exp = now + max(60.0, float(ttl_seconds))
     thash = _hash_token(token)
+    uid = user_id.strip()
     with _connect(sessions_db_path(config)) as conn:
         conn.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (now,))
         conn.execute(
-            "INSERT OR REPLACE INTO web_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)",  # noqa: E501
-            (thash, now, exp),
+            "INSERT OR REPLACE INTO web_sessions (token_hash, created_at, expires_at, user_id) "
+            "VALUES (?, ?, ?, ?)",
+            (thash, now, exp, uid),
         )
     return token
 
 
-def validate_persistent_session(config: AppConfig, token: str) -> bool:
-    """Return True if *token* matches a non-expired persistent session in SQLite."""
+def get_persistent_session_user_id(config: AppConfig, token: str) -> str | None:
+    """Return bound `user_id` (`''` for global session) if valid/unexpired, else `None`."""
     clean = token.strip()
     if not clean:
-        return False
+        return None
     db_path = sessions_db_path(config)
     if not db_path.is_file():
-        return False
+        return None
     now = time.time()
     thash = _hash_token(clean)
     try:
         with _connect(db_path) as conn:
             row = conn.execute(
-                "SELECT expires_at FROM web_sessions WHERE token_hash = ?", (thash,)
+                "SELECT expires_at, user_id FROM web_sessions WHERE token_hash = ?", (thash,)
             ).fetchone()
             if not row:
-                return False
+                return None
             if float(row[0]) <= now:
                 conn.execute("DELETE FROM web_sessions WHERE token_hash = ?", (thash,))
-                return False
-            return True
+                return None
+            return str(row[1] or "")
     except (sqlite3.Error, OSError):
-        return False
+        return None
+
+
+def validate_persistent_session(config: AppConfig, token: str) -> bool:
+    """Return True if *token* matches a non-expired persistent session in SQLite."""
+    return get_persistent_session_user_id(config, token) is not None
 
 
 def revoke_persistent_session(config: AppConfig, token: str) -> bool:
@@ -122,16 +135,17 @@ def list_persistent_sessions(
         with _connect(db_path) as conn:
             conn.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (now,))
             rows = conn.execute(
-                "SELECT token_hash, created_at, expires_at FROM web_sessions "
+                "SELECT token_hash, created_at, expires_at, user_id FROM web_sessions "
                 "ORDER BY created_at DESC"
             ).fetchall()
-            for thash, created_at, expires_at in rows:
+            for thash, created_at, expires_at, uid in rows:
                 s_hash = str(thash)
                 out.append(
                     {
                         "id_prefix": s_hash[:8],
                         "created_at": float(created_at),
                         "expires_at": float(expires_at),
+                        "user_id": str(uid or ""),
                         "is_current": bool(cur_hash and s_hash == cur_hash),
                     }
                 )

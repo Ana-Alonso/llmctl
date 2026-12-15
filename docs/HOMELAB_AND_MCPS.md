@@ -146,3 +146,21 @@ llmctl push --check-only ./ruta/modelo.gguf usuario@servidor
    # (O directamente con la IP de red local/Tailscale de tu nodo: http://<ip-nodo>:8081)
    ```
 3. **Listo**: cuando el portátil esté encendido y enlazado, sus modelos aparecerán automáticamente en el selector de la Web UI y del CLI como `alias@portatil`. La inferencia ocurre en la GPU de tu portátil, mientras todo el historial, memoria, proyectos y MCPs permanecen en tu servidor. Si apagas el portátil, el servidor sigue funcionando con normalidad con sus propios modelos.
+
+---
+
+## 8. Consola del Servidor Central, Multiusuario y Tareas Globales
+
+En los dispositivos que actúan como **servidor central** (sin estar vinculados como nodo secundario), la Web UI activa automáticamente la **Consola del Servidor Central**:
+
+- **Navegación directa en 1 clic:** Panel central (KPIs, alertas operativas y matriz por usuario), **Usuarios**, **Tareas**, **Notificaciones**, **Memorias**, **Proyectos**, **Conversaciones**, **Modelos**, **Nodos**, **Diagnósticos** y **Datos** (además de **Conectores MCP** y **Chat e IA**).
+- **Seguridad multiusuario:**
+  - Puedes asignar una **contraseña propia** a cada usuario desde **Usuarios → Clave** (`PUT /api/users/<id>/password`). Las sesiones quedan ligadas al usuario autenticado: los usuarios con rol `member` no pueden cambiar ni consultar el espacio de otros usuarios.
+  - Genera **tokens revocables por nodo** (`llmctl_nt_...`) desde **Usuarios → Tokens revocables para nodos secundarios**. Cada token queda bloqueado exclusivamente al usuario propietario para `/api/nodes/register` y `/api/nodes/sync/bundle`.
+- **Tareas programadas globales vs por usuario:**
+  - **Sin usuario asignado** (`--global` / `Sin usuario` en la Web UI): se guarda en `global_schedules.db`, se ejecuta en el servidor central y en **todos los nodos habilitados**, y notifica a todos los usuarios por sus propios canales.
+  - **Con usuario asignado** (`--user <usuario>`): se ejecuta solo en el espacio aislado de ese usuario y notifica únicamente a sus canales (Web UI, Telegram y Discord).
+  - Desde el botón **Editar** de cualquier tarea puedes **reasignarla** entre `Global` y un usuario concreto conservando su historial.
+- **Sincronización con borrados (*tombstones*) y backup completo:**
+  - Los borrados de conversaciones, proyectos, recuerdos y tareas se registran en `tombstones.json` para propagarse en la sincronización central ↔ nodo sin reaparecer.
+  - Los administradores pueden descargar un **backup completo del servidor** (`GET /api/central/backup`) que incluye todas las bóvedas de usuarios, las tareas globales y `models.ini`.

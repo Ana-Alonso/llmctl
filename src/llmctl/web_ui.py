@@ -163,9 +163,11 @@ from llmctl.notifications import (
 )
 from llmctl.presets import PresetDuplicateError, ensure_ini
 from llmctl.privacy import (
+    export_full_central_backup_zip,
     export_user_data_zip,
     get_data_inventory,
     import_user_data_zip,
+    load_synced_central_global_schedules,
     purge_user_data,
 )
 from llmctl.research import (
@@ -192,6 +194,7 @@ from llmctl.scheduler import (
     global_schedules_db_path,
     list_scheduled_runs,
     list_scheduled_tasks,
+    reassign_scheduled_task,
     rename_node_slug_in_schedules,
     save_clock_settings,
     schedules_db_path,
@@ -247,17 +250,24 @@ from llmctl.user_context import (
 from llmctl.users import (
     VALID_SHARED_SCOPES,
     add_user_shared_space,
+    any_user_has_password,
+    authenticate_node_token,
+    authenticate_user_credentials,
     config_for_user,
     create_user,
+    create_user_node_token,
     delete_user,
     delete_user_shared_space,
     get_user,
     list_users,
     rename_user,
     resolve_active_user_id,
+    revoke_user_node_token,
+    set_user_password,
     update_user_sharing_policy,
     user_shared_space_roots,
 )
+from llmctl.web_central import build_central_overview_payload
 from llmctl.web_models import (
     add_preset_from_web,
     collect_system_health,
@@ -277,10 +287,10 @@ from llmctl.web_search import RIGOR_PROFILES
 from llmctl.web_sessions import (
     LoginRateLimiter,
     create_persistent_session,
+    get_persistent_session_user_id,
     list_persistent_sessions,
     revoke_other_persistent_sessions,
     revoke_persistent_session,
-    validate_persistent_session,
 )
 from llmctl.web_spa import FAVICON_SVG, SPA_CSS, SPA_HTML, SPA_JS
 
@@ -479,7 +489,7 @@ class WebUIState:
             str, tuple[str, ResearchPlan, list[ResearchSource], list[Attachment]]
         ] = OrderedDict()
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
-        self._sessions: dict[str, float] = {}
+        self._sessions: dict[str, tuple[float, str]] = {}
         self._model_vram_gb: dict[str, float] = {}
         self.login_limiter = LoginRateLimiter()
 
@@ -516,35 +526,45 @@ class WebUIState:
             return dict(self._model_vram_gb)
 
     def login_required(self) -> bool:
-        return bool(self.config.homelab_require_login and self.config.homelab_password_hash)
+        return bool(
+            (self.config.homelab_require_login and self.config.homelab_password_hash)
+            or any_user_has_password(self.config)
+        )
 
-    def create_session(self, *, ttl_seconds: float = 7 * 86400.0) -> str:
-        tok = create_persistent_session(self.config, ttl_seconds=ttl_seconds)
+    def create_session(self, *, ttl_seconds: float = 7 * 86400.0, user_id: str = "") -> str:
+        uid = user_id.strip()
+        tok = create_persistent_session(self.config, ttl_seconds=ttl_seconds, user_id=uid)
         now = time.time()
         with self._lock:
-            expired = [k for k, exp in self._sessions.items() if exp <= now]
+            expired = [k for k, (exp, _u) in self._sessions.items() if exp <= now]
             for k in expired:
                 self._sessions.pop(k, None)
-            self._sessions[tok] = now + ttl_seconds
+            self._sessions[tok] = (now + ttl_seconds, uid)
         return tok
 
-    def validate_session(self, tok: str) -> bool:
+    def session_user_id(self, tok: str) -> str | None:
+        """Return bound `user_id` (`''` for legacy global session) if valid, else `None`."""
         clean = tok.strip()
         if not clean:
-            return False
+            return None
         now = time.time()
         with self._lock:
-            exp = self._sessions.get(clean)
-            if exp is not None:
+            entry = self._sessions.get(clean)
+            if entry is not None:
+                exp, uid = entry
                 if exp <= now:
                     self._sessions.pop(clean, None)
-                    return False
-                return True
-        if validate_persistent_session(self.config, clean):
+                    return None
+                return uid
+        persisted_uid = get_persistent_session_user_id(self.config, clean)
+        if persisted_uid is not None:
             with self._lock:
-                self._sessions[clean] = now + 3600.0
-            return True
-        return False
+                self._sessions[clean] = (now + 3600.0, persisted_uid)
+            return persisted_uid
+        return None
+
+    def validate_session(self, tok: str) -> bool:
+        return self.session_user_id(tok) is not None
 
     def revoke_session(self, tok: str) -> None:
         clean = tok.strip()
@@ -649,7 +669,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             data: bytes,
             content_type: str,
             *,
-            extra_headers: dict[str, str] | None = None,
+            extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
         ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -657,7 +677,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             if extra_headers:
-                for k, v in extra_headers.items():
+                pairs = extra_headers.items() if isinstance(extra_headers, dict) else extra_headers
+                for k, v in pairs:
                     safe_k = str(k).replace("\r", "").replace("\n", "")
                     safe_v = str(v).replace("\r", "").replace("\n", "")
                     self.send_header(safe_k, safe_v)
@@ -665,7 +686,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def _send_json(
-            self, status: int, payload: Any, *, extra_headers: dict[str, str] | None = None
+            self,
+            status: int,
+            payload: Any,
+            *,
+            extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
         ) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(
@@ -688,9 +713,46 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return urllib.parse.unquote(st[len("llmctl_user=") :].strip())
             return ""
 
+        def _authenticated_identity(self) -> tuple[bool, str | None, str]:
+            """Return `(is_authed, bound_user_id, kind)` with per-user & node-token checks."""
+            sess_uid = state.session_user_id(self._extract_session_cookie())
+            if sess_uid is not None:
+                return True, (sess_uid or None), "session"
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                candidate = auth[7:].strip()
+                nt_uid = authenticate_node_token(state.config, candidate)
+                if nt_uid is not None:
+                    return True, nt_uid, "node_token"
+                if state.config.api_key and hmac.compare_digest(candidate, state.config.api_key):
+                    return True, None, "api_key"
+            if not state.login_required():
+                return True, None, "none"
+            return False, None, "none"
+
+        def _locked_user_id(self) -> str | None:
+            """Return non-overrideable `user_id` when bound to a node token or non-admin session."""
+            ok, bound_uid, kind = self._authenticated_identity()
+            if not ok or not bound_uid:
+                return None
+            if kind == "node_token":
+                return resolve_active_user_id(state.config, bound_uid)
+            if kind == "session":
+                bound_u = get_user(state.config, bound_uid)
+                if bound_u is not None and bound_u.role != "admin":
+                    return bound_u.id
+            return None
+
         def _active_user_id(self) -> str:
+            locked = self._locked_user_id()
+            if locked is not None:
+                return locked
             hdr_uid = (self.headers.get("X-LLMCTL-User") or "").strip()
             raw_uid = hdr_uid or self._extract_user_cookie()
+            if not raw_uid:
+                _ok, bound_uid, kind = self._authenticated_identity()
+                if kind == "session" and bound_uid:
+                    raw_uid = bound_uid
             return resolve_active_user_id(state.config, raw_uid)
 
         def _user_config(self) -> AppConfig:
@@ -747,16 +809,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             publish_live_event(event_name, user_id=self._active_user_id(), **fields)
 
         def _is_authenticated(self) -> bool:
-            if not state.login_required():
-                return True
-            if state.validate_session(self._extract_session_cookie()):
-                return True
-            auth = (self.headers.get("Authorization") or "").strip()
-            if auth.lower().startswith("bearer ") and state.config.api_key:
-                candidate = auth[7:].strip()
-                if hmac.compare_digest(candidate, state.config.api_key):
-                    return True
-            return False
+            ok, _uid, _kind = self._authenticated_identity()
+            return ok
 
         def _require_auth(self, path: str) -> bool:
             if not state.login_required():
@@ -989,6 +1043,31 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 publish_live_event("users_updated", user_id=renamed_u.id)
                 self._send_json(HTTPStatus.OK, {"ok": True, "user": renamed_u.to_dict()})
                 return
+            m_user_pw = re.match(r"^/api/users/([A-Za-z0-9_-]+)/password$", path)
+            if m_user_pw:
+                target_uid = resolve_active_user_id(state.config, m_user_pw.group(1))
+                active_uid = self._active_user_id()
+                active_u = get_user(state.config, active_uid)
+                if target_uid != active_uid and active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {
+                            "error": (
+                                "Solo un administrador puede cambiar la contraseña de otro usuario."
+                            )
+                        },
+                    )
+                    return
+                try:
+                    updated_u = set_user_password(
+                        state.config, target_uid, str(body.get("password") or "")
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("users_updated", user_id=updated_u.id)
+                self._send_json(HTTPStatus.OK, {"ok": True, "user": updated_u.to_dict()})
+                return
             m_sched_put = re.match(r"^/api/schedules/(\d+)$", path)
             if m_sched_put:
                 task_id = int(m_sched_put.group(1))
@@ -1039,6 +1118,29 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         ),
                         is_global=sched_is_global,
                     )
+                    if (
+                        updated_task is not None
+                        and "new_target_user" in body
+                        and self._is_central_server()
+                    ):
+                        raw_ntu = str(body.get("new_target_user") or "").strip()
+                        dst_global = raw_ntu.lower() in {"", "all", "__global__", "global"}
+                        dst_uid = (
+                            "" if dst_global else resolve_active_user_id(state.config, raw_ntu)
+                        )
+                        if dst_global != sched_is_global or dst_uid != sched_uid:
+                            moved = reassign_scheduled_task(
+                                state.config,
+                                updated_task.id,
+                                from_global=sched_is_global,
+                                from_user_id=sched_uid,
+                                to_global=dst_global,
+                                to_user_id=dst_uid,
+                            )
+                            if moved is not None:
+                                updated_task = moved
+                                sched_is_global = dst_global
+                                sched_uid = dst_uid
                 except (ValueError, TypeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
@@ -1477,130 +1579,47 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/central/overview":
-                active_uid = self._active_user_id()
-                users_list = list_users(state.config)
-                is_central = self._is_central_server()
-                cur_link = load_node_link(state.config)
-                global_tasks = (
-                    list_scheduled_tasks(state.config, is_global=True) if is_central else []
-                )
-                all_nodes_overview = (
-                    collect_central_nodes_overview(state.config) if is_central else []
-                )
-                user_rows: list[dict[str, Any]] = []
-                tot_convs = 0
-                tot_projs = 0
-                tot_mems = 0
-                tot_user_scheds = 0
-                tot_user_scheds_active = 0
-                tot_mcps = 0
-                tot_storage = 0
-                for usr in users_list:
-                    u_cfg = config_for_user(state.config, usr.id)
-                    u_inv: dict[str, Any] = {}
-                    with contextlib.suppress(Exception):
-                        u_inv = get_data_inventory(u_cfg)
-                    u_counts = dict(u_inv.get("counts", {}))
-                    u_bytes = int(u_inv.get("total_bytes") or 0)
-                    u_scheds = list_scheduled_tasks(u_cfg)
-                    u_sched_active = sum(1 for t in u_scheds if t.enabled)
-                    u_nodes = load_nodes(u_cfg)
-                    u_online_nodes = sum(
-                        1
-                        for n in u_nodes
-                        if n.last_status == "online" or is_heartbeat_fresh(n.last_seen_at)
-                    )
-                    u_notif = load_notification_settings(u_cfg)
-                    c_convs = int(
-                        u_counts.get("conversations_total") or u_counts.get("conversations") or 0
-                    )
-                    c_projs = int(u_counts.get("projects") or 0)
-                    c_mems = int(u_counts.get("memory_facts") or 0)
-                    c_mcps = int(u_counts.get("mcp_servers") or u_counts.get("mcps") or 0)
-                    tot_convs += c_convs
-                    tot_projs += c_projs
-                    tot_mems += c_mems
-                    tot_user_scheds += len(u_scheds)
-                    tot_user_scheds_active += u_sched_active
-                    tot_mcps += c_mcps
-                    tot_storage += u_bytes
-                    user_rows.append(
-                        {
-                            "id": usr.id,
-                            "username": usr.username,
-                            "display_name": usr.display_name,
-                            "role": usr.role,
-                            "stats": {
-                                "conversations": c_convs,
-                                "projects": c_projs,
-                                "memory_facts": c_mems,
-                                "schedules": len(u_scheds),
-                                "active_schedules": u_sched_active,
-                                "mcps": c_mcps,
-                                "nodes": len(u_nodes),
-                                "online_nodes": u_online_nodes,
-                                "storage_bytes": u_bytes,
-                            },
-                            "notifications": {
-                                "browser_push_enabled": bool(u_notif.browser_push_enabled),
-                                "telegram_enabled": bool(u_notif.telegram_enabled),
-                                "telegram_assistant_enabled": bool(
-                                    u_notif.telegram_assistant_enabled
-                                ),
-                                "discord_enabled": bool(u_notif.discord_enabled),
-                            },
-                        }
-                    )
-                managed_models: list[dict[str, Any]] = []
-                with contextlib.suppress(Exception):
-                    managed_models = list_managed_presets(state.config, check_router=True)
-                loaded_models = sum(1 for m in managed_models if m.get("loaded"))
                 gpu_info: dict[str, Any] = {}
                 with contextlib.suppress(Exception):
                     gpu_info = dict(_compact_hardware_vram())
-                online_nodes_total = sum(
-                    1 for n in all_nodes_overview if n.get("last_status") in {"online", "connected"}
+                payload = build_central_overview_payload(
+                    state.config,
+                    active_uid=self._active_user_id(),
+                    is_central=self._is_central_server(),
+                    gpu_info=gpu_info,
                 )
-                global_active = sum(1 for t in global_tasks if t.enabled)
+                self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/api/central/backup":
+                active_u = get_user(state.config, self._active_user_id())
+                if active_u is not None and active_u.role != "admin":
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Solo un administrador puede descargar el backup completo."},
+                    )
+                    return
+                inc_sec = (qs.get("include_secrets", ["0"])[0] or "0").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                zip_bytes = export_full_central_backup_zip(state.config, include_secrets=inc_sec)
+                fname = f"llmctl-central-backup-{time.strftime('%Y%m%d-%H%M')}.zip"
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    zip_bytes,
+                    "application/zip",
+                    extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+                )
+                return
+
+            if path == "/api/users/node-tokens":
+                active_u = get_user(state.config, self._active_user_id())
+                tokens = [t.to_public_dict() for t in (active_u.node_tokens if active_u else [])]
                 self._send_json(
                     HTTPStatus.OK,
-                    {
-                        "device_role": "central" if is_central else "node",
-                        "server_version": __version__,
-                        "active_user_id": active_uid,
-                        "node_link": cur_link.to_dict() if cur_link is not None else None,
-                        "users": user_rows,
-                        "schedules": {
-                            "global_total": len(global_tasks),
-                            "global_active": global_active,
-                            "user_total": tot_user_scheds,
-                            "user_active": tot_user_scheds_active,
-                            "total": len(global_tasks) + tot_user_scheds,
-                        },
-                        "models": {
-                            "total": len(managed_models),
-                            "loaded": loaded_models,
-                            "models_max": state.config.models_max,
-                            "gpu": gpu_info,
-                        },
-                        "nodes": {
-                            "total": len(all_nodes_overview),
-                            "online": online_nodes_total,
-                            "overview": all_nodes_overview,
-                        },
-                        "totals": {
-                            "users": len(user_rows),
-                            "conversations": tot_convs,
-                            "projects": tot_projs,
-                            "memory_facts": tot_mems,
-                            "schedules": len(global_tasks) + tot_user_scheds,
-                            "global_schedules": len(global_tasks),
-                            "mcps": tot_mcps,
-                            "nodes": len(all_nodes_overview),
-                            "online_nodes": online_nodes_total,
-                            "storage_bytes": tot_storage,
-                        },
-                    },
+                    {"user_id": self._active_user_id(), "tokens": tokens},
                 )
                 return
 
@@ -1633,11 +1652,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             "target_user": "",
                             "owner_user_id": "",
                             "owner_display_name": "Todos los nodos (Global)",
+                            "read_only": False,
                         }
                         for gt in list_scheduled_tasks(state.config, is_global=True)
                     ]
                     if is_central
-                    else []
+                    else [
+                        {
+                            **gt,
+                            "scope": "global",
+                            "target_user": "",
+                            "owner_user_id": "",
+                            "owner_display_name": "Servidor central (Global · solo lectura)",
+                            "read_only": True,
+                        }
+                        for gt in load_synced_central_global_schedules(ucfg)
+                    ]
                 )
                 all_user_tasks_out: list[dict[str, Any]] = []
                 inc_all = (qs.get("include_all_users", [""])[0] or "").strip().lower() in {
@@ -1787,7 +1817,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes/sync/bundle":
-                req_user = (qs.get("central_user", [""])[0] or "").strip() or self._active_user_id()
+                locked = self._locked_user_id()
+                req_user = locked or (
+                    (qs.get("central_user", [""])[0] or "").strip() or self._active_user_id()
+                )
                 target_uid = resolve_active_user_id(state.config, req_user)
                 target_cfg = config_for_user(state.config, target_uid)
                 raw_scopes_qs = (qs.get("scopes", [""])[0] or "").strip()
@@ -1797,11 +1830,28 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     else None
                 )
                 req_node = str((qs.get("node") or [""])[0]).strip()
+                central_globals = (
+                    [
+                        {
+                            **gt.to_dict(),
+                            "runs": [
+                                r.to_dict()
+                                for r in list_scheduled_runs(
+                                    state.config, gt.id, limit=10, is_global=True
+                                )
+                            ],
+                        }
+                        for gt in list_scheduled_tasks(state.config, is_global=True)
+                    ]
+                    if self._is_central_server()
+                    else None
+                )
                 raw_zip = export_user_data_zip(
                     target_cfg,
                     include_secrets=False,
                     scopes=req_scopes,
                     sync_node_ref=req_node,
+                    central_global_schedules=central_globals,
                 )
                 self._send_json(
                     HTTPStatus.OK,
@@ -2228,6 +2278,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 publish_live_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_nt_del = re.match(r"^/api/users/node-tokens/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_nt_del:
+                removed = revoke_user_node_token(
+                    state.config, self._active_user_id(), m_nt_del.group(1)
+                )
+                if removed:
+                    publish_live_event("users_updated", user_id=self._active_user_id())
+                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                return
             m_space_del = re.match(r"^/api/users/shared-spaces/([A-Za-z0-9_-]+)$", parsed.path)
             if m_space_del:
                 removed = delete_user_shared_space(
@@ -2450,19 +2509,32 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 pw = str(body.get("password") or "")
-                if not verify_web_password(pw, state.config.homelab_password_hash):
+                req_uname = str(body.get("username") or "").strip()
+                authed_acc = authenticate_user_credentials(state.config, req_uname, pw)
+                if (
+                    authed_acc is None
+                    and not req_uname
+                    and state.config.homelab_password_hash
+                    and verify_web_password(pw, state.config.homelab_password_hash)
+                ):
+                    authed_acc = get_user(state.config, "default")
+                if authed_acc is None:
                     state.login_limiter.record_failure(client_ip)
                     self._send_json(
                         HTTPStatus.UNAUTHORIZED,
-                        {"ok": False, "error": "Contraseña incorrecta."},
+                        {"ok": False, "error": "Usuario o contraseña incorrectos."},
                     )
                     return
                 state.login_limiter.reset(client_ip)
-                tok = state.create_session()
+                tok = state.create_session(user_id=authed_acc.id)
                 cookie = f"llmctl_session={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"
                 self._send_json(
                     HTTPStatus.OK,
-                    {"ok": True, "authenticated": True},
+                    {
+                        "ok": True,
+                        "authenticated": True,
+                        "user": authed_acc.to_dict(),
+                    },
                     extra_headers={"Set-Cookie": cookie},
                 )
                 return
@@ -2898,6 +2970,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if target_u is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Usuario no encontrado."})
                     return
+                locked = self._locked_user_id()
+                if locked is not None and target_u.id != locked:
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "Tu sesión no tiene permisos para cambiar a otro usuario."},
+                    )
+                    return
                 cookie_val = (
                     f"llmctl_user={urllib.parse.quote(target_u.id)}; Path=/; HttpOnly; SameSite=Lax"
                 )
@@ -2905,6 +2984,30 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {"active_user_id": target_u.id, "active_user": target_u.to_dict()},
                     extra_headers={"Set-Cookie": cookie_val},
+                )
+                return
+
+            if path == "/api/users/node-tokens":
+                active_uid = self._active_user_id()
+                active_u = get_user(state.config, active_uid)
+                req_uid = str(body.get("user_id") or "").strip()
+                target_uid = (
+                    resolve_active_user_id(state.config, req_uid)
+                    if (req_uid and (active_u is None or active_u.role == "admin"))
+                    else active_uid
+                )
+                label = str(body.get("label") or "Nodo secundario").strip()
+                try:
+                    rec_meta, raw_tok = create_user_node_token(
+                        state.config, target_uid, label=label
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
+                    return
+                publish_live_event("users_updated", user_id=target_uid)
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {"ok": True, "token": raw_tok, "record": rec_meta, "user_id": target_uid},
                 )
                 return
 
@@ -3456,7 +3559,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes/register":
-                req_user = str(body.get("central_user") or "").strip() or self._active_user_id()
+                locked = self._locked_user_id()
+                req_user = locked or (
+                    str(body.get("central_user") or "").strip() or self._active_user_id()
+                )
                 target_uid = resolve_active_user_id(state.config, req_user)
                 target_cfg = config_for_user(state.config, target_uid)
                 raw_models = body.get("models")
@@ -3524,7 +3630,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes/sync/bundle":
-                req_user = str(body.get("central_user") or "").strip() or self._active_user_id()
+                locked = self._locked_user_id()
+                req_user = locked or (
+                    str(body.get("central_user") or "").strip() or self._active_user_id()
+                )
                 target_uid = resolve_active_user_id(state.config, req_user)
                 target_cfg = config_for_user(state.config, target_uid)
                 b64 = str(body.get("content_b64") or "").strip()
@@ -3533,7 +3642,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     raw_zip = base64.b64decode(b64, validate=True)
-                    imported = import_user_data_zip(target_cfg, raw_zip, reindex_rag=False)
+                    imported = import_user_data_zip(
+                        target_cfg, raw_zip, reindex_rag=False, apply_tombstones=True
+                    )
                 except (ValueError, RuntimeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return

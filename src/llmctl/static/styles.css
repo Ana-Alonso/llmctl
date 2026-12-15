@@ -1772,6 +1772,29 @@
     border: 1px solid var(--accent-border);
   }
 
+  /* Central operational alerts & revocable node tokens */
+  .central-alerts-stack {
+    display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;
+  }
+  .central-alert-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 14px; border-radius: 11px; font-size: 12.5px;
+    border: 1px solid var(--border); background: var(--bg-surface);
+  }
+  .central-alert-row.level-warn {
+    border-color: rgba(251, 191, 36, 0.42); background: var(--warn-bg);
+  }
+  .central-alert-row.level-err {
+    border-color: rgba(251, 113, 133, 0.45); background: var(--err-bg);
+  }
+  .central-alert-row strong { display: block; font-size: 13px; margin-bottom: 2px; }
+  .central-alert-row span { color: var(--text-soft); font-size: 12px; }
+  .token-reveal-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 10px 12px; margin-bottom: 12px; border-radius: 10px;
+    background: var(--ok-bg); border: 1px solid rgba(52, 211, 153, 0.45);
+  }
+
   @keyframes centralFadeUp {
     from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: translateY(0); }

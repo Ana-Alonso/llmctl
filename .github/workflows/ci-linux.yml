@@ -29,6 +29,8 @@ jobs:
           uv run ruff format --check .
           uv run ruff check .
           uv run ty check src/
+          node --check src/llmctl/static/app.js
+          for f in src/llmctl/static/js/*.js; do node --check "$f"; done
       - run: uv run --python ${{ matrix.python-version }} pytest --cov=llmctl --cov-report=term-missing --cov-fail-under=80
       - name: CLI smoke test
         run: |
