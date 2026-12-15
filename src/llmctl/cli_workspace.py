@@ -73,6 +73,7 @@ from llmctl.scheduler import (
     clear_scheduled_runs,
     create_scheduled_task,
     delete_scheduled_task,
+    execute_global_scheduled_task,
     execute_scheduled_task,
     get_scheduled_task,
     list_scheduled_runs,
@@ -638,14 +639,31 @@ def run_mcp_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -
 # ── Scheduled Tasks ──────────────────────────────────────────────────────────
 
 
-def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
+def run_schedule_cmd(
+    config: AppConfig,
+    console: Console,
+    args: argparse.Namespace,
+    *,
+    base_config: AppConfig | None = None,
+) -> int:
     """Handler for `llmctl schedule [ls|add|run|runs|clear-runs|on|off|rm]`."""
+    from llmctl.users import config_for_user, get_active_cli_user_id, resolve_active_user_id
+
     action = getattr(args, "schedule_cmd", None) or "ls"
+    eff_base = base_config or config
+    is_global = bool(getattr(args, "global_scope", False))
 
     if action in {"ls", "list"}:
-        tasks = list_scheduled_tasks(config)
+        user_tasks = list_scheduled_tasks(config)
+        global_tasks = list_scheduled_tasks(eff_base, is_global=True)
+        tasks = global_tasks if is_global else [*global_tasks, *user_tasks]
         if console.json_mode:
-            console.emit_json({"tasks": [t.to_dict() for t in tasks]})
+            console.emit_json(
+                {
+                    "tasks": [t.to_dict() for t in user_tasks],
+                    "global_tasks": [t.to_dict() for t in global_tasks],
+                }
+            )
             return 0
         console.header(tr("Tareas programadas", "Scheduled tasks"))
         if not tasks:
@@ -659,7 +677,8 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
         rows = [
             [
                 str(t.id),
-                t.title[:36],
+                t.title[:32],
+                "GLOBAL (todos)" if t.scope == "global" else (t.target_user or "usuario"),
                 t.schedule_label,
                 "ON" if t.enabled else "OFF",
                 t.last_status or "idle",
@@ -668,11 +687,33 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
             for t in tasks
         ]
         console.print_table(
-            ["ID", tr("TÍTULO", "TITLE"), tr("HORARIO", "SCHEDULE"), "ON", "LAST", "MODEL"], rows
+            [
+                "ID",
+                tr("TÍTULO", "TITLE"),
+                tr("ALCANCE", "SCOPE"),
+                tr("HORARIO", "SCHEDULE"),
+                "ON",
+                "LAST",
+                "MODEL",
+            ],
+            rows,
         )
         return 0
 
     if action == "add":
+        req_user = str(getattr(args, "target_user", "") or "").strip()
+        if is_global:
+            store_cfg = eff_base
+            eff_scope = "global"
+            eff_uid = ""
+        elif req_user:
+            eff_uid = resolve_active_user_id(eff_base, req_user)
+            store_cfg = config_for_user(eff_base, eff_uid)
+            eff_scope = "user"
+        else:
+            store_cfg = config
+            eff_uid = get_active_cli_user_id(eff_base)
+            eff_scope = "user"
         try:
             expr, label = build_schedule_expr(
                 args.preset,
@@ -681,7 +722,7 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
                 custom_cron=args.cron or "",
             )
             task = create_scheduled_task(
-                config,
+                store_cfg,
                 title=args.title,
                 prompt=args.prompt,
                 schedule_expr=expr,
@@ -692,6 +733,9 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
                 offline_policy=str(getattr(args, "offline_policy", "fallback") or "fallback"),
                 fallback_model=str(getattr(args, "fallback_model", "") or ""),
                 timeout_s=int(getattr(args, "timeout", 0) or 0),
+                scope=eff_scope,
+                target_user=eff_uid,
+                is_global=is_global,
             )
         except ValueError as exc:
             console.error(str(exc))
@@ -699,13 +743,19 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
         if console.json_mode:
             console.emit_json({"ok": True, "task": task.to_dict()})
         else:
+            scope_lbl = (
+                tr("todos los nodos (global)", "all nodes (global)")
+                if is_global
+                else f"usuario {eff_uid}"
+            )
             console.ok(
                 tr(
-                    "Tarea #{id} «{t}» guardada ({lbl}).",
-                    "Task #{id} '{t}' saved ({lbl}).",
+                    "Tarea #{id} «{t}» guardada ({lbl} · {sc}).",
+                    "Task #{id} '{t}' saved ({lbl} · {sc}).",
                     id=task.id,
                     t=task.title,
                     lbl=task.schedule_label,
+                    sc=scope_lbl,
                 )
             )
         return 0
@@ -769,7 +819,12 @@ def run_schedule_cmd(config: AppConfig, console: Console, args: argparse.Namespa
 
     if action == "run":
         try:
-            run = execute_scheduled_task(config, args.task_id, notify=not args.no_notify)
+            if is_global:
+                run = execute_global_scheduled_task(
+                    eff_base, args.task_id, notify=not args.no_notify
+                )
+            else:
+                run = execute_scheduled_task(config, args.task_id, notify=not args.no_notify)
         except KeyError as exc:
             console.error(str(exc))
             return 1

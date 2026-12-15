@@ -1878,10 +1878,32 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Gestionar tareas programadas (ls, add, edit, run, runs, clear-runs, on, off, rm)",
     )
     sch_sub = p_sch.add_subparsers(dest="schedule_cmd", metavar="<acción>")
-    sch_sub.add_parser("ls", aliases=["list"], parents=[shared], help="Listar tareas programadas")
+    p_sch_ls = sch_sub.add_parser(
+        "ls", aliases=["list"], parents=[shared], help="Listar tareas programadas"
+    )
+    p_sch_ls.add_argument(
+        "--global",
+        "--all-nodes",
+        dest="global_scope",
+        action="store_true",
+        help="Mostrar tareas globales sin usuario (ejecutadas en todos los nodos)",
+    )
     p_sch_add = sch_sub.add_parser("add", parents=[shared], help="Crear tarea programada")
     p_sch_add.add_argument("--title", required=True, help="Título corto")
     p_sch_add.add_argument("--prompt", required=True, help="Instrucción a ejecutar")
+    p_sch_add.add_argument(
+        "--global",
+        "--all-nodes",
+        dest="global_scope",
+        action="store_true",
+        help="Sin usuario asignado: ejecutar en todos los nodos del servidor central",
+    )
+    p_sch_add.add_argument(
+        "--user",
+        dest="target_user",
+        default="",
+        help="Usuario propietario en el servidor central (vacío = usuario activo)",
+    )
     p_sch_add.add_argument(
         "--preset", choices=["daily", "hourly", "weekly", "custom"], default="daily"
     )
@@ -5026,7 +5048,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cmd == "schedule":
             from llmctl.cli_workspace import run_schedule_cmd
 
-            return run_schedule_cmd(_cli_user_config(config), console, args)
+            return run_schedule_cmd(_cli_user_config(config), console, args, base_config=config)
 
         if cmd in {"user", "users"}:
             from llmctl.cli_workspace import run_user_cmd

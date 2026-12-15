@@ -78,8 +78,13 @@ const state = {
   reportDebounce: null,
   rigorProfiles: {},
   schedTasks: [],
+  schedGlobalTasks: [],
+  schedAllUserTasks: [],
   schedSuggestions: [],
   schedFilter: 'all',
+  centralOverview: null,
+  centralInitialLanded: false,
+  convMgrTab: 'convs',
   notifCfg: null,
   notifEs: null,
   inAppNotifs: [],
@@ -405,6 +410,8 @@ function switchView(view) {
   const sysSub = $('userHubSystemSubbar');
   if (sysSub) sysSub.style.display = inSystemSub ? 'flex' : 'none';
 
+  $('centralDashboardView')?.classList.toggle('active', view === 'central');
+  $('conversationsView')?.classList.toggle('active', view === 'conversations');
   $('accountView')?.classList.toggle('active', view === 'account');
   $('chatView').classList.toggle('active', view === 'chat');
   $('modelsView').classList.toggle('active', view === 'models');
@@ -420,11 +427,17 @@ function switchView(view) {
   if (isMobileViewport()) setSidebarOpen(false);
   updateTopModeIndicator();
   renderConvMetaBar();
+  if (view === 'central') withActivity(loadCentralOverview);
+  if (view === 'conversations') renderConversationsManager();
+  if (view === 'project' && !state.activeProjectId && $('projCreateCard')?.style.display !== 'block') {
+    renderProjectsOverview();
+  }
   if (view === 'account') withActivity(loadUsers);
   if (view === 'models') withActivity(loadManagedModels);
   if (view === 'health') withActivity(loadSystemHealth);
   if (view === 'scheduled') {
     $('schedNotifDot')?.classList.remove('show');
+    $('cSchedNotifDot')?.classList.remove('show');
     withActivity(loadSchedules);
   }
   if (view === 'notifications') withActivity(loadNotifications);
@@ -1122,6 +1135,16 @@ function getActiveProjectObj() {
 
 function updateTopModeIndicator() {
   const el = $('modeIndicator');
+  if (state.activeView === 'central') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Panel del servidor central</span>`;
+    return;
+  }
+  if (state.activeView === 'conversations') {
+    el.className = 'mode-indicator dr-on';
+    el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>Conversaciones</span>`;
+    return;
+  }
   if (state.activeView === 'account') {
     el.className = 'mode-indicator dr-on';
     const uname = (state.activeUser && (state.activeUser.display_name || state.activeUser.username)) || 'Usuario';
@@ -2446,18 +2469,67 @@ function renderClockSettings(clock) {
   }
 }
 
+function taskScopeQuery(t) {
+  if (!t) return '';
+  if (t.scope === 'global') return '?scope=global';
+  if (t.owner_user_id) return `?user_id=${encodeURIComponent(t.owner_user_id)}`;
+  return '';
+}
+
+function taskStateKey(t) {
+  if (!t) return '';
+  return t.scope === 'global' ? `global:${t.id}` : `user:${t.owner_user_id || 'active'}:${t.id}`;
+}
+
+function populateScheduleUserSelect() {
+  const sel = $('schedTargetUser');
+  const field = $('schedTargetUserField');
+  if (!sel || !field) return;
+  const isCentral = state.deviceRole !== 'node';
+  field.style.display = isCentral ? 'flex' : 'none';
+  if (!isCentral) return;
+  const prev = sel.dataset.touched === '1' ? sel.value : null;
+  const activeId = (state.activeUser && state.activeUser.id) || 'default';
+  const opts = ['<option value="">🌐 Sin usuario (ejecutar en todos los nodos)</option>'];
+  for (const u of (state.users || [])) {
+    const lbl = `${u.display_name || u.username} (@${u.username || u.id})`;
+    opts.push(`<option value="${escHtml(u.id)}">👤 ${escHtml(lbl)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  if (prev !== null && [...sel.options].some(o => o.value === prev)) {
+    sel.value = prev;
+  } else {
+    sel.value = activeId;
+  }
+  syncSchedOfflineFields();
+}
+
 async function loadSchedules() {
-  const res = await fetch('/api/schedules');
+  const url = state.deviceRole !== 'node' ? '/api/schedules?include_all_users=1' : '/api/schedules';
+  const res = await fetch(url);
   const data = await res.json();
   state.schedTasks = data.tasks || [];
+  state.schedGlobalTasks = data.global_tasks || [];
+  state.schedAllUserTasks = data.all_user_tasks || [];
   state.schedSuggestions = data.suggestions || [];
+  if (Array.isArray(data.users) && data.users.length && (!state.users || !state.users.length)) {
+    state.users = data.users;
+  }
   if (data.clock) renderClockSettings(data.clock);
   if (data.storage_path && $('schedStorageHint')) {
     $('schedStorageHint').title = `Base de datos dedicada: ${data.storage_path}`;
   }
-  const activeCount = state.schedTasks.filter(t => t.enabled).length;
+  const activeCount = state.schedTasks.filter(t => t.enabled).length + state.schedGlobalTasks.filter(t => t.enabled).length;
   $('schedCount').textContent = String(activeCount);
   $('schedCount').classList.toggle('ok', activeCount > 0);
+  if ($('cNavSchedCount')) {
+    $('cNavSchedCount').textContent = String(activeCount);
+    $('cNavSchedCount').classList.toggle('ok', activeCount > 0);
+  }
+  const showGlobalFilter = state.deviceRole !== 'node';
+  if ($('schedFilterGlobalBtn')) $('schedFilterGlobalBtn').style.display = showGlobalFilter ? '' : 'none';
+  if ($('schedFilterUserBtn')) $('schedFilterUserBtn').style.display = showGlobalFilter ? '' : 'none';
+  populateScheduleUserSelect();
   renderSchedules();
 }
 
@@ -2504,9 +2576,16 @@ function renderSchedules() {
 
   const list = $('schedList');
   list.innerHTML = '';
-  const filtered = state.schedTasks.filter(t =>
-    state.schedFilter === 'all' ? true : (state.schedFilter === 'active' ? t.enabled : !t.enabled)
-  );
+  const combinedTasks = state.deviceRole !== 'node'
+    ? [...(state.schedGlobalTasks || []), ...(state.schedTasks || [])]
+    : [...(state.schedTasks || [])];
+  const filtered = combinedTasks.filter(t => {
+    if (state.schedFilter === 'global') return t.scope === 'global';
+    if (state.schedFilter === 'user') return t.scope !== 'global';
+    if (state.schedFilter === 'active') return Boolean(t.enabled);
+    if (state.schedFilter === 'paused') return !t.enabled;
+    return true;
+  });
   if (!filtered.length) {
     list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay tareas programadas en este filtro. Elige una sugerencia o crea una arriba.</div>';
     return;
@@ -2517,14 +2596,20 @@ function renderSchedules() {
   for (const t of filtered) {
     const card = document.createElement('div');
     card.className = 'item-card';
-    const isOpen = Boolean(state.openSchedRuns[t.id]);
+    const tKey = taskStateKey(t);
+    const tQuery = taskScopeQuery(t);
+    const isGlobalTask = t.scope === 'global';
+    const isOpen = Boolean(state.openSchedRuns[tKey]);
     const parsedSch = parseSchedExprForEdit(t.schedule_expr);
+    const scopeBadge = isGlobalTask
+      ? '<span class="tag-soft global-scope">🌐 Todos los nodos (Global)</span>'
+      : `<span class="tag-soft">👤 ${escHtml(t.owner_display_name || t.target_user || (state.activeUser && state.activeUser.display_name) || 'Usuario')}</span>`;
     const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
       : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
       : (t.last_status === 'waiting_node' ? '<span class="tag-soft warn">Esperando nodo</span>'
       : (t.last_status === 'skipped' ? '<span class="tag-soft">Omitida</span>'
       : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>'))));
-    const polLbl = t.model && t.model.includes('@')
+    const polLbl = (isGlobalTask || (t.model && t.model.includes('@')))
       ? (t.offline_policy === 'defer' ? ' · si offline: esperar nodo'
         : (t.offline_policy === 'skip' ? ' · si offline: omitir'
           : ` · si offline: respaldo ${t.fallback_model || 'servidor'}`))
@@ -2535,6 +2620,7 @@ function renderSchedules() {
         <div>
           <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>${escHtml(t.title)}</span>
+            ${scopeBadge}
             <span class="tag-soft on">${escHtml(t.schedule_label)}</span>
             ${stBadge}
           </div>
@@ -2622,7 +2708,7 @@ function renderSchedules() {
       card.querySelector('.sed-time-f').style.display = (p === 'daily' || p === 'weekly' || p === 'once') ? 'flex' : 'none';
       card.querySelector('.sed-day-f').style.display = p === 'weekly' ? 'flex' : 'none';
       card.querySelector('.sed-cron-f').style.display = p === 'custom' ? 'flex' : 'none';
-      const isNodeM = (sedModel.value || '').includes('@');
+      const isNodeM = isGlobalTask || (sedModel.value || '').includes('@');
       card.querySelector('.sed-pol-f').style.display = isNodeM ? 'flex' : 'none';
       card.querySelector('.sed-fb-f').style.display = (isNodeM && sedPol.value === 'fallback') ? 'flex' : 'none';
     };
@@ -2650,8 +2736,10 @@ function renderSchedules() {
         model: sedModel.value || 'auto',
         offline_policy: sedPol.value || 'fallback',
         fallback_model: sedFb.value || '',
+        scope: t.scope || 'user',
+        user_id: t.owner_user_id || '',
       };
-      const r = await fetch(`/api/schedules/${t.id}`, {
+      const r = await fetch(`/api/schedules/${t.id}${tQuery}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -2665,9 +2753,9 @@ function renderSchedules() {
     };
 
     card.querySelector('.tog-chk').onchange = async (e) => {
-      await fetch(`/api/schedules/${t.id}/toggle`, {
+      await fetch(`/api/schedules/${t.id}/toggle${tQuery}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: e.target.checked }),
+        body: JSON.stringify({ enabled: e.target.checked, scope: t.scope || 'user', user_id: t.owner_user_id || '' }),
       });
       showToast(e.target.checked ? 'Tarea activada' : 'Tarea pausada');
       loadSchedules();
@@ -2675,19 +2763,23 @@ function renderSchedules() {
     card.querySelector('.run-btn').onclick = async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true; btn.innerHTML = `${ICONS.loader}<span>Ejecutando...</span>`;
-      const r = await fetch(`/api/schedules/${t.id}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const r = await fetch(`/api/schedules/${t.id}/run${tQuery}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: t.scope || 'user', user_id: t.owner_user_id || '' }),
+      });
       const d = await r.json();
       btn.disabled = false; btn.innerHTML = `${ICONS.play}<span>Ejecutar ahora</span>`;
       if (r.ok && d.run) {
         showToast(d.run.status === 'ok' ? 'Tarea ejecutada con éxito' : 'Tarea finalizada con error', d.run.status === 'ok' ? 'ok' : 'err');
-        state.openSchedRuns[t.id] = true;
-        delete state.schedRunsCache[t.id];
+        state.openSchedRuns[tKey] = true;
+        delete state.schedRunsCache[tKey];
         await loadSchedules();
       }
     };
     runsBtn.onclick = async () => {
-      const nextOpen = !state.openSchedRuns[t.id];
-      state.openSchedRuns[t.id] = nextOpen;
+      const nextOpen = !state.openSchedRuns[tKey];
+      state.openSchedRuns[tKey] = nextOpen;
       drawer.classList.toggle('open', nextOpen);
       runsBtn.classList.toggle('btn-primary', nextOpen);
       if (nextOpen) {
@@ -2695,9 +2787,9 @@ function renderSchedules() {
       }
     };
     card.querySelector('.del-btn').onclick = async () => {
-      await fetch(`/api/schedules/${t.id}`, { method: 'DELETE' });
-      delete state.openSchedRuns[t.id];
-      delete state.schedRunsCache[t.id];
+      await fetch(`/api/schedules/${t.id}${tQuery}`, { method: 'DELETE' });
+      delete state.openSchedRuns[tKey];
+      delete state.schedRunsCache[tKey];
       showToast('Tarea eliminada');
       loadSchedules();
     };
@@ -2709,12 +2801,14 @@ function renderSchedules() {
 }
 
 async function loadAndRenderTaskRuns(task, drawer) {
+  const tKey = taskStateKey(task);
+  const tQuery = taskScopeQuery(task);
   drawer.innerHTML = `<div style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;">${ICONS.loader}<span>Cargando historial...</span></div>`;
   try {
-    const res = await fetch(`/api/schedules/${task.id}/runs`);
+    const res = await fetch(`/api/schedules/${task.id}/runs${tQuery}`);
     const data = await res.json();
     const runs = data.runs || [];
-    state.schedRunsCache[task.id] = runs;
+    state.schedRunsCache[tKey] = runs;
     renderTaskRunsDrawer(task, drawer, runs);
   } catch (_) {
     drawer.innerHTML = '<div style="font-size:12px;color:var(--err);">Error cargando historial.</div>';
@@ -2722,6 +2816,8 @@ async function loadAndRenderTaskRuns(task, drawer) {
 }
 
 function renderTaskRunsDrawer(task, drawer, runs) {
+  const tKey = taskStateKey(task);
+  const tQuery = taskScopeQuery(task);
   drawer.innerHTML = '';
   if (!runs.length) {
     drawer.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:4px 2px;">Aún no hay ejecuciones registradas para "${escHtml(task.title)}".</div>`;
@@ -2733,8 +2829,8 @@ function renderTaskRunsDrawer(task, drawer, runs) {
     <span>${runs.length} ${runs.length === 1 ? 'ejecución guardada' : 'ejecuciones guardadas'} · pulsa una para desplegar</span>
     <button type="button" class="btn btn-sm btn-danger clear-runs-btn">${ICONS.trash}<span>Borrar historial</span></button>`;
   head.querySelector('.clear-runs-btn').onclick = async () => {
-    await fetch(`/api/schedules/${task.id}/runs`, { method: 'DELETE' });
-    state.schedRunsCache[task.id] = [];
+    await fetch(`/api/schedules/${task.id}/runs${tQuery}`, { method: 'DELETE' });
+    state.schedRunsCache[tKey] = [];
     renderTaskRunsDrawer(task, drawer, []);
     showToast('Historial de la tarea borrado');
   };
@@ -2770,9 +2866,9 @@ function renderTaskRunsDrawer(task, drawer, runs) {
     det.querySelector('.del-run-btn').onclick = async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      await fetch(`/api/schedules/runs/${r.id}`, { method: 'DELETE' });
-      const next = (state.schedRunsCache[task.id] || runs).filter(x => x.id !== r.id);
-      state.schedRunsCache[task.id] = next;
+      await fetch(`/api/schedules/runs/${r.id}${tQuery}`, { method: 'DELETE' });
+      const next = (state.schedRunsCache[tKey] || runs).filter(x => x.id !== r.id);
+      state.schedRunsCache[tKey] = next;
       renderTaskRunsDrawer(task, drawer, next);
       showToast('Ejecución eliminada');
     };
@@ -2788,7 +2884,9 @@ function renderTaskRunsDrawer(task, drawer, runs) {
 
 function syncSchedOfflineFields() {
   const mVal = ($('schedModel')?.value || '').trim();
-  const isNodeModel = mVal.includes('@');
+  const targetUserVal = $('schedTargetUser') ? $('schedTargetUser').value : 'active';
+  const isGlobalSelected = state.deviceRole !== 'node' && targetUserVal === '';
+  const isNodeModel = isGlobalSelected || mVal.includes('@');
   const polField = $('schedOfflinePolicyField');
   const fbField = $('schedFallbackModelField');
   if (polField) polField.style.display = isNodeModel ? 'flex' : 'none';
@@ -3825,6 +3923,7 @@ function showNewProjectForm() {
   $('projViewActions').innerHTML = '';
   $('projCreateCard').style.display = 'block';
   $('projDetailArea').style.display = 'none';
+  if ($('projOverviewArea')) $('projOverviewArea').style.display = 'none';
   $('projNewName').focus();
 }
 
@@ -3841,6 +3940,7 @@ async function openProjectWorkspace(projectId) {
   renderProjectsSidebar();
   switchView('project');
   $('projCreateCard').style.display = 'none';
+  if ($('projOverviewArea')) $('projOverviewArea').style.display = 'none';
   $('projDetailArea').style.display = 'block';
   $('projViewTitle').innerHTML = `<span style="display:inline-flex;align-items:center;gap:10px;"><span class="proj-dot" style="width:12px;height:12px;background:${escHtml(proj.color)}"></span><span>${escHtml(proj.name)}</span></span>`;
   $('projViewSub').textContent = proj.description || 'Carpeta aislada: las conversaciones aquí comparten contexto entre sí sin mezclarse con otros chats.';
@@ -4659,16 +4759,18 @@ async function init() {
     ${up ? `<a href="${safeUrl(up)}" target="_blank" rel="noopener noreferrer"><span>WebUI nativa de llama-server</span>${ICONS.ext}</a>` : ''}`;
   updateRigorUI();
   renderModelsUI();
-  loadProjects();
-  loadConversations();
-  loadHistory();
-  loadSchedules();
-  loadNotifications();
-  loadCustomCommands();
-  loadMcps();
-  loadNodes();
-  loadMemory();
-  loadUsers();
+  Promise.all([
+    loadProjects(),
+    loadConversations(),
+    loadHistory(),
+    loadSchedules(),
+    loadNotifications(),
+    loadCustomCommands(),
+    loadMcps(),
+    loadNodes(),
+    loadMemory(),
+    loadUsers(),
+  ]).then(() => syncCentralNavCounts()).catch(() => {});
   connectNotificationStream();
   bindHeroQuickPrompts();
   startHeroTypewriter();
@@ -5504,7 +5606,12 @@ for (const navBtn of document.querySelectorAll('.nav-btn[data-view]')) {
   navBtn.onclick = () => {
     const view = navBtn.dataset.view;
     if (view === 'chat') resetToEmptyState({ keepProject: false });
-    else if (view) switchView(view);
+    else if (view === 'project') {
+      state.activeProjectId = '';
+      if ($('projCreateCard')) $('projCreateCard').style.display = 'none';
+      if ($('projDetailArea')) $('projDetailArea').style.display = 'none';
+      switchView('project');
+    } else if (view) switchView(view);
   };
 }
 if ($('mcpCatalogSearch')) {
@@ -5670,6 +5777,10 @@ async function loadUsers() {
     if ($('acctQuickModelsCount') && $('modelsNavCount')) $('acctQuickModelsCount').textContent = `${$('modelsNavCount').textContent} modelos`;
     if ($('acctQuickNodesCount')) $('acctQuickNodesCount').textContent = `${(state.nodes || []).length} nodos`;
     renderUsersView();
+    applyDeviceRoleUI();
+    populateScheduleUserSelect();
+    renderCentralScopeRibbons();
+    syncCentralNavCounts();
   } catch (_) {}
 }
 
@@ -6385,10 +6496,20 @@ if ($('saveClockBtn')) {
 
 if ($('schedModel')) $('schedModel').addEventListener('change', syncSchedOfflineFields);
 if ($('schedOfflinePolicy')) $('schedOfflinePolicy').addEventListener('change', syncSchedOfflineFields);
+if ($('schedTargetUser')) {
+  $('schedTargetUser').addEventListener('change', () => {
+    $('schedTargetUser').dataset.touched = '1';
+    syncSchedOfflineFields();
+  });
+}
 if ($('openNodesFromModelsBtn')) $('openNodesFromModelsBtn').onclick = () => switchView('nodes');
 
 $('saveSchedBtn').onclick = async () => {
   const chosenModel = $('schedModel').value || 'auto';
+  const targetUserEl = $('schedTargetUser');
+  const targetUserVal = (state.deviceRole !== 'node' && targetUserEl) ? targetUserEl.value : undefined;
+  const isGlobalTask = state.deviceRole !== 'node' && targetUserVal === '';
+  const needsOfflinePolicy = isGlobalTask || chosenModel.includes('@');
   const payload = {
     title: $('schedTitle').value.trim(),
     prompt: $('schedPrompt').value.trim(),
@@ -6399,17 +6520,21 @@ $('saveSchedBtn').onclick = async () => {
     custom_cron: $('schedCron').value.trim(),
     mode: 'chat',
     model: chosenModel,
-    offline_policy: chosenModel.includes('@') ? ($('schedOfflinePolicy')?.value || 'fallback') : 'fallback',
-    fallback_model: chosenModel.includes('@') ? ($('schedFallbackModel')?.value || '') : '',
+    offline_policy: needsOfflinePolicy ? ($('schedOfflinePolicy')?.value || 'fallback') : 'fallback',
+    fallback_model: needsOfflinePolicy ? ($('schedFallbackModel')?.value || '') : '',
   };
+  if (targetUserVal !== undefined) {
+    payload.target_user = targetUserVal;
+  }
   const r = await fetch('/api/schedules', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   });
   const d = await r.json();
   if (!r.ok) return showToast(d.error || 'Error guardando tarea', 'err');
   $('schedTitle').value = ''; $('schedPrompt').value = '';
-  showToast('Tarea programada guardada');
+  showToast(isGlobalTask ? 'Tarea global guardada (se ejecutará en todos los nodos)' : 'Tarea programada guardada', 'ok');
   loadSchedules();
+  if (state.deviceRole !== 'node') loadCentralOverview();
 };
 
 $('saveMcpBtn').onclick = async () => {
@@ -7502,6 +7627,436 @@ if ($('schedChatInput')) {
       sendSchedChatMessage();
     }
   });
+}
+
+// ── Central Server Console (Dashboard, Scope Ribbons, Projects & Conversations) ─
+function fmtBytesShort(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function syncCentralNavCounts() {
+  const copyTextVal = (srcId, dstId) => {
+    const s = $(srcId);
+    const d = $(dstId);
+    if (s && d) {
+      d.textContent = s.textContent;
+      d.classList.toggle('ok', s.classList.contains('ok'));
+    }
+  };
+  copyTextVal('usersNavCount', 'cNavUsersCount');
+  copyTextVal('schedCount', 'cNavSchedCount');
+  copyTextVal('notifNavStatus', 'cNavNotifStatus');
+  copyTextVal('memoryCount', 'cNavMemCount');
+  copyTextVal('projCount', 'cNavProjCount');
+  copyTextVal('convCount', 'cNavConvCount');
+  copyTextVal('modelsNavCount', 'cNavModelsCount');
+  copyTextVal('nodesCount', 'cNavNodesCount');
+  copyTextVal('mcpCount', 'cNavMcpsCount');
+  if ($('cNavUserGroupLbl') && state.activeUser) {
+    $('cNavUserGroupLbl').textContent = `Espacio · @${state.activeUser.username || state.activeUser.id}`;
+  }
+}
+
+function applyDeviceRoleUI() {
+  const isCentral = state.deviceRole !== 'node';
+  document.body.classList.toggle('role-central', isCentral);
+  document.body.classList.toggle('role-node', !isCentral);
+
+  const sel = $('centralGlobalUserSelect');
+  if (sel && state.users && state.users.length) {
+    const activeId = (state.activeUser && state.activeUser.id) || 'default';
+    sel.innerHTML = state.users.map(u => {
+      const lbl = `${u.display_name || u.username} (@${u.username || u.id})`;
+      return `<option value="${escHtml(u.id)}">${escHtml(lbl)}</option>`;
+    }).join('');
+    sel.value = activeId;
+  }
+  if ($('centralDashActiveUserPill') && state.activeUser) {
+    $('centralDashActiveUserPill').textContent = `Usuario activo: ${state.activeUser.display_name || state.activeUser.username}`;
+  }
+  syncCentralNavCounts();
+
+  if (isCentral && !state.centralInitialLanded) {
+    state.centralInitialLanded = true;
+    if (state.activeView === 'chat' && (!state.messages || !state.messages.length)) {
+      switchView('central');
+    }
+  }
+}
+
+function renderCentralScopeRibbons() {
+  const ribbons = document.querySelectorAll('[data-scope-ribbon]');
+  if (!ribbons.length) return;
+  const activeU = state.activeUser || { id: 'default', username: 'principal', display_name: 'Usuario principal' };
+  const usersOpts = (state.users || [activeU]).map(u => {
+    const sel = u.id === activeU.id ? 'selected' : '';
+    return `<option value="${escHtml(u.id)}" ${sel}>${escHtml(u.display_name || u.username)} (@${escHtml(u.username || u.id)})</option>`;
+  }).join('');
+
+  for (const bar of ribbons) {
+    bar.innerHTML = `
+      <div class="central-scope-bar-left">
+        <span class="status-dot loaded"></span>
+        <span>Espacio activo: <strong>${escHtml(activeU.display_name || activeU.username)}</strong> <code>@${escHtml(activeU.username || activeU.id)}</code></span>
+      </div>
+      <div class="central-scope-bar-right">
+        <label style="font-size:11.5px;color:var(--text-soft);">Cambiar usuario:</label>
+        <select class="clean-select scope-ribbon-select">${usersOpts}</select>
+      </div>`;
+    const rSel = bar.querySelector('.scope-ribbon-select');
+    if (rSel) {
+      rSel.onchange = (e) => switchUserContext(e.target.value, { stayOnCurrentView: true });
+    }
+  }
+}
+
+async function switchUserContext(targetUid, opts = {}) {
+  const stayOnCurrentView = opts.stayOnCurrentView !== false;
+  const targetView = opts.targetView || (stayOnCurrentView ? state.activeView : 'central');
+  const currentId = (state.activeUser && state.activeUser.id) || 'default';
+  if (targetUid && targetUid !== currentId) {
+    const r = await fetch('/api/users/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: targetUid }),
+    });
+    if (!r.ok) return showToast('No se pudo cambiar de usuario', 'err');
+    const d = await r.json().catch(() => ({}));
+    const lbl = (d.active_user && (d.active_user.display_name || d.active_user.username)) || targetUid;
+    showToast(`Espacio cambiado a ${lbl}`, 'ok');
+    cancelActiveGeneration();
+    state.selectedModel = '';
+    state.activeProjectId = '';
+    state.currentConvId = null;
+    state.currentConvMeta = null;
+    state.messages = [];
+    state.projectConvsCache = {};
+    state.openProjectFolders = {};
+    if (state.notifEs) {
+      try { state.notifEs.close(); } catch (_) {}
+      state.notifEs = null;
+    }
+    connectNotificationStream();
+    await Promise.all([
+      loadUsers(),
+      refreshConfigOnly(),
+      loadProjects(),
+      loadConversations(),
+      loadHistory(),
+      loadCustomCommands(),
+      loadCustomCommandsAndSkills(),
+      loadSchedules(),
+      loadMcps(),
+      loadNodes(),
+      loadMemory(),
+      loadNotifications(),
+      loadPrivacy(),
+      loadManagedModels(),
+    ]);
+  }
+  if (targetView) {
+    if (targetView === 'project') {
+      state.activeProjectId = '';
+      if ($('projCreateCard')) $('projCreateCard').style.display = 'none';
+      if ($('projDetailArea')) $('projDetailArea').style.display = 'none';
+    }
+    switchView(targetView);
+  }
+  if (state.deviceRole !== 'node') {
+    loadCentralOverview();
+  }
+}
+
+async function loadCentralOverview() {
+  try {
+    const r = await fetch('/api/central/overview');
+    if (!r.ok) return;
+    const d = await r.json();
+    state.centralOverview = d;
+    if ($('centralVerTag') && d.server_version) {
+      $('centralVerTag').textContent = `v${d.server_version}`;
+    }
+    renderCentralDashboard(d);
+    syncCentralNavCounts();
+  } catch (_) {}
+}
+
+function renderCentralDashboard(d) {
+  if (!d) return;
+  const tot = d.totals || {};
+  const sch = d.schedules || {};
+  const mod = d.models || {};
+  const nds = d.nodes || {};
+
+  if ($('ckpiUsers')) $('ckpiUsers').textContent = String(tot.users || 1);
+  if ($('ckpiUsersSub')) {
+    const au = (d.users || []).find(u => u.id === d.active_user_id);
+    $('ckpiUsersSub').textContent = au ? `Activo: ${au.display_name || au.username}` : 'Espacios aislados';
+  }
+  if ($('ckpiTasks')) $('ckpiTasks').textContent = String(sch.total || 0);
+  if ($('ckpiTasksSub')) $('ckpiTasksSub').textContent = `${sch.global_total || 0} globales · ${sch.user_total || 0} por usuario`;
+  if ($('ckpiModels')) $('ckpiModels').textContent = `${mod.loaded || 0}/${mod.total || 0}`;
+  if ($('ckpiModelsSub')) {
+    const gpu = mod.gpu || {};
+    $('ckpiModelsSub').textContent = (gpu.vram_total_gb > 0 && gpu.vram_used_gb != null)
+      ? `VRAM ${gpu.vram_used_gb}/${gpu.vram_total_gb} GB`
+      : `Límite paralelo: ${mod.models_max || 1}`;
+  }
+  if ($('ckpiNodes')) $('ckpiNodes').textContent = `${nds.online || 0}/${nds.total || 0}`;
+  if ($('ckpiNodesSub')) $('ckpiNodesSub').textContent = nds.total ? `${nds.online || 0} online` : 'Sin nodos hijos';
+  if ($('ckpiContext')) $('ckpiContext').textContent = String((tot.conversations || 0) + (tot.projects || 0));
+  if ($('ckpiContextSub')) $('ckpiContextSub').textContent = `${tot.conversations || 0} chats · ${tot.projects || 0} proy · ${tot.memory_facts || 0} mem`;
+  if ($('ckpiStorage')) $('ckpiStorage').textContent = fmtBytesShort(tot.storage_bytes || 0);
+
+  if ($('cdeckUsers')) $('cdeckUsers').textContent = String(tot.users || 1);
+  if ($('cdeckTasks')) $('cdeckTasks').textContent = `${sch.total || 0} (${sch.global_total || 0} global)`;
+  if ($('cdeckMemory')) $('cdeckMemory').textContent = `${tot.memory_facts || 0} recuerdos`;
+  if ($('cdeckConvs')) $('cdeckConvs').textContent = `${tot.conversations || 0} chats`;
+  if ($('cdeckProjs')) $('cdeckProjs').textContent = `${tot.projects || 0} proyectos`;
+  if ($('cdeckModels')) $('cdeckModels').textContent = `${mod.loaded || 0}/${mod.total || 0}`;
+  if ($('cdeckNodes')) $('cdeckNodes').textContent = `${nds.online || 0}/${nds.total || 0}`;
+  if ($('cdeckData')) $('cdeckData').textContent = fmtBytesShort(tot.storage_bytes || 0);
+
+  const matrix = $('centralUsersMatrix');
+  if (!matrix) return;
+  matrix.innerHTML = '';
+  for (const u of (d.users || [])) {
+    const isAct = u.id === d.active_user_id;
+    const st = u.stats || {};
+    const nf = u.notifications || {};
+    const initials = String(u.display_name || u.username || 'U').trim().slice(0, 2);
+    const row = document.createElement('div');
+    row.className = `cmatrix-row ${isAct ? 'is-active' : ''}`;
+    row.innerHTML = `
+      <div class="cmatrix-top">
+        <div class="cmatrix-ident">
+          <div class="user-avatar">${escHtml(initials)}</div>
+          <div>
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <strong>${escHtml(u.display_name || u.username)}</strong>
+              <span class="tool-badge">@${escHtml(u.username || u.id)}</span>
+              <span class="tag-soft ${u.role === 'admin' ? 'ok' : ''}">${u.role === 'admin' ? 'Admin' : 'Miembro'}</span>
+              ${isAct ? '<span class="tag-soft ok">Activo</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="cmatrix-notifs">
+          <span class="tag-soft ${nf.browser_push_enabled ? 'ok' : ''}" title="Avisos en la Web UI">App ${nf.browser_push_enabled ? 'ON' : 'OFF'}</span>
+          <span class="tag-soft ${nf.telegram_enabled ? 'ok' : ''}" title="Bot de Telegram del usuario">TG ${nf.telegram_enabled ? 'ON' : 'OFF'}</span>
+          <span class="tag-soft ${nf.discord_enabled ? 'ok' : ''}" title="Webhook de Discord del usuario">Discord ${nf.discord_enabled ? 'ON' : 'OFF'}</span>
+        </div>
+      </div>
+      <div class="cmatrix-actions">
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="scheduled">Tareas <strong>${st.schedules || 0}</strong></button>
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="notifications">Notificaciones</button>
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="memory">Memorias <strong>${st.memory_facts || 0}</strong></button>
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="conversations">Chats <strong>${st.conversations || 0}</strong></button>
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="project">Proyectos <strong>${st.projects || 0}</strong></button>
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="nodes">Nodos <strong>${st.nodes || 0}</strong></button>
+        <button type="button" class="cmatrix-jump" data-u="${escHtml(u.id)}" data-v="privacy">Datos <strong>${fmtBytesShort(st.storage_bytes || 0)}</strong></button>
+      </div>`;
+    for (const jbtn of row.querySelectorAll('.cmatrix-jump')) {
+      jbtn.onclick = () => switchUserContext(jbtn.dataset.u, { targetView: jbtn.dataset.v });
+    }
+    matrix.appendChild(row);
+  }
+}
+
+function renderProjectsOverview() {
+  const area = $('projOverviewArea');
+  const grid = $('projOverviewGrid');
+  if (!area || !grid) return;
+  $('projViewTitle').textContent = 'Proyectos';
+  $('projViewSub').textContent = 'Gestiona los proyectos aislados del usuario activo, sus instrucciones y sus documentos RAG.';
+  $('projCreateCard').style.display = 'none';
+  $('projDetailArea').style.display = 'none';
+  area.style.display = 'block';
+
+  const actBox = $('projViewActions');
+  if (actBox) {
+    actBox.innerHTML = '';
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-primary';
+    addBtn.textContent = '+ Nuevo proyecto';
+    addBtn.onclick = () => showNewProjectForm();
+    actBox.appendChild(addBtn);
+  }
+
+  grid.innerHTML = '';
+  const projs = state.projects || [];
+  if (!projs.length) {
+    grid.innerHTML = '<div class="card" style="grid-column:1/-1;color:var(--muted);font-size:13px;">Este usuario aún no tiene proyectos. Pulsa <strong>+ Nuevo proyecto</strong> para crear uno.</div>';
+    return;
+  }
+  for (const p of projs) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'proj-overview-card';
+    card.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+        <span style="display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;">
+          <span class="proj-dot" style="width:10px;height:10px;background:${escHtml(p.color || '#6ea8fe')}"></span>
+          <span>${escHtml(p.name)}</span>
+        </span>
+        <span class="tag-soft">${p.conversation_count || 0} chats</span>
+      </div>
+      <div style="font-size:12px;color:var(--text-soft);line-height:1.45;">${escHtml(p.description || p.instructions || 'Sin descripción')}</div>`;
+    card.onclick = () => openProjectWorkspace(p.id);
+    grid.appendChild(card);
+  }
+}
+
+function renderConversationsManager() {
+  const list = $('convMgrList');
+  if (!list) return;
+  const projFilter = $('convMgrProjectFilter');
+  if (projFilter) {
+    const prev = projFilter.value || 'all';
+    const opts = [
+      '<option value="all">Todos los proyectos</option>',
+      '<option value="none">Sin proyecto</option>',
+      ...(state.projects || []).map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`),
+    ];
+    projFilter.innerHTML = opts.join('');
+    if ([...projFilter.options].some(o => o.value === prev)) projFilter.value = prev;
+  }
+  const q = ($('convMgrSearch')?.value || '').trim().toLowerCase();
+  const pf = projFilter ? projFilter.value : 'all';
+  list.innerHTML = '';
+
+  if (state.convMgrTab === 'reports') {
+    const reps = (state.history || []).filter(r => !q || String(r.topic || '').toLowerCase().includes(q));
+    if (!reps.length) {
+      list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay informes Deep Research para este usuario.</div>';
+      return;
+    }
+    for (const r of reps) {
+      const row = document.createElement('div');
+      row.className = 'item-card';
+      row.innerHTML = `
+        <div class="item-top">
+          <div>
+            <div style="font-size:14px;font-weight:600;">${escHtml(r.topic || 'Informe')}</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${escHtml(r.created_at || '')} · Rigor ${r.rigor_level || 3}/5 · ${escHtml(r.depth || 'standard')}</div>
+          </div>
+          <div class="item-actions">
+            <button type="button" class="btn btn-sm btn-primary cm-open-rep">Abrir informe</button>
+          </div>
+        </div>`;
+      row.querySelector('.cm-open-rep').onclick = () => openReport(r.id);
+      list.appendChild(row);
+    }
+    return;
+  }
+
+  const projById = {};
+  for (const p of (state.projects || [])) projById[p.id] = p;
+  const convs = (state.conversations || []).filter(c => {
+    if (pf === 'none' && c.project_id) return false;
+    if (pf !== 'all' && pf !== 'none' && c.project_id !== pf) return false;
+    if (q && !String(c.title || '').toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (!convs.length) {
+    list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay conversaciones que coincidan con este filtro.</div>';
+    return;
+  }
+  for (const c of convs) {
+    const proj = c.project_id ? projById[c.project_id] : null;
+    const row = document.createElement('div');
+    row.className = 'item-card';
+    row.innerHTML = `
+      <div class="item-top">
+        <div>
+          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>${escHtml(c.title || 'Sin título')}</span>
+            ${proj ? `<span class="tag-soft" style="border-left:3px solid ${escHtml(proj.color || '#6ea8fe')};">${escHtml(proj.name)}</span>` : ''}
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${c.message_count || 0} mensajes · Actualizada: ${escHtml(c.updated_at || c.created_at || '')}</div>
+        </div>
+        <div class="item-actions">
+          <button type="button" class="btn btn-sm btn-primary cm-open-btn">Abrir en chat</button>
+          <button type="button" class="btn btn-sm btn-danger cm-del-btn">${ICONS.trash}</button>
+        </div>
+      </div>`;
+    row.querySelector('.cm-open-btn').onclick = () => openConversation(c.id);
+    row.querySelector('.cm-del-btn').onclick = async () => {
+      if (!await uiConfirm(`¿Eliminar la conversación «${c.title || 'Sin título'}»?`, { title: 'Eliminar conversación', confirmLabel: 'Eliminar', danger: true })) return;
+      await fetch(`/api/conversations/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
+      await loadConversations();
+      renderConversationsManager();
+      syncCentralNavCounts();
+      showToast('Conversación eliminada');
+    };
+    list.appendChild(row);
+  }
+}
+
+// Central Server Console bindings
+if ($('centralGlobalUserSelect')) {
+  $('centralGlobalUserSelect').onchange = (e) => switchUserContext(e.target.value, { stayOnCurrentView: true });
+}
+if ($('centralQuickAddUserBtn')) {
+  $('centralQuickAddUserBtn').onclick = () => {
+    switchView('account');
+    const det = $('createUserDisclosure');
+    if (det) det.open = true;
+    $('newUserUsername')?.focus();
+  };
+}
+if ($('cdNewGlobalTaskBtn')) {
+  $('cdNewGlobalTaskBtn').onclick = () => {
+    switchView('scheduled');
+    if ($('schedTargetUser')) {
+      $('schedTargetUser').value = '';
+      $('schedTargetUser').dataset.touched = '1';
+      syncSchedOfflineFields();
+    }
+    $('schedTitle')?.focus();
+  };
+}
+if ($('cdNewUserBtn')) {
+  $('cdNewUserBtn').onclick = () => {
+    switchView('account');
+    const det = $('createUserDisclosure');
+    if (det) det.open = true;
+    $('newUserUsername')?.focus();
+  };
+}
+if ($('cdSyncNodesBtn')) {
+  $('cdSyncNodesBtn').onclick = async () => {
+    await fetch('/api/nodes/sync-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+    showToast('Sincronización de nodos lanzada', 'ok');
+    loadCentralOverview();
+    loadNodes();
+  };
+}
+if ($('cdOpenChatBtn')) {
+  $('cdOpenChatBtn').onclick = () => resetToEmptyState({ keepProject: false });
+}
+for (const jb of document.querySelectorAll('.central-kpi-card[data-jump-view], .central-deck-card[data-jump-view], .card button[data-jump-view]')) {
+  jb.onclick = () => {
+    const v = jb.dataset.jumpView;
+    if (v === 'project') state.activeProjectId = '';
+    if (v) switchView(v);
+  };
+}
+if ($('convMgrNewChatBtn')) $('convMgrNewChatBtn').onclick = () => resetToEmptyState({ keepProject: false });
+if ($('convMgrSearch')) $('convMgrSearch').addEventListener('input', () => renderConversationsManager());
+if ($('convMgrProjectFilter')) $('convMgrProjectFilter').addEventListener('change', () => renderConversationsManager());
+if ($('convMgrTabSeg')) {
+  for (const b of $('convMgrTabSeg').querySelectorAll('button')) {
+    b.onclick = () => {
+      state.convMgrTab = b.dataset.tab || 'convs';
+      for (const x of $('convMgrTabSeg').querySelectorAll('button')) x.classList.toggle('active', x === b);
+      renderConversationsManager();
+    };
+  }
 }
 
 syncChatOptsUI();

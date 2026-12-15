@@ -587,6 +587,12 @@ def execute_builtin_assistant_tool(
         )
         offline_policy = str(args.get("offline_policy") or "fallback").strip().lower()
         fallback_model = str(args.get("fallback_model") or "").strip()
+        raw_scope = str(args.get("scope") or "").strip().lower()
+        raw_target_user = str(args.get("target_user") or "").strip()
+        use_global = raw_scope == "global" or raw_target_user.lower() in {"all", "global"}
+        from llmctl.notifications import _infer_user_id_from_config
+
+        inferred_uid = _infer_user_id_from_config(config)
         try:
             expr, label = build_schedule_expr(
                 preset,
@@ -605,10 +611,18 @@ def execute_builtin_assistant_tool(
                 model=model,
                 offline_policy=offline_policy,
                 fallback_model=fallback_model,
+                scope="global" if use_global else "user",
+                target_user="" if use_global else (raw_target_user or inferred_uid),
+                is_global=use_global,
             )
         except (ValueError, TypeError) as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
-        get_notification_bus().publish({"event": "schedule_updated", "task_id": task.id})
+        ev_payload: dict[str, Any] = {"event": "schedule_updated", "task_id": task.id}
+        if use_global:
+            ev_payload["scope"] = "global"
+        else:
+            ev_payload["user_id"] = inferred_uid
+        get_notification_bus().publish(ev_payload)
         return json.dumps(
             {
                 "ok": True,
@@ -619,6 +633,8 @@ def execute_builtin_assistant_tool(
                     "schedule": task.schedule_label,
                     "expr": task.schedule_expr,
                     "model": task.model,
+                    "scope": task.scope,
+                    "target_user": task.target_user,
                     "offline_policy": task.offline_policy,
                     "fallback_model": task.fallback_model,
                 },

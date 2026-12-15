@@ -185,9 +185,11 @@ from llmctl.scheduler import (
     create_scheduled_task,
     delete_scheduled_run,
     delete_scheduled_task,
+    execute_global_scheduled_task,
     execute_scheduled_task,
     format_clock_context,
     get_clock_settings,
+    global_schedules_db_path,
     list_scheduled_runs,
     list_scheduled_tasks,
     rename_node_slug_in_schedules,
@@ -694,6 +696,53 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
         def _user_config(self) -> AppConfig:
             return config_for_user(state.config, self._active_user_id())
 
+        def _is_central_server(self) -> bool:
+            cur_link = load_node_link(state.config)
+            return not (cur_link is not None and cur_link.enabled)
+
+        def _resolve_schedule_scope(
+            self,
+            *,
+            body: dict[str, Any] | None = None,
+            qs: dict[str, list[str]] | None = None,
+            allow_explicit_unassigned: bool = False,
+        ) -> tuple[AppConfig, bool, str]:
+            """Resolve `(store_config, is_global, owner_uid)` for schedule endpoints."""
+            is_central = self._is_central_server()
+            raw_scope = ""
+            if qs and qs.get("scope"):
+                raw_scope = str(qs["scope"][0] or "").strip().lower()
+            elif body and "scope" in body:
+                raw_scope = str(body.get("scope") or "").strip().lower()
+            if raw_scope == "global" and is_central:
+                return state.config, True, ""
+
+            if allow_explicit_unassigned and body is not None and "target_user" in body:
+                raw_tu = str(body.get("target_user") or "").strip()
+                if raw_tu.lower() in {"", "all", "__global__", "global"}:
+                    if is_central:
+                        return state.config, True, ""
+                    uid = self._active_user_id()
+                    return config_for_user(state.config, uid), False, uid
+                uid = resolve_active_user_id(state.config, raw_tu)
+                return config_for_user(state.config, uid), False, uid
+
+            req_uid = ""
+            if qs and qs.get("user_id"):
+                req_uid = str(qs["user_id"][0] or "").strip()
+            elif body and body.get("user_id"):
+                req_uid = str(body.get("user_id") or "").strip()
+            if req_uid:
+                if req_uid.lower() in {"__global__", "global", "all"} and is_central:
+                    return state.config, True, ""
+                uid = resolve_active_user_id(state.config, req_uid)
+                active_u = get_user(state.config, self._active_user_id())
+                if uid == self._active_user_id() or (active_u is None or active_u.role == "admin"):
+                    return config_for_user(state.config, uid), False, uid
+
+            uid = self._active_user_id()
+            return config_for_user(state.config, uid), False, uid
+
         def _publish_user_event(self, event_name: str, **fields: Any) -> None:
             publish_live_event(event_name, user_id=self._active_user_id(), **fields)
 
@@ -943,6 +992,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_sched_put = re.match(r"^/api/schedules/(\d+)$", path)
             if m_sched_put:
                 task_id = int(m_sched_put.group(1))
+                put_qs = urllib.parse.parse_qs(parsed.query)
+                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                    body=body, qs=put_qs
+                )
                 try:
                     sched_expr: str | None = None
                     sched_label: str | None = None
@@ -960,7 +1013,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         sched_expr = str(body.get("schedule_expr") or "").strip()
                         sched_label = str(body.get("schedule_label") or sched_expr).strip()
                     updated_task = update_scheduled_task(
-                        ucfg,
+                        sched_cfg,
                         task_id,
                         title=str(body["title"]) if "title" in body else None,
                         prompt=str(body["prompt"]) if "prompt" in body else None,
@@ -984,6 +1037,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 else None
                             )
                         ),
+                        is_global=sched_is_global,
                     )
                 except (ValueError, TypeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
@@ -991,7 +1045,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if updated_task is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Tarea no encontrada."})
                     return
-                self._publish_user_event("schedule_updated", task_id=updated_task.id)
+                if sched_is_global:
+                    publish_live_event("schedule_updated", task_id=updated_task.id, scope="global")
+                else:
+                    publish_live_event(
+                        "schedule_updated", task_id=updated_task.id, user_id=sched_uid
+                    )
                 self._send_json(HTTPStatus.OK, {"task": updated_task.to_dict()})
                 return
             m_conv_put = re.match(r"^/api/conversations/([A-Za-z0-9_-]+)$", path)
@@ -1417,15 +1476,209 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
-            ucfg = self._user_config()
-            if path == "/api/schedules":
-                tasks = list_scheduled_tasks(ucfg)
+            if path == "/api/central/overview":
+                active_uid = self._active_user_id()
+                users_list = list_users(state.config)
+                is_central = self._is_central_server()
+                cur_link = load_node_link(state.config)
+                global_tasks = (
+                    list_scheduled_tasks(state.config, is_global=True) if is_central else []
+                )
+                all_nodes_overview = (
+                    collect_central_nodes_overview(state.config) if is_central else []
+                )
+                user_rows: list[dict[str, Any]] = []
+                tot_convs = 0
+                tot_projs = 0
+                tot_mems = 0
+                tot_user_scheds = 0
+                tot_user_scheds_active = 0
+                tot_mcps = 0
+                tot_storage = 0
+                for usr in users_list:
+                    u_cfg = config_for_user(state.config, usr.id)
+                    u_inv: dict[str, Any] = {}
+                    with contextlib.suppress(Exception):
+                        u_inv = get_data_inventory(u_cfg)
+                    u_counts = dict(u_inv.get("counts", {}))
+                    u_bytes = int(u_inv.get("total_bytes") or 0)
+                    u_scheds = list_scheduled_tasks(u_cfg)
+                    u_sched_active = sum(1 for t in u_scheds if t.enabled)
+                    u_nodes = load_nodes(u_cfg)
+                    u_online_nodes = sum(
+                        1
+                        for n in u_nodes
+                        if n.last_status == "online" or is_heartbeat_fresh(n.last_seen_at)
+                    )
+                    u_notif = load_notification_settings(u_cfg)
+                    c_convs = int(
+                        u_counts.get("conversations_total") or u_counts.get("conversations") or 0
+                    )
+                    c_projs = int(u_counts.get("projects") or 0)
+                    c_mems = int(u_counts.get("memory_facts") or 0)
+                    c_mcps = int(u_counts.get("mcp_servers") or u_counts.get("mcps") or 0)
+                    tot_convs += c_convs
+                    tot_projs += c_projs
+                    tot_mems += c_mems
+                    tot_user_scheds += len(u_scheds)
+                    tot_user_scheds_active += u_sched_active
+                    tot_mcps += c_mcps
+                    tot_storage += u_bytes
+                    user_rows.append(
+                        {
+                            "id": usr.id,
+                            "username": usr.username,
+                            "display_name": usr.display_name,
+                            "role": usr.role,
+                            "stats": {
+                                "conversations": c_convs,
+                                "projects": c_projs,
+                                "memory_facts": c_mems,
+                                "schedules": len(u_scheds),
+                                "active_schedules": u_sched_active,
+                                "mcps": c_mcps,
+                                "nodes": len(u_nodes),
+                                "online_nodes": u_online_nodes,
+                                "storage_bytes": u_bytes,
+                            },
+                            "notifications": {
+                                "browser_push_enabled": bool(u_notif.browser_push_enabled),
+                                "telegram_enabled": bool(u_notif.telegram_enabled),
+                                "telegram_assistant_enabled": bool(
+                                    u_notif.telegram_assistant_enabled
+                                ),
+                                "discord_enabled": bool(u_notif.discord_enabled),
+                            },
+                        }
+                    )
+                managed_models: list[dict[str, Any]] = []
+                with contextlib.suppress(Exception):
+                    managed_models = list_managed_presets(state.config, check_router=True)
+                loaded_models = sum(1 for m in managed_models if m.get("loaded"))
+                gpu_info: dict[str, Any] = {}
+                with contextlib.suppress(Exception):
+                    gpu_info = dict(_compact_hardware_vram())
+                online_nodes_total = sum(
+                    1 for n in all_nodes_overview if n.get("last_status") in {"online", "connected"}
+                )
+                global_active = sum(1 for t in global_tasks if t.enabled)
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "tasks": [t.to_dict() for t in tasks],
+                        "device_role": "central" if is_central else "node",
+                        "server_version": __version__,
+                        "active_user_id": active_uid,
+                        "node_link": cur_link.to_dict() if cur_link is not None else None,
+                        "users": user_rows,
+                        "schedules": {
+                            "global_total": len(global_tasks),
+                            "global_active": global_active,
+                            "user_total": tot_user_scheds,
+                            "user_active": tot_user_scheds_active,
+                            "total": len(global_tasks) + tot_user_scheds,
+                        },
+                        "models": {
+                            "total": len(managed_models),
+                            "loaded": loaded_models,
+                            "models_max": state.config.models_max,
+                            "gpu": gpu_info,
+                        },
+                        "nodes": {
+                            "total": len(all_nodes_overview),
+                            "online": online_nodes_total,
+                            "overview": all_nodes_overview,
+                        },
+                        "totals": {
+                            "users": len(user_rows),
+                            "conversations": tot_convs,
+                            "projects": tot_projs,
+                            "memory_facts": tot_mems,
+                            "schedules": len(global_tasks) + tot_user_scheds,
+                            "global_schedules": len(global_tasks),
+                            "mcps": tot_mcps,
+                            "nodes": len(all_nodes_overview),
+                            "online_nodes": online_nodes_total,
+                            "storage_bytes": tot_storage,
+                        },
+                    },
+                )
+                return
+
+            ucfg = self._user_config()
+            if path == "/api/schedules":
+                active_uid = self._active_user_id()
+                is_central = self._is_central_server()
+                users_list = list_users(state.config)
+                user_map = {u.id: u for u in users_list}
+                active_u = user_map.get(active_uid)
+                active_disp = (
+                    (active_u.display_name or active_u.username) if active_u else active_uid
+                )
+                tasks_raw = list_scheduled_tasks(ucfg)
+                tasks_out = [
+                    {
+                        **t.to_dict(),
+                        "scope": "user",
+                        "target_user": t.target_user or active_uid,
+                        "owner_user_id": active_uid,
+                        "owner_display_name": active_disp,
+                    }
+                    for t in tasks_raw
+                ]
+                global_tasks_out: list[dict[str, Any]] = (
+                    [
+                        {
+                            **gt.to_dict(),
+                            "scope": "global",
+                            "target_user": "",
+                            "owner_user_id": "",
+                            "owner_display_name": "Todos los nodos (Global)",
+                        }
+                        for gt in list_scheduled_tasks(state.config, is_global=True)
+                    ]
+                    if is_central
+                    else []
+                )
+                all_user_tasks_out: list[dict[str, Any]] = []
+                inc_all = (qs.get("include_all_users", [""])[0] or "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                if is_central and inc_all and (active_u is None or active_u.role == "admin"):
+                    for usr in users_list:
+                        u_cfg_i = config_for_user(state.config, usr.id)
+                        u_disp = usr.display_name or usr.username
+                        all_user_tasks_out.extend(
+                            {
+                                **ut.to_dict(),
+                                "scope": "user",
+                                "target_user": ut.target_user or usr.id,
+                                "owner_user_id": usr.id,
+                                "owner_display_name": u_disp,
+                            }
+                            for ut in list_scheduled_tasks(u_cfg_i)
+                        )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "tasks": tasks_out,
+                        "global_tasks": global_tasks_out,
+                        "all_user_tasks": all_user_tasks_out,
+                        "device_role": "central" if is_central else "node",
+                        "active_user_id": active_uid,
+                        "users": [
+                            {
+                                "id": u.id,
+                                "username": u.username,
+                                "display_name": u.display_name,
+                                "role": u.role,
+                            }
+                            for u in users_list
+                        ],
                         "suggestions": SUGGESTED_TASK_TEMPLATES,
                         "storage_path": str(schedules_db_path(ucfg)),
+                        "global_storage_path": str(global_schedules_db_path(state.config)),
                         "clock": get_clock_settings(ucfg),
                     },
                 )
@@ -1437,7 +1690,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_sruns = re.match(r"^/api/schedules/(\d+)/runs$", path)
             if m_sruns:
-                runs = list_scheduled_runs(ucfg, int(m_sruns.group(1)))
+                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=qs)
+                runs = list_scheduled_runs(
+                    sched_cfg, int(m_sruns.group(1)), is_global=sched_is_global
+                )
                 self._send_json(HTTPStatus.OK, {"runs": [r.to_dict() for r in runs]})
                 return
 
@@ -2047,21 +2303,34 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 publish_live_event("commands_updated", user_id=self._active_user_id())
                 self._send_json(HTTPStatus.OK, {"deleted": True, "name": sk_name})
                 return
+            del_qs = urllib.parse.parse_qs(parsed.query)
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
             if m_srun_del:
-                removed = delete_scheduled_run(ucfg, int(m_srun_del.group(1)))
+                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                removed = delete_scheduled_run(
+                    sched_cfg, int(m_srun_del.group(1)), is_global=sched_is_global
+                )
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_sruns_clr = re.match(r"^/api/schedules/(\d+)/runs$", parsed.path)
             if m_sruns_clr:
-                cleared = clear_scheduled_runs(ucfg, int(m_sruns_clr.group(1)))
+                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                cleared = clear_scheduled_runs(
+                    sched_cfg, int(m_sruns_clr.group(1)), is_global=sched_is_global
+                )
                 self._send_json(HTTPStatus.OK, {"deleted_count": cleared})
                 return
             m_sched = re.match(r"^/api/schedules/(\d+)$", parsed.path)
             if m_sched:
-                removed = delete_scheduled_task(ucfg, int(m_sched.group(1)))
+                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                removed = delete_scheduled_task(
+                    sched_cfg, int(m_sched.group(1)), is_global=sched_is_global
+                )
                 if removed:
-                    self._publish_user_event("schedule_updated")
+                    if sched_is_global:
+                        publish_live_event("schedule_updated", scope="global")
+                    else:
+                        publish_live_event("schedule_updated", user_id=sched_uid)
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             if parsed.path == "/api/memory":
@@ -2701,20 +2970,37 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_stog = re.match(r"^/api/schedules/(\d+)/toggle$", path)
             if m_stog:
+                post_qs = urllib.parse.parse_qs(parsed.query)
+                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                    body=body, qs=post_qs
+                )
                 updated = toggle_scheduled_task(
-                    ucfg, int(m_stog.group(1)), bool(body.get("enabled", True))
+                    sched_cfg,
+                    int(m_stog.group(1)),
+                    bool(body.get("enabled", True)),
+                    is_global=sched_is_global,
                 )
                 if updated is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Task not found"})
                     return
-                self._publish_user_event("schedule_updated", task_id=updated.id)
+                if sched_is_global:
+                    publish_live_event("schedule_updated", task_id=updated.id, scope="global")
+                else:
+                    publish_live_event("schedule_updated", task_id=updated.id, user_id=sched_uid)
                 self._send_json(HTTPStatus.OK, {"task": updated.to_dict()})
                 return
 
             m_srun = re.match(r"^/api/schedules/(\d+)/run$", path)
             if m_srun:
+                post_qs = urllib.parse.parse_qs(parsed.query)
+                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(
+                    body=body, qs=post_qs
+                )
                 try:
-                    run_res = execute_scheduled_task(ucfg, int(m_srun.group(1)))
+                    if sched_is_global:
+                        run_res = execute_global_scheduled_task(state.config, int(m_srun.group(1)))
+                    else:
+                        run_res = execute_scheduled_task(sched_cfg, int(m_srun.group(1)))
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -2971,6 +3257,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     delivered = get_notification_bus().publish(
                         {
                             "event": "scheduled_done",
+                            "user_id": self._active_user_id(),
                             "task_id": 0,
                             "title": "llmctl · Prueba de notificación",
                             "status": "ok",
@@ -4204,7 +4491,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._write_sse("error", {"message": simplify_error_message(str(exc))})
 
         def _handle_schedule_create(self, body: dict[str, Any]) -> None:
-            ucfg = self._user_config()
+            sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                body=body, allow_explicit_unassigned=True
+            )
             preset = str(body.get("preset") or "daily").strip().lower()
             time_hhmm = str(body.get("time") or "09:00").strip()
             weekday = int(body.get("weekday", 1))
@@ -4221,7 +4510,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 raw_model = body.get("model")
                 eff_model = str(raw_model).strip() if raw_model is not None else state.default_model
                 task = create_scheduled_task(
-                    ucfg,
+                    sched_cfg,
                     title=str(body.get("title") or ""),
                     prompt=str(body.get("prompt") or ""),
                     schedule_expr=expr,
@@ -4234,12 +4523,28 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     offline_policy=str(body.get("offline_policy") or "fallback"),
                     fallback_model=str(body.get("fallback_model") or ""),
                     timeout_s=int(body.get("timeout_s") or body.get("timeout") or 0),
+                    scope="global" if sched_is_global else "user",
+                    target_user="" if sched_is_global else sched_uid,
+                    is_global=sched_is_global,
                 )
             except (ValueError, TypeError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
-            get_notification_bus().publish({"event": "schedule_updated", "task_id": task.id})
-            self._send_json(HTTPStatus.CREATED, {"task": task.to_dict()})
+            if sched_is_global:
+                publish_live_event("schedule_updated", task_id=task.id, scope="global")
+            else:
+                publish_live_event("schedule_updated", task_id=task.id, user_id=sched_uid)
+            owner_u = get_user(state.config, sched_uid) if sched_uid else None
+            task_payload = {
+                **task.to_dict(),
+                "owner_user_id": "" if sched_is_global else sched_uid,
+                "owner_display_name": (
+                    "Todos los nodos (Global)"
+                    if sched_is_global
+                    else (owner_u.display_name or owner_u.username if owner_u else sched_uid)
+                ),
+            }
+            self._send_json(HTTPStatus.CREATED, {"task": task_payload})
 
         def _handle_mcp_save(self, body: dict[str, Any]) -> None:
             ucfg = self._user_config()

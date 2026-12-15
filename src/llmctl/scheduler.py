@@ -21,7 +21,14 @@ from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.history import history_db_path
 from llmctl.http_client import HttpError, request_json
 from llmctl.i18n import tr
-from llmctl.nodes import probe_node_models, resolve_inference_target
+from llmctl.nodes import (
+    InferenceNode,
+    config_for_node,
+    load_node_link,
+    load_nodes,
+    probe_node_models,
+    resolve_inference_target,
+)
 from llmctl.notifications import dispatch_task_notifications
 from llmctl.presets import list_presets
 from llmctl.research import CapabilityGateError, run_deep_research, strip_thinking_tags
@@ -38,6 +45,7 @@ DEFAULT_SCHEDULER_MCP_TOP_K_GPU = 6
 DEFAULT_SCHEDULER_DIRECT_LIMIT_CPU = 8
 DEFAULT_SCHEDULER_DIRECT_LIMIT_GPU = 10
 VALID_OFFLINE_POLICIES = frozenset({"fallback", "defer", "skip"})
+VALID_TASK_SCOPES = frozenset({"user", "global"})
 
 _SCHED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -58,7 +66,9 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     max_runs INTEGER NOT NULL DEFAULT 50,
     offline_policy TEXT NOT NULL DEFAULT 'fallback',
     fallback_model TEXT NOT NULL DEFAULT '',
-    timeout_s INTEGER NOT NULL DEFAULT 0
+    timeout_s INTEGER NOT NULL DEFAULT 0,
+    scope TEXT NOT NULL DEFAULT 'user',
+    target_user TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_runs (
@@ -147,6 +157,8 @@ class ScheduledTask:
     offline_policy: str = "fallback"
     fallback_model: str = ""
     timeout_s: int = 0
+    scope: str = "user"
+    target_user: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -167,13 +179,22 @@ class ScheduledRun:
         return asdict(self)
 
 
-def schedules_db_path(config: AppConfig) -> Path:
+def global_schedules_db_path(config: AppConfig) -> Path:
+    """Dedicated SQLite path for unassigned global central-server tasks (runs on all nodes)."""
+    return config.config_file.parent / "global_schedules.db"
+
+
+def schedules_db_path(config: AppConfig, *, is_global: bool = False) -> Path:
     """Dedicated persistent SQLite path for scheduled tasks (independent of history.db)."""
+    if is_global:
+        return global_schedules_db_path(config)
     return config.config_file.parent / "schedules.db"
 
 
-def _ensure_schedules_db(config: AppConfig) -> Path:
-    """Return `schedules.db`, migrating any legacy rows from `history.db` once if present."""
+def _ensure_schedules_db(config: AppConfig, *, is_global: bool = False) -> Path:
+    """Return `schedules.db` (or `global_schedules.db`), migrating legacy `history.db` rows once."""
+    if is_global:
+        return global_schedules_db_path(config)
     target = schedules_db_path(config)
     if target.is_file():
         return target
@@ -244,6 +265,14 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
         if "timeout_s" not in cols:
             conn.execute(
                 "ALTER TABLE scheduled_tasks ADD COLUMN timeout_s INTEGER NOT NULL DEFAULT 0"
+            )
+        if "scope" not in cols:
+            conn.execute(
+                "ALTER TABLE scheduled_tasks ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'"
+            )
+        if "target_user" not in cols:
+            conn.execute(
+                "ALTER TABLE scheduled_tasks ADD COLUMN target_user TEXT NOT NULL DEFAULT ''"
             )
         if not existed and os.name != "nt":
             with contextlib.suppress(OSError):
@@ -560,7 +589,7 @@ def build_schedule_expr(
 _TASK_SELECT_COLS = (
     "id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
     "rigor_level, depth, enabled, last_run_at, last_status, last_error, max_runs, "
-    "offline_policy, fallback_model, timeout_s"
+    "offline_policy, fallback_model, timeout_s, scope, target_user"
 )
 
 
@@ -614,6 +643,9 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
     pol = raw_pol if raw_pol in VALID_OFFLINE_POLICIES else "fallback"
     fb = str(row[16]).strip() if len(row) > 16 and row[16] is not None else ""
     t_out = _sanitize_task_timeout_s(int(row[17])) if len(row) > 17 and row[17] is not None else 0
+    raw_scope = str(row[18]).strip().lower() if len(row) > 18 and row[18] is not None else "user"
+    scope = raw_scope if raw_scope in VALID_TASK_SCOPES else "user"
+    target_user = str(row[19]).strip() if len(row) > 19 and row[19] is not None else ""
     return ScheduledTask(
         id=int(row[0]),
         created_at=str(row[1]),
@@ -637,6 +669,8 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
         offline_policy=pol,
         fallback_model=fb,
         timeout_s=t_out,
+        scope=scope,
+        target_user=target_user,
     )
 
 
@@ -656,6 +690,9 @@ def create_scheduled_task(
     offline_policy: str = "fallback",
     fallback_model: str = "",
     timeout_s: int = 0,
+    scope: str = "user",
+    target_user: str = "",
+    is_global: bool = False,
 ) -> ScheduledTask:
     clean_prompt = prompt.strip()
     if not clean_prompt:
@@ -671,14 +708,18 @@ def create_scheduled_task(
         clean_pol = "fallback"
     clean_fb = fallback_model.strip()
     clean_timeout = _sanitize_task_timeout_s(timeout_s)
+    use_global = bool(is_global) or scope.strip().lower() == "global"
+    eff_scope = "global" if use_global else "user"
+    eff_target_user = "" if use_global else target_user.strip()
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    with _connect(_ensure_schedules_db(config)) as conn:
+    with _connect(_ensure_schedules_db(config, is_global=use_global)) as conn:
         cur = conn.execute(
             "INSERT INTO scheduled_tasks "
             "(created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
-            "rigor_level, depth, enabled, max_runs, offline_policy, fallback_model, timeout_s) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "rigor_level, depth, enabled, max_runs, offline_policy, fallback_model, timeout_s, "
+            "scope, target_user) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 now_iso,
                 clean_title,
@@ -694,6 +735,8 @@ def create_scheduled_task(
                 clean_pol,
                 clean_fb,
                 clean_timeout,
+                eff_scope,
+                eff_target_user,
             ),
         )
         tid = int(cur.lastrowid or 0)
@@ -704,13 +747,15 @@ def create_scheduled_task(
     return _row_to_task(row)
 
 
-def rename_node_slug_in_schedules(config: AppConfig, old_slug: str, new_slug: str) -> int:
+def rename_node_slug_in_schedules(
+    config: AppConfig, old_slug: str, new_slug: str, *, is_global: bool = False
+) -> int:
     """Update scheduled tasks referencing `model@old_slug` to `model@new_slug`."""
     old_clean = old_slug.strip().lower()
     new_clean = new_slug.strip().lower()
     if not old_clean or not new_clean or old_clean == new_clean:
         return 0
-    db = _ensure_schedules_db(config)
+    db = _ensure_schedules_db(config, is_global=is_global)
     if not db.is_file():
         return 0
     updated = 0
@@ -729,8 +774,8 @@ def rename_node_slug_in_schedules(config: AppConfig, old_slug: str, new_slug: st
     return updated
 
 
-def list_scheduled_tasks(config: AppConfig) -> list[ScheduledTask]:
-    db = _ensure_schedules_db(config)
+def list_scheduled_tasks(config: AppConfig, *, is_global: bool = False) -> list[ScheduledTask]:
+    db = _ensure_schedules_db(config, is_global=is_global)
     if not db.is_file():
         return []
     with _connect(db) as conn:
@@ -740,8 +785,10 @@ def list_scheduled_tasks(config: AppConfig) -> list[ScheduledTask]:
     return [_row_to_task(r) for r in rows]
 
 
-def get_scheduled_task(config: AppConfig, task_id: int) -> ScheduledTask | None:
-    db = _ensure_schedules_db(config)
+def get_scheduled_task(
+    config: AppConfig, task_id: int, *, is_global: bool = False
+) -> ScheduledTask | None:
+    db = _ensure_schedules_db(config, is_global=is_global)
     if not db.is_file():
         return None
     with _connect(db) as conn:
@@ -752,8 +799,10 @@ def get_scheduled_task(config: AppConfig, task_id: int) -> ScheduledTask | None:
     return _row_to_task(row) if row else None
 
 
-def toggle_scheduled_task(config: AppConfig, task_id: int, enabled: bool) -> ScheduledTask | None:
-    with _connect(_ensure_schedules_db(config)) as conn:
+def toggle_scheduled_task(
+    config: AppConfig, task_id: int, enabled: bool, *, is_global: bool = False
+) -> ScheduledTask | None:
+    with _connect(_ensure_schedules_db(config, is_global=is_global)) as conn:
         cur = conn.execute(
             "UPDATE scheduled_tasks SET enabled = ? WHERE id = ?",
             (1 if enabled else 0, int(task_id)),
@@ -781,9 +830,10 @@ def update_scheduled_task(
     fallback_model: str | None = None,
     enabled: bool | None = None,
     timeout_s: int | None = None,
+    is_global: bool = False,
 ) -> ScheduledTask | None:
     """Update an existing scheduled task atomically in SQLite."""
-    existing = get_scheduled_task(config, task_id)
+    existing = get_scheduled_task(config, task_id, is_global=is_global)
     if existing is None:
         return None
 
@@ -813,7 +863,7 @@ def update_scheduled_task(
         _sanitize_task_timeout_s(timeout_s) if timeout_s is not None else existing.timeout_s
     )
 
-    with _connect(_ensure_schedules_db(config)) as conn:
+    with _connect(_ensure_schedules_db(config, is_global=is_global)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET title = ?, prompt = ?, schedule_expr = ?, "
             "schedule_label = ?, model = ?, max_runs = ?, offline_policy = ?, "
@@ -839,15 +889,17 @@ def update_scheduled_task(
     return _row_to_task(row) if row else None
 
 
-def delete_scheduled_task(config: AppConfig, task_id: int) -> bool:
-    with _connect(_ensure_schedules_db(config)) as conn:
+def delete_scheduled_task(config: AppConfig, task_id: int, *, is_global: bool = False) -> bool:
+    with _connect(_ensure_schedules_db(config, is_global=is_global)) as conn:
         conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
         cur = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (int(task_id),))
         return cur.rowcount > 0
 
 
-def list_scheduled_runs(config: AppConfig, task_id: int, *, limit: int = 15) -> list[ScheduledRun]:
-    db = _ensure_schedules_db(config)
+def list_scheduled_runs(
+    config: AppConfig, task_id: int, *, limit: int = 15, is_global: bool = False
+) -> list[ScheduledRun]:
+    db = _ensure_schedules_db(config, is_global=is_global)
     if not db.is_file():
         return []
     with _connect(db) as conn:
@@ -859,9 +911,9 @@ def list_scheduled_runs(config: AppConfig, task_id: int, *, limit: int = 15) -> 
     return [ScheduledRun(*r) for r in rows]
 
 
-def delete_scheduled_run(config: AppConfig, run_id: int) -> bool:
+def delete_scheduled_run(config: AppConfig, run_id: int, *, is_global: bool = False) -> bool:
     """Delete a single execution run from `schedules.db` by its numeric id."""
-    db = _ensure_schedules_db(config)
+    db = _ensure_schedules_db(config, is_global=is_global)
     if not db.is_file():
         return False
     with _connect(db) as conn:
@@ -869,9 +921,9 @@ def delete_scheduled_run(config: AppConfig, run_id: int) -> bool:
         return cur.rowcount > 0
 
 
-def clear_scheduled_runs(config: AppConfig, task_id: int) -> int:
+def clear_scheduled_runs(config: AppConfig, task_id: int, *, is_global: bool = False) -> int:
     """Delete all recorded execution runs for a scheduled task (keeping the task itself)."""
-    db = _ensure_schedules_db(config)
+    db = _ensure_schedules_db(config, is_global=is_global)
     if not db.is_file():
         return 0
     with _connect(db) as conn:
@@ -879,9 +931,9 @@ def clear_scheduled_runs(config: AppConfig, task_id: int) -> int:
         return max(0, int(cur.rowcount))
 
 
-def clear_all_schedules(config: AppConfig) -> tuple[int, int]:
+def clear_all_schedules(config: AppConfig, *, is_global: bool = False) -> tuple[int, int]:
     """Physically delete all scheduled tasks and their run histories, then VACUUM."""
-    db = schedules_db_path(config)
+    db = schedules_db_path(config, is_global=is_global)
     if not db.is_file():
         return 0, 0
     with _connect(db) as conn:
@@ -922,117 +974,16 @@ def _is_local_chat_busy(config: AppConfig) -> bool:
     return any(bool(s.get("is_processing")) for s in slots if isinstance(s, dict))
 
 
-def execute_scheduled_task(
+def _run_single_prompt_inference(
     config: AppConfig,
-    task_id: int,
+    task: ScheduledTask,
     *,
-    notify: bool = True,
-    wait_for_idle_s: float = 0.0,
-) -> ScheduledRun:
-    """Run one scheduled task with chat-safe VRAM protection & offline-node resilience."""
-    task = get_scheduled_task(config, task_id)
-    if task is None:
-        raise KeyError(f"Tarea programada #{task_id} no encontrada.")
-
-    t0 = time.monotonic()
-    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
-
-    infer_cfg, infer_model, infer_node = resolve_inference_target(config, task.model)
-    prefix_note = ""
-    policy = task.offline_policy if task.offline_policy in VALID_OFFLINE_POLICIES else "fallback"
-
-    # 1. Offline hybrid node resilience: probe before failing or disrupting anything
-    if infer_node is not None:
-        node_ok, _node_models, _node_err = probe_node_models(infer_node, timeout=2.0)
-        if not node_ok:
-            if policy == "defer":
-                msg = (
-                    f"Esperando a que el nodo «{infer_node.name}» vuelva a estar online "
-                    "para ejecutar esta tarea."
-                )
-                with _connect(_ensure_schedules_db(config)) as conn:
-                    conn.execute(
-                        "UPDATE scheduled_tasks SET last_status = 'waiting_node', "
-                        "last_error = ? WHERE id = ?",
-                        (msg, task.id),
-                    )
-                return ScheduledRun(
-                    id=0,
-                    task_id=task.id,
-                    ran_at=ran_at,
-                    status="waiting_node",
-                    output_md=msg,
-                    elapsed_s=0.0,
-                )
-            if policy == "skip":
-                skip_md = (
-                    f"⏭️ Tarea omitida: el nodo «{infer_node.name}» estaba apagado a las {ran_at}."
-                )
-                keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
-                with _connect(_ensure_schedules_db(config)) as conn:
-                    conn.execute(
-                        "UPDATE scheduled_tasks SET last_run_at = ?, last_status = 'skipped', "
-                        "last_error = '' WHERE id = ?",
-                        (ran_at, task.id),
-                    )
-                    cur = conn.execute(
-                        "INSERT INTO scheduled_runs "
-                        "(task_id, ran_at, status, output_md, elapsed_s) "
-                        "VALUES (?, ?, 'skipped', ?, 0.0)",
-                        (task.id, ran_at, skip_md),
-                    )
-                    run_id = int(cur.lastrowid or 0)
-                    conn.execute(
-                        "DELETE FROM scheduled_runs WHERE task_id = ? AND id NOT IN ("
-                        "SELECT id FROM scheduled_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?"
-                        ")",
-                        (task.id, task.id, keep_runs),
-                    )
-                return ScheduledRun(
-                    id=run_id,
-                    task_id=task.id,
-                    ran_at=ran_at,
-                    status="skipped",
-                    output_md=skip_md,
-                    elapsed_s=0.0,
-                )
-            # Default: fallback to main server model
-            fb_model = _pick_server_fallback_model(config, task.fallback_model)
-            if fb_model:
-                prefix_note = (
-                    f"> ⚡ Nodo «{infer_node.name}» apagado — ejecutado con respaldo en el "
-                    f"servidor (`{fb_model}`).\n\n"
-                )
-                infer_cfg = config
-                infer_model = fb_model
-                infer_node = None
-
-    # 2. Local server protection: never interrupt an active chat & support Auto/VRAM restore
-    restore_prev_model = ""
-    if infer_node is None:
-        if wait_for_idle_s > 0:
-            deadline = time.monotonic() + wait_for_idle_s
-            while _is_local_chat_busy(config) and time.monotonic() < deadline:
-                time.sleep(min(2.0, max(0.2, deadline - time.monotonic())))
-        if not infer_model.strip() or infer_model.strip().lower() == "auto":
-            infer_model = _pick_server_fallback_model(config, task.fallback_model)
-        pre_loaded = detect_loaded_router_models(config)
-        if pre_loaded and infer_model and infer_model not in pre_loaded and config.models_max <= 1:
-            restore_prev_model = sorted(pre_loaded)[0]
-        # Safety-first: if >1 model is loaded and RAM/VRAM spikes, unload idle models first
-        with contextlib.suppress(Exception):
-            from llmctl.web_models import enforce_memory_safety_before_run
-
-            safety = enforce_memory_safety_before_run(config, infer_model)
-            if safety.get("reason"):
-                prefix_note += f"> 🛡️ {safety['reason']}\n\n"
-
-    with _connect(_ensure_schedules_db(config)) as conn:
-        conn.execute(
-            "UPDATE scheduled_tasks SET last_status = 'running', last_error = '' WHERE id = ?",
-            (task.id,),
-        )
-
+    infer_cfg: AppConfig,
+    infer_model: str,
+    infer_node: InferenceNode | None,
+    prefix_note: str = "",
+) -> tuple[str, str, str]:
+    """Execute one task prompt against *infer_cfg*/*infer_model* returning `(status, md, err)`."""
     status = "ok"
     output_md = ""
     err_msg = ""
@@ -1252,6 +1203,342 @@ def execute_scheduled_task(
         status = "error"
         err_msg = simplify_error_message(str(exc))
         output_md = f"**Error ejecutando tarea:** {err_msg}"
+    return status, output_md, err_msg
+
+
+def _collect_all_enabled_central_nodes(
+    base_config: AppConfig,
+) -> list[tuple[str, str, AppConfig, InferenceNode]]:
+    """Return `(owner_uid, owner_display, owner_cfg, node)` for all enabled nodes across users."""
+    from llmctl.users import config_for_user, list_users
+
+    entries: list[tuple[str, str, AppConfig, InferenceNode]] = []
+    seen_ids: set[str] = set()
+    for usr in list_users(base_config):
+        ucfg = config_for_user(base_config, usr.id)
+        for node in load_nodes(ucfg):
+            if not node.enabled or node.id in seen_ids:
+                continue
+            seen_ids.add(node.id)
+            entries.append((usr.id, usr.display_name or usr.username, ucfg, node))
+    return entries
+
+
+def _pick_node_model(
+    task_model: str, node_models: Sequence[str], fallback_models: Sequence[str]
+) -> str:
+    """Resolve the best model alias on a child node for a global scheduled task."""
+    avail = [m.strip() for m in (node_models or fallback_models) if m and m.strip()]
+    req = task_model.strip()
+    if req and req.lower() != "auto":
+        base_req = req.split("@", 1)[0].strip()
+        if base_req in avail:
+            return base_req
+    return avail[0] if avail else ""
+
+
+def execute_global_scheduled_task(
+    base_config: AppConfig,
+    task_id: int,
+    *,
+    notify: bool = True,
+    wait_for_idle_s: float = 0.0,
+) -> ScheduledRun:
+    """Run an unassigned central-server task across ALL registered nodes and notify all users."""
+    from llmctl.users import config_for_user, list_users
+
+    task = get_scheduled_task(base_config, task_id, is_global=True)
+    if task is None:
+        raise KeyError(f"Tarea global #{task_id} no encontrada.")
+
+    t0 = time.monotonic()
+    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    policy = task.offline_policy if task.offline_policy in VALID_OFFLINE_POLICIES else "fallback"
+
+    with _connect(_ensure_schedules_db(base_config, is_global=True)) as conn:
+        conn.execute(
+            "UPDATE scheduled_tasks SET last_status = 'running', last_error = '' WHERE id = ?",
+            (task.id,),
+        )
+
+    child_nodes = _collect_all_enabled_central_nodes(base_config)
+    sections: list[str] = []
+    errors: list[str] = []
+    ok_count = 0
+    total_targets = 0
+    deferred_count = 0
+    skipped_count = 0
+
+    # 1. Execute on central server itself when it has a local model or no child nodes exist
+    central_req_model = task.model.strip()
+    if "@" in central_req_model or not central_req_model or central_req_model.lower() == "auto":
+        central_model = _pick_server_fallback_model(base_config, task.fallback_model)
+    else:
+        central_model = central_req_model
+
+    if central_model or not child_nodes:
+        total_targets += 1
+        if wait_for_idle_s > 0:
+            deadline = time.monotonic() + wait_for_idle_s
+            while _is_local_chat_busy(base_config) and time.monotonic() < deadline:
+                time.sleep(min(2.0, max(0.2, deadline - time.monotonic())))
+        c_status, c_md, c_err = _run_single_prompt_inference(
+            base_config,
+            task,
+            infer_cfg=base_config,
+            infer_model=central_model,
+            infer_node=None,
+        )
+        if c_status == "ok":
+            ok_count += 1
+            sections.append(f"### Servidor central (`{central_model}`)\n\n{c_md}")
+        else:
+            errors.append(f"Servidor central: {c_err}")
+            sections.append(f"### Servidor central\n\n{c_md}")
+
+    # 2. Execute across every enabled registered child node
+    for _owner_uid, owner_display, owner_cfg, node in child_nodes:
+        total_targets += 1
+        node_label = f"Nodo @{node.slug} ({owner_display})"
+        node_ok, probed_models, _node_err = probe_node_models(node, timeout=2.0)
+        if not node_ok:
+            if policy == "defer":
+                deferred_count += 1
+                sections.append(
+                    f"### {node_label}\n\n"
+                    "⏳ En espera: nodo apagado; se reintentará al volver online."
+                )
+                continue
+            if policy == "skip":
+                skipped_count += 1
+                sections.append(
+                    f"### {node_label}\n\n⏭️ Omitido: el nodo estaba apagado a las {ran_at}."
+                )
+                continue
+            fb_model = _pick_server_fallback_model(base_config, task.fallback_model)
+            if fb_model:
+                fb_note = (
+                    f"> ⚡ Nodo «{node.name}» apagado — respaldo en servidor (`{fb_model}`).\n\n"
+                )
+                n_status, n_md, n_err = _run_single_prompt_inference(
+                    owner_cfg,
+                    task,
+                    infer_cfg=base_config,
+                    infer_model=fb_model,
+                    infer_node=None,
+                    prefix_note=fb_note,
+                )
+                if n_status == "ok":
+                    ok_count += 1
+                else:
+                    errors.append(f"{node_label}: {n_err}")
+                sections.append(f"### {node_label}\n\n{n_md}")
+            else:
+                errors.append(f"{node_label}: nodo apagado y sin modelo de respaldo.")
+                sections.append(
+                    f"### {node_label}\n\n**Error:** nodo apagado y sin modelo de respaldo."
+                )
+            continue
+
+        node_model = _pick_node_model(task.model, probed_models, node.cached_models)
+        if not node_model:
+            errors.append(f"{node_label}: sin modelos disponibles.")
+            sections.append(f"### {node_label}\n\n**Error:** sin modelos disponibles en el nodo.")
+            continue
+
+        n_status, n_md, n_err = _run_single_prompt_inference(
+            owner_cfg,
+            task,
+            infer_cfg=config_for_node(owner_cfg, node),
+            infer_model=node_model,
+            infer_node=node,
+        )
+        if n_status == "ok":
+            ok_count += 1
+            sections.append(f"### {node_label} (`{node_model}@{node.slug}`)\n\n{n_md}")
+        else:
+            errors.append(f"{node_label}: {n_err}")
+            sections.append(f"### {node_label}\n\n{n_md}")
+
+    if ok_count > 0:
+        status = "ok"
+    elif deferred_count > 0 and not errors:
+        status = "waiting_node"
+    elif skipped_count > 0 and not errors:
+        status = "skipped"
+    else:
+        status = "error"
+
+    err_msg = " · ".join(errors)[:500]
+    summary_header = (
+        f"> 🌐 **Ejecución global (todos los nodos):** {ok_count}/{total_targets} completados\n\n"
+    )
+    output_md = summary_header + "\n\n---\n\n".join(sections)
+
+    elapsed = round(max(0.01, time.monotonic() - t0), 2)
+    keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
+    with _connect(_ensure_schedules_db(base_config, is_global=True)) as conn:
+        conn.execute(
+            "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
+            "WHERE id = ?",
+            (ran_at, status, err_msg, task.id),
+        )
+        cur = conn.execute(
+            "INSERT INTO scheduled_runs (task_id, ran_at, status, output_md, elapsed_s) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, ran_at, status, output_md, elapsed),
+        )
+        run_id = int(cur.lastrowid or 0)
+        conn.execute(
+            "DELETE FROM scheduled_runs WHERE task_id = ? AND id NOT IN ("
+            "SELECT id FROM scheduled_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?"
+            ")",
+            (task.id, task.id, keep_runs),
+        )
+    run_obj = ScheduledRun(
+        id=run_id,
+        task_id=task.id,
+        ran_at=ran_at,
+        status=status,
+        output_md=output_md,
+        elapsed_s=elapsed,
+    )
+    if notify:
+        for usr in list_users(base_config):
+            ucfg = config_for_user(base_config, usr.id)
+            with contextlib.suppress(Exception):
+                dispatch_task_notifications(
+                    ucfg,
+                    task_id=task.id,
+                    title=f"[Global] {task.title}",
+                    output_md=output_md,
+                    status=status,
+                    ran_at=ran_at,
+                    user_id=usr.id,
+                )
+    return run_obj
+
+
+def execute_scheduled_task(
+    config: AppConfig,
+    task_id: int,
+    *,
+    notify: bool = True,
+    wait_for_idle_s: float = 0.0,
+) -> ScheduledRun:
+    """Run one user-scoped scheduled task with chat-safe VRAM protection & offline resilience."""
+    task = get_scheduled_task(config, task_id)
+    if task is None:
+        raise KeyError(f"Tarea programada #{task_id} no encontrada.")
+
+    t0 = time.monotonic()
+    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    infer_cfg, infer_model, infer_node = resolve_inference_target(config, task.model)
+    prefix_note = ""
+    policy = task.offline_policy if task.offline_policy in VALID_OFFLINE_POLICIES else "fallback"
+
+    # 1. Offline hybrid node resilience: probe before failing or disrupting anything
+    if infer_node is not None:
+        node_ok, _node_models, _node_err = probe_node_models(infer_node, timeout=2.0)
+        if not node_ok:
+            if policy == "defer":
+                msg = (
+                    f"Esperando a que el nodo «{infer_node.name}» vuelva a estar online "
+                    "para ejecutar esta tarea."
+                )
+                with _connect(_ensure_schedules_db(config)) as conn:
+                    conn.execute(
+                        "UPDATE scheduled_tasks SET last_status = 'waiting_node', "
+                        "last_error = ? WHERE id = ?",
+                        (msg, task.id),
+                    )
+                return ScheduledRun(
+                    id=0,
+                    task_id=task.id,
+                    ran_at=ran_at,
+                    status="waiting_node",
+                    output_md=msg,
+                    elapsed_s=0.0,
+                )
+            if policy == "skip":
+                skip_md = (
+                    f"⏭️ Tarea omitida: el nodo «{infer_node.name}» estaba apagado a las {ran_at}."
+                )
+                keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
+                with _connect(_ensure_schedules_db(config)) as conn:
+                    conn.execute(
+                        "UPDATE scheduled_tasks SET last_run_at = ?, last_status = 'skipped', "
+                        "last_error = '' WHERE id = ?",
+                        (ran_at, task.id),
+                    )
+                    cur = conn.execute(
+                        "INSERT INTO scheduled_runs "
+                        "(task_id, ran_at, status, output_md, elapsed_s) "
+                        "VALUES (?, ?, 'skipped', ?, 0.0)",
+                        (task.id, ran_at, skip_md),
+                    )
+                    run_id = int(cur.lastrowid or 0)
+                    conn.execute(
+                        "DELETE FROM scheduled_runs WHERE task_id = ? AND id NOT IN ("
+                        "SELECT id FROM scheduled_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?"
+                        ")",
+                        (task.id, task.id, keep_runs),
+                    )
+                return ScheduledRun(
+                    id=run_id,
+                    task_id=task.id,
+                    ran_at=ran_at,
+                    status="skipped",
+                    output_md=skip_md,
+                    elapsed_s=0.0,
+                )
+            # Default: fallback to main server model
+            fb_model = _pick_server_fallback_model(config, task.fallback_model)
+            if fb_model:
+                prefix_note = (
+                    f"> ⚡ Nodo «{infer_node.name}» apagado — ejecutado con respaldo en el "
+                    f"servidor (`{fb_model}`).\n\n"
+                )
+                infer_cfg = config
+                infer_model = fb_model
+                infer_node = None
+
+    # 2. Local server protection: never interrupt an active chat & support Auto/VRAM restore
+    restore_prev_model = ""
+    if infer_node is None:
+        if wait_for_idle_s > 0:
+            deadline = time.monotonic() + wait_for_idle_s
+            while _is_local_chat_busy(config) and time.monotonic() < deadline:
+                time.sleep(min(2.0, max(0.2, deadline - time.monotonic())))
+        if not infer_model.strip() or infer_model.strip().lower() == "auto":
+            infer_model = _pick_server_fallback_model(config, task.fallback_model)
+        pre_loaded = detect_loaded_router_models(config)
+        if pre_loaded and infer_model and infer_model not in pre_loaded and config.models_max <= 1:
+            restore_prev_model = sorted(pre_loaded)[0]
+        # Safety-first: if >1 model is loaded and RAM/VRAM spikes, unload idle models first
+        with contextlib.suppress(Exception):
+            from llmctl.web_models import enforce_memory_safety_before_run
+
+            safety = enforce_memory_safety_before_run(config, infer_model)
+            if safety.get("reason"):
+                prefix_note += f"> 🛡️ {safety['reason']}\n\n"
+
+    with _connect(_ensure_schedules_db(config)) as conn:
+        conn.execute(
+            "UPDATE scheduled_tasks SET last_status = 'running', last_error = '' WHERE id = ?",
+            (task.id,),
+        )
+
+    try:
+        status, output_md, err_msg = _run_single_prompt_inference(
+            config,
+            task,
+            infer_cfg=infer_cfg,
+            infer_model=infer_model,
+            infer_node=infer_node,
+            prefix_note=prefix_note,
+        )
     finally:
         # Restore user's previously loaded VRAM model if this task evicted it
         if restore_prev_model and not _is_local_chat_busy(config):
@@ -1297,6 +1584,7 @@ def execute_scheduled_task(
                 output_md=output_md,
                 status=status,
                 ran_at=ran_at,
+                user_id=task.target_user or "",
             )
     return run_obj
 
@@ -1367,7 +1655,7 @@ class TaskSchedulerDaemon:
         self._ran_keys: set[tuple[str, int, str]] = set()
         self._sem = threading.Semaphore(self.max_concurrent)
         self._queue_lock = threading.Lock()
-        self._pending_items: list[tuple[AppConfig, int]] = []
+        self._pending_items: list[tuple[AppConfig, int, bool]] = []
         self._drain_thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -1379,6 +1667,13 @@ class TaskSchedulerDaemon:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def _is_central_server(self) -> bool:
+        with contextlib.suppress(Exception):
+            link = load_node_link(self.config)
+            if link is not None and link.enabled:
+                return False
+        return True
 
     def _user_configs(self) -> list[tuple[str, AppConfig]]:
         """Return `(user_id, isolated_config)` for every registered user on this server."""
@@ -1393,8 +1688,8 @@ class TaskSchedulerDaemon:
         return [("default", self.config)]
 
     def tick(self, now: datetime | None = None) -> list[int]:
-        """Collect due tasks across all isolated users, group by model, and enqueue execution."""
-        due_entries: list[tuple[AppConfig, ScheduledTask]] = []
+        """Collect due tasks across all isolated users + central global tasks and enqueue."""
+        due_entries: list[tuple[AppConfig, ScheduledTask, bool]] = []
         active_minute_keys: set[str] = set()
         for uid, ucfg in self._user_configs():
             current = now or now_for_scheduler(ucfg)
@@ -1411,25 +1706,49 @@ class TaskSchedulerDaemon:
                     if target_node is not None:
                         node_ok, _, _ = probe_node_models(target_node, timeout=1.5)
                         if node_ok:
-                            due_entries.append((ucfg, task))
+                            due_entries.append((ucfg, task, False))
                     continue
                 sig = (uid, task.id, minute_key)
                 if sig in self._ran_keys:
                     continue
                 if cron_matches(task.schedule_expr, current):
                     self._ran_keys.add(sig)
-                    due_entries.append((ucfg, task))
+                    due_entries.append((ucfg, task, False))
                     if task.schedule_expr.strip().startswith("@once "):
                         toggle_scheduled_task(ucfg, task.id, False)
+
+        # Evaluate unassigned global central-server tasks (run across all nodes)
+        if self._is_central_server():
+            g_current = now or now_for_scheduler(self.config)
+            g_minute_key = g_current.strftime("%Y-%m-%d %H:%M")
+            active_minute_keys.add(g_minute_key)
+            for gtask in list_scheduled_tasks(self.config, is_global=True):
+                if not gtask.enabled:
+                    continue
+                if gtask.last_status == "running" or gtask.last_run_at == g_minute_key:
+                    continue
+                if gtask.last_status == "waiting_node":
+                    nodes_all = _collect_all_enabled_central_nodes(self.config)
+                    if any(probe_node_models(nd, timeout=1.5)[0] for _, _, _, nd in nodes_all):
+                        due_entries.append((self.config, gtask, True))
+                    continue
+                gsig = ("__global__", gtask.id, g_minute_key)
+                if gsig in self._ran_keys:
+                    continue
+                if cron_matches(gtask.schedule_expr, g_current):
+                    self._ran_keys.add(gsig)
+                    due_entries.append((self.config, gtask, True))
+                    if gtask.schedule_expr.strip().startswith("@once "):
+                        toggle_scheduled_task(self.config, gtask.id, False, is_global=True)
 
         if not due_entries:
             return []
 
         loaded = detect_loaded_router_models(self.config) if len(due_entries) > 1 else set()
-        cfg_by_key = {(id(t)): ucfg for ucfg, t in due_entries}
-        ordered = order_tasks_by_model([t for _cfg, t in due_entries], loaded_models=loaded)
+        meta_by_key = {id(t): (ucfg, is_glob) for ucfg, t, is_glob in due_entries}
+        ordered = order_tasks_by_model([t for _cfg, t, _g in due_entries], loaded_models=loaded)
         triggered = [t.id for t in ordered]
-        enqueued = [(cfg_by_key[id(t)], t.id) for t in ordered]
+        enqueued = [(meta_by_key[id(t)][0], t.id, meta_by_key[id(t)][1]) for t in ordered]
 
         with self._queue_lock:
             self._pending_items.extend(enqueued)
@@ -1449,24 +1768,30 @@ class TaskSchedulerDaemon:
             with self._queue_lock:
                 if not self._pending_items:
                     return
-                task_cfg, task_id = self._pending_items.pop(0)
+                task_cfg, task_id, is_global = self._pending_items.pop(0)
             if self.max_concurrent == 1:
-                self._safe_run_for_config(task_cfg, task_id)
+                self._safe_run_for_config(task_cfg, task_id, is_global=is_global)
             else:
                 self._sem.acquire()
                 threading.Thread(
                     target=self._run_and_release,
-                    args=(task_cfg, task_id),
+                    args=(task_cfg, task_id, is_global),
                     daemon=True,
                 ).start()
 
-    def _run_and_release(self, task_cfg: AppConfig, task_id: int) -> None:
+    def _run_and_release(self, task_cfg: AppConfig, task_id: int, is_global: bool = False) -> None:
         try:
-            self._safe_run_for_config(task_cfg, task_id)
+            self._safe_run_for_config(task_cfg, task_id, is_global=is_global)
         finally:
             self._sem.release()
 
-    def _safe_run_for_config(self, task_cfg: AppConfig, task_id: int) -> None:
+    def _safe_run_for_config(
+        self, task_cfg: AppConfig, task_id: int, *, is_global: bool = False
+    ) -> None:
+        if is_global:
+            with contextlib.suppress(Exception):
+                execute_global_scheduled_task(self.config, task_id, wait_for_idle_s=60.0)
+            return
         if task_cfg is self.config:
             self._safe_run(task_id)
             return
