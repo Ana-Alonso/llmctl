@@ -2551,7 +2551,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                     "llmctl_user=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
                                 ),
                             ]
-                        elif caller_is_admin:
+                        elif caller_is_admin or not state.login_required():
                             switched_to_default = True
                             extra_hdrs = [
                                 (
