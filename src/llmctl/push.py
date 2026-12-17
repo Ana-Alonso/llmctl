@@ -273,6 +273,12 @@ def hardware_info_from_dict(data: dict[str, Any]) -> HardwareInfo:
 
 
 def _ssh_base_cmd(ssh_target: str, ssh_port: int = 22) -> list[str]:
+    from llmctl.nodes import validate_ssh_target
+
+    try:
+        clean_target = validate_ssh_target(ssh_target)
+    except ValueError as exc:
+        raise PushError(str(exc)) from exc
     ssh_bin = shutil.which("ssh")
     if not ssh_bin:
         raise PushError(
@@ -281,7 +287,7 @@ def _ssh_base_cmd(ssh_target: str, ssh_port: int = 22) -> list[str]:
     cmd = [ssh_bin]
     if ssh_port != 22:
         cmd.extend(["-p", str(int(ssh_port))])
-    cmd.append(ssh_target.strip())
+    cmd.extend(["--", clean_target])
     return cmd
 
 

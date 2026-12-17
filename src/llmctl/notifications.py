@@ -587,6 +587,24 @@ class NotificationBus:
                 delivered += 1
         return delivered
 
+    def notify_shutdown(self) -> int:
+        """Broadcast a shutdown sentinel so open SSE subscriber loops exit immediately."""
+        sentinel: dict[str, Any] = {"event": "__shutdown__"}
+        with self._lock:
+            targets = list(self._subscribers)
+        woken = 0
+        for q in targets:
+            try:
+                q.put_nowait(sentinel)
+                woken += 1
+            except queue.Full:
+                with contextlib.suppress(queue.Empty):
+                    q.get_nowait()
+                with contextlib.suppress(queue.Full):
+                    q.put_nowait(sentinel)
+                    woken += 1
+        return woken
+
 
 _GLOBAL_BUS = NotificationBus()
 

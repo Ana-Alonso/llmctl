@@ -423,7 +423,7 @@ def test_web_api_multiuser_and_node_sharing_endpoints(tmp_path: Path) -> None:
             body={
                 "mode": "all",
                 "shared_scopes": ["memory", "projects"],
-                "shared_root": "/tmp/shared-llmctl",
+                "shared_root": str(tmp_path / "shared-llmctl"),
             },
         )
         assert st == 200
@@ -432,7 +432,11 @@ def test_web_api_multiuser_and_node_sharing_endpoints(tmp_path: Path) -> None:
         st, sp, _ = _req_json(
             f"{base}/api/users/shared-spaces",
             method="POST",
-            body={"name": "Base común", "location": "/tmp/base", "node_ids": [n1["node"]["id"]]},
+            body={
+                "name": "Base común",
+                "location": str(tmp_path / "base"),
+                "node_ids": [n1["node"]["id"]],
+            },
         )
         assert st == 201
         assert sp["space"]["name"] == "Base común"

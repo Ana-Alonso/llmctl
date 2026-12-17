@@ -487,9 +487,16 @@ def _ensure_safe_shared_dir(
     raw_location: str,
     *,
     default_subname: str = "",
+    strict_containment: bool = False,
+    restrict_to_user_vault: bool = False,
 ) -> str:
     """Validate and materialize a shared folder strictly under untainted allowed base roots."""
-    allowed = _allowed_shared_bases(base_config)
+    if restrict_to_user_vault:
+        user_cfg = config_for_user(base_config, uid)
+        user_vault = os.path.normpath(os.path.realpath(str(user_cfg.state_dir)))
+        allowed: tuple[str, ...] = (user_vault,)
+    else:
+        allowed = _allowed_shared_bases(base_config)
     clean = raw_location.strip()
     if not clean:
         base_state = os.path.normpath(os.path.realpath(str(base_config.state_dir)))
@@ -508,8 +515,12 @@ def _ensure_safe_shared_dir(
 
     if "\x00" in clean or ".." in Path(clean).parts:
         raise ValueError("La ruta compartida no puede contener segmentos '..' ni caracteres nulos.")
-    _mkdir_if_contained(clean, allowed)
-    return clean
+    contained = _mkdir_if_contained(clean, allowed)
+    if contained is None:
+        if strict_containment or restrict_to_user_vault:
+            raise ValueError("La ruta compartida está fuera de los directorios autorizados.")
+        return clean
+    return contained
 
 
 def update_user_sharing_policy(
@@ -520,6 +531,8 @@ def update_user_sharing_policy(
     shared_scopes: list[str] | None = None,
     shared_root: str | None = None,
     target_node_ids: list[str] | None = None,
+    strict_containment: bool = False,
+    restrict_to_user_vault: bool = False,
 ) -> UserAccount:
     """Persist a user's node information-sharing policy."""
     uid = resolve_active_user_id(base_config, user_id)
@@ -546,7 +559,13 @@ def update_user_sharing_policy(
     if shared_root is not None:
         clean_root = shared_root.strip()
         if clean_root:
-            pol.shared_root = _ensure_safe_shared_dir(base_config, uid, clean_root)
+            pol.shared_root = _ensure_safe_shared_dir(
+                base_config,
+                uid,
+                clean_root,
+                strict_containment=strict_containment,
+                restrict_to_user_vault=restrict_to_user_vault,
+            )
         else:
             pol.shared_root = ""
     if target_node_ids is not None:
@@ -564,6 +583,8 @@ def add_user_shared_space(
     scopes: list[str] | None = None,
     node_ids: list[str] | None = None,
     description: str = "",
+    strict_containment: bool = False,
+    restrict_to_user_vault: bool = False,
 ) -> SharedSpace:
     """Create a custom shared information space and assign which nodes can share it."""
     clean_name = name.strip()
@@ -579,6 +600,8 @@ def add_user_shared_space(
         uid,
         location,
         default_subname=clean_name,
+        strict_containment=strict_containment,
+        restrict_to_user_vault=restrict_to_user_vault,
     )
     space = SharedSpace(
         id=f"sp_{uuid.uuid4().hex[:8]}",

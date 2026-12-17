@@ -553,6 +553,7 @@ def import_user_data_zip(
     *,
     reindex_rag: bool = True,
     apply_tombstones: bool = False,
+    allow_stdio_mcp: bool | None = None,
 ) -> dict[str, int]:
     """Restore projects, conversations, user memory, and schedules from an exported ZIP."""
     if len(raw_zip) > MAX_IMPORT_ZIP_BYTES:
@@ -875,6 +876,11 @@ def import_user_data_zip(
                     imported["skills"] += 1
 
         # 6. MCP Servers (merge non-destructively, skip existing names/slugs)
+        stdio_allowed = (
+            bool(allow_stdio_mcp)
+            if allow_stdio_mcp is not None
+            else not (config.homelab_enabled and not config.homelab_allow_remote_stdio_mcp)
+        )
         raw_mcps = _read_json("mcp_servers.json")
         if isinstance(raw_mcps, list):
             existing_mcp_names = {m.name.strip().lower() for m in load_mcp_servers(config)}
@@ -886,6 +892,8 @@ def import_user_data_zip(
                     continue
                 try:
                     srv = McpServerConfig.from_dict(m)
+                    if srv.transport == "stdio" and not stdio_allowed:
+                        continue
                     save_mcp_server(config, srv)
                     existing_mcp_names.add(mname.lower())
                     imported["mcp_servers"] += 1

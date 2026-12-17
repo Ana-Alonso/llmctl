@@ -73,8 +73,8 @@ def create_persistent_session(
     return token
 
 
-def get_persistent_session_user_id(config: AppConfig, token: str) -> str | None:
-    """Return bound `user_id` (`''` for global session) if valid/unexpired, else `None`."""
+def get_persistent_session_info(config: AppConfig, token: str) -> tuple[str, float] | None:
+    """Return `(bound_user_id, expires_at)` if *token* is valid and unexpired, else `None`."""
     clean = token.strip()
     if not clean:
         return None
@@ -90,12 +90,19 @@ def get_persistent_session_user_id(config: AppConfig, token: str) -> str | None:
             ).fetchone()
             if not row:
                 return None
-            if float(row[0]) <= now:
+            exp = float(row[0])
+            if exp <= now:
                 conn.execute("DELETE FROM web_sessions WHERE token_hash = ?", (thash,))
                 return None
-            return str(row[1] or "")
+            return str(row[1] or ""), exp
     except (sqlite3.Error, OSError):
         return None
+
+
+def get_persistent_session_user_id(config: AppConfig, token: str) -> str | None:
+    """Return bound `user_id` (`''` for global session) if valid/unexpired, else `None`."""
+    info = get_persistent_session_info(config, token)
+    return info[0] if info is not None else None
 
 
 def validate_persistent_session(config: AppConfig, token: str) -> bool:
@@ -122,7 +129,7 @@ def revoke_persistent_session(config: AppConfig, token: str) -> bool:
 
 
 def list_persistent_sessions(
-    config: AppConfig, *, current_token: str = ""
+    config: AppConfig, *, current_token: str = "", user_id: str | None = None
 ) -> list[dict[str, object]]:
     """Return active non-expired persistent sessions without exposing raw tokens."""
     db_path = sessions_db_path(config)
@@ -130,14 +137,22 @@ def list_persistent_sessions(
         return []
     now = time.time()
     cur_hash = _hash_token(current_token.strip()) if current_token.strip() else ""
+    filter_uid = user_id.strip() if isinstance(user_id, str) else None
     out: list[dict[str, object]] = []
     try:
         with _connect(db_path) as conn:
             conn.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (now,))
-            rows = conn.execute(
-                "SELECT token_hash, created_at, expires_at, user_id FROM web_sessions "
-                "ORDER BY created_at DESC"
-            ).fetchall()
+            if filter_uid is not None:
+                rows = conn.execute(
+                    "SELECT token_hash, created_at, expires_at, user_id FROM web_sessions "
+                    "WHERE user_id = ? ORDER BY created_at DESC",
+                    (filter_uid,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT token_hash, created_at, expires_at, user_id FROM web_sessions "
+                    "ORDER BY created_at DESC"
+                ).fetchall()
             for thash, created_at, expires_at, uid in rows:
                 s_hash = str(thash)
                 out.append(
@@ -154,15 +169,44 @@ def list_persistent_sessions(
     return out
 
 
-def revoke_other_persistent_sessions(config: AppConfig, *, keep_token: str = "") -> int:
-    """Revoke all active persistent sessions except *keep_token*."""
+def revoke_user_persistent_sessions(config: AppConfig, user_id: str) -> int:
+    """Revoke all persistent sessions bound to *user_id*."""
+    clean_uid = user_id.strip()
+    if not clean_uid:
+        return 0
+    db_path = sessions_db_path(config)
+    if not db_path.is_file():
+        return 0
+    try:
+        with _connect(db_path) as conn:
+            cur = conn.execute("DELETE FROM web_sessions WHERE user_id = ?", (clean_uid,))
+            return max(0, int(cur.rowcount or 0))
+    except (sqlite3.Error, OSError):
+        return 0
+
+
+def revoke_other_persistent_sessions(
+    config: AppConfig, *, keep_token: str = "", user_id: str | None = None
+) -> int:
+    """Revoke active persistent sessions except *keep_token* (optionally scoped to *user_id*)."""
     db_path = sessions_db_path(config)
     if not db_path.is_file():
         return 0
     keep = keep_token.strip()
+    filter_uid = user_id.strip() if isinstance(user_id, str) else None
     try:
         with _connect(db_path) as conn:
-            if keep:
+            if filter_uid is not None and keep:
+                cur = conn.execute(
+                    "DELETE FROM web_sessions WHERE user_id = ? AND token_hash != ?",
+                    (filter_uid, _hash_token(keep)),
+                )
+            elif filter_uid is not None:
+                cur = conn.execute(
+                    "DELETE FROM web_sessions WHERE user_id = ?",
+                    (filter_uid,),
+                )
+            elif keep:
                 cur = conn.execute(
                     "DELETE FROM web_sessions WHERE token_hash != ?",
                     (_hash_token(keep),),

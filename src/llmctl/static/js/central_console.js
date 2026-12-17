@@ -376,7 +376,7 @@ function renderConversationsManager() {
   list.innerHTML = '';
 
   if (state.convMgrTab === 'reports') {
-    const reps = (state.history || []).filter(r => !q || String(r.topic || '').toLowerCase().includes(q));
+    const reps = (state.allReports || []).filter(r => !q || String(r.topic || '').toLowerCase().includes(q));
     if (!reps.length) {
       list.innerHTML = '<div class="card" style="color:var(--muted);font-size:13px;">No hay informes Deep Research para este usuario.</div>';
       return;
@@ -476,10 +476,23 @@ if ($('cdNewUserBtn')) {
 }
 if ($('cdSyncNodesBtn')) {
   $('cdSyncNodesBtn').onclick = async () => {
-    await fetch('/api/nodes/sync-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-    showToast('Sincronización de nodos lanzada', 'ok');
-    loadCentralOverview();
-    loadNodes();
+    try {
+      const r = await fetch('/api/nodes/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        showToast(d.error || 'No se pudo sincronizar los nodos', 'err');
+        return;
+      }
+      showToast('Sincronización de nodos completada', 'ok');
+      loadCentralOverview();
+      loadNodes();
+    } catch (_) {
+      showToast('Error de red al sincronizar los nodos', 'err');
+    }
   };
 }
 if ($('cdFullBackupBtn')) $('cdFullBackupBtn').onclick = () => downloadCentralFullBackup();
