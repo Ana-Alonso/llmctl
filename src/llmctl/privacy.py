@@ -984,6 +984,8 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         sched_path = schedules_db_path(config)
         if sched_path.is_file():
             sched_path.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):
+                Path(f"{sched_path}{suffix}").unlink(missing_ok=True)
         mcps_del = clear_mcp_servers(config)
         notif_path = notifications_config_path(config)
         notif_removed = False
@@ -998,6 +1000,8 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         rag_path = rag_db_path(config)
         if rag_path.is_file():
             rag_path.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):
+                Path(f"{rag_path}{suffix}").unlink(missing_ok=True)
         from llmctl.web_sessions import clear_persistent_sessions
 
         clear_persistent_sessions(config)

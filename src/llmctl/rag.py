@@ -48,12 +48,18 @@ CREATE TABLE IF NOT EXISTS rag_chunks (
 CREATE INDEX IF NOT EXISTS idx_rag_chunks_scope
     ON rag_chunks (project_id, source_type, source_id);
 
+CREATE INDEX IF NOT EXISTS idx_rag_chunks_source
+    ON rag_chunks (source_type, source_id);
+
 CREATE TABLE IF NOT EXISTS rag_embeddings (
     chunk_id INTEGER PRIMARY KEY,
     embed_model TEXT NOT NULL,
     dim INTEGER NOT NULL,
     vec BLOB NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_rag_embeddings_model
+    ON rag_embeddings (embed_model);
 """
 
 _RAG_FTS_SCHEMA = """
@@ -119,22 +125,57 @@ def _fts5_supported(conn: sqlite3.Connection) -> bool:
         return False
 
 
+_INIT_RAG_LOCK = threading.Lock()
+_INIT_RAG_DBS: dict[tuple[str, int, int], bool] = {}
+
+
+def _rag_cache_key(db_path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    return (str(db_path.resolve()), int(st.st_ino), int(st.st_ctime_ns))
+
+
 @contextlib.contextmanager
 def _connect(db_path: Path) -> Generator[tuple[sqlite3.Connection, bool], None, None]:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     existed = db_path.exists()
-    conn = sqlite3.connect(str(db_path))
+    cache_key = _rag_cache_key(db_path) if existed else None
+    cached_fts = _INIT_RAG_DBS.get(cache_key) if cache_key is not None else None
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
     try:
-        conn.execute("PRAGMA secure_delete = ON")
-        conn.executescript(_RAG_BASE_SCHEMA)
-        has_fts = _fts5_supported(conn)
-        if not existed and os.name != "nt":
-            with contextlib.suppress(OSError):
-                os.chmod(db_path, 0o600)
+        conn.execute("PRAGMA busy_timeout = 10000")
+        if cached_fts is None:
+            with _INIT_RAG_LOCK:
+                cur_key = _rag_cache_key(db_path) if db_path.exists() else None
+                cached_fts = _INIT_RAG_DBS.get(cur_key) if cur_key is not None else None
+                if cached_fts is None:
+                    conn.execute("PRAGMA journal_mode = WAL")
+                    conn.execute("PRAGMA secure_delete = ON")
+                    conn.executescript(_RAG_BASE_SCHEMA)
+                    has_fts = _fts5_supported(conn)
+                    conn.commit()
+                    if not existed and os.name != "nt":
+                        with contextlib.suppress(OSError):
+                            os.chmod(db_path, 0o600)
+                    new_key = _rag_cache_key(db_path)
+                    if new_key is not None:
+                        _INIT_RAG_DBS[new_key] = has_fts
+                else:
+                    conn.execute("PRAGMA secure_delete = ON")
+                    has_fts = cached_fts
+        else:
+            conn.execute("PRAGMA secure_delete = ON")
+            has_fts = cached_fts
         yield conn, has_fts
-        conn.commit()
+        if conn.in_transaction:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if conn.in_transaction:
+            conn.rollback()
         raise
     finally:
         conn.close()
