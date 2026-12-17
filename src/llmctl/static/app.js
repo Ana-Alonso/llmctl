@@ -298,7 +298,11 @@ function getConvDateBucket(raw) {
   const lbl = d.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
   return lbl.charAt(0).toUpperCase() + lbl.slice(1);
 }
-function safeUrl(u) { return /^https?:\/\//i.test(u) ? escHtml(u) : '#'; }
+function safeRawUrl(u) {
+  const s = String(u || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '#';
+}
+function safeUrl(u) { return escHtml(safeRawUrl(u)); }
 function fmtCtx(n) { if (!n || n <= 0) return ''; return n >= 1024 ? `${Math.round(n / 1024)}k ctx` : `${n} ctx`; }
 
 function setAppBusy(delta) {
@@ -541,20 +545,34 @@ function splitThinkBlocks(raw) {
 
 function renderInline(text) {
   const codeSpans = [];
+  const linkSpans = [];
   const shielded = String(text || '').replace(/`([^`\n]+)`/g, (_, code) => {
     const token = `\u0000CODE${codeSpans.length}\u0000`;
     codeSpans.push(`<code>${escHtml(code)}</code>`);
     return token;
   });
   let out = escHtml(shielded);
-  out = out.replace(/\[\[(\d+|D\d+|I\d+)\]\]\((https?:\/\/[^\s)]+)\)/g,
-    (_, n, u) => `<a class="cite-pill" href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">[${n}]</a>`);
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_, lbl, u) => `<a href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`);
+  out = out.replace(/\[\[(\d+|D\d+|I\d+)\]\]\((https?:\/\/[^\s)]+)\)/g, (_, n, u) => {
+    const rawU = u.replace(/&amp;/g, '&');
+    const token = `\u0000LINK${linkSpans.length}\u0000`;
+    linkSpans.push(
+      `<a class="cite-pill" href="${safeUrl(rawU)}" target="_blank" rel="noopener noreferrer">[${n}]</a>`
+    );
+    return token;
+  });
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, lbl, u) => {
+    const rawU = u.replace(/&amp;/g, '&');
+    const token = `\u0000LINK${linkSpans.length}\u0000`;
+    linkSpans.push(
+      `<a href="${safeUrl(rawU)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`
+    );
+    return token;
+  });
   out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
   out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   out = out.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>');
+  out = out.replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => linkSpans[Number(idx)] || '');
   out = out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || '');
   return out;
 }
@@ -1244,7 +1262,10 @@ function renderChips() {
     const div = document.createElement('div');
     div.className = 'chip';
     const warnTitle = a.warnings && a.warnings.length ? ` title="${escHtml(a.warnings.join(' | '))}"` : '';
-    const thumb = a.thumbnail_url ? `<img src="${a.thumbnail_url}" alt="" />` : ICONS.file;
+    const safeThumb = a.thumbnail_url && /^(?:data:image\/|https?:\/\/|\/)/i.test(String(a.thumbnail_url))
+      ? escHtml(a.thumbnail_url)
+      : '';
+    const thumb = safeThumb ? `<img src="${safeThumb}" alt="" />` : ICONS.file;
     div.innerHTML = `${thumb}<span${warnTitle}>${escHtml(a.name)}</span>${a.warnings && a.warnings.length ? `<span class="warn-dot"${warnTitle}>!</span>` : ''}`;
     const btn = document.createElement('button');
     btn.innerHTML = ICONS.x;
@@ -3042,8 +3063,8 @@ function renderNotificationBadges() {
   }
   const tgLink = $('notifTgBotLink');
   if (tgLink) {
-    if (tgSt.bot_link) {
-      tgLink.href = tgSt.bot_link;
+    if (tgSt.bot_link && /^https?:\/\//i.test(String(tgSt.bot_link).trim())) {
+      tgLink.href = safeRawUrl(tgSt.bot_link);
       tgLink.textContent = tgSt.bot_username ? `Abrir @${tgSt.bot_username}` : 'Abrir bot en Telegram';
       tgLink.style.display = 'inline-flex';
     } else {
@@ -7548,7 +7569,7 @@ async function loadSystemHealth() {
     $('healthRagSummary').textContent = `RAG: ${rag.chunks_total || 0} fragmentos (${rag.mode || 'fts5_bm25'})`;
     const slots = d.slots || [];
     $('healthSlotsList').innerHTML = slots.length
-      ? slots.map((s, idx) => `<div>Slot #${s.id ?? idx}: <strong>${s.is_processing ? 'Procesando' : 'Libre'}</strong> · ctx ${s.n_ctx || '-'}</div>`).join('')
+      ? slots.map((s, idx) => `<div>Slot #${escHtml(s.id ?? idx)}: <strong>${s.is_processing ? 'Procesando' : 'Libre'}</strong> · ctx ${escHtml(s.n_ctx || '-')}</div>`).join('')
       : '<div style="color:var(--muted);">Sin slots activos reportados por llama-server ahora mismo.</div>';
     $('healthLogPath').textContent = d.log_path || 'Sin archivo de log';
     $('healthLogBox').textContent = (d.logs && d.logs.length) ? d.logs.join('\n') : 'No hay líneas recientes de log disponibles.';
@@ -7581,7 +7602,7 @@ async function checkLlmctlUpdates() {
         ? ` · Nodos actualizables (SSH/auto-sync): ${readyNodes}/${d.nodes_total}.`
         : '';
       box.innerHTML = d.update_available
-        ? `Disponible <strong>v${escHtml(d.latest_version)}</strong>${d.release_url ? ` (<a href="${escHtml(d.release_url)}" target="_blank" rel="noopener">ver release</a>)` : ''}${escHtml(sshNote)}`
+        ? `Disponible <strong>v${escHtml(d.latest_version)}</strong>${d.release_url && /^https?:\/\//i.test(String(d.release_url).trim()) ? ` (<a href="${safeUrl(d.release_url)}" target="_blank" rel="noopener noreferrer">ver release</a>)` : ''}${escHtml(sshNote)}`
         : `Tu instalación ya está en la última versión <strong>v${escHtml(d.current_version)}</strong>${escHtml(sshNote)}`;
     }
   } catch (_) {

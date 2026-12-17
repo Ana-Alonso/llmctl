@@ -539,7 +539,14 @@ def _toml_value(val: Any) -> str:
     if isinstance(val, list):
         inner = ", ".join(_toml_value(v) for v in val)
         return f"[{inner}]"
-    escaped = str(val).replace("\\", "\\\\").replace('"', '\\"')
+    escaped = (
+        str(val)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+    )
     return f'"{escaped}"'
 
 

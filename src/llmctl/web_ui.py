@@ -725,6 +725,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             if extra_headers:
                 pairs = extra_headers.items() if isinstance(extra_headers, dict) else extra_headers
@@ -1544,7 +1545,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             "default-src 'self'; "
                             "script-src 'unsafe-inline'; "
                             "style-src 'unsafe-inline'; "
-                            "img-src 'self' data:;"
+                            "img-src 'self' data:; "
+                            "base-uri 'self'; "
+                            "object-src 'none'; "
+                            "frame-ancestors 'none';"
                         ),
                     },
                 )
