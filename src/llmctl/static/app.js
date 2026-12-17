@@ -1827,7 +1827,7 @@ function renderConvMetaBar() {
           state.activeProjectId = targetPid || null;
           if (state.currentConvMeta) state.currentConvMeta.project_id = targetPid;
           renderConvMetaBar();
-          await Promise.all([loadProjects(), loadHistoryList()]);
+          await Promise.all([loadProjects(), loadConversations()]);
           const destObj = (state.projects || []).find(p => p.id === targetPid);
           showToast(destObj ? `Movida a «${destObj.name}»` : 'Movida a conversaciones generales', 'ok');
         } catch (_) {
@@ -3714,6 +3714,23 @@ async function loadHistory() {
   } catch (_) {}
 }
 
+async function openReport(reportId) {
+  try {
+    const fullRes = await fetch(`/api/research/history/${encodeURIComponent(reportId)}`);
+    const full = await fullRes.json();
+    if (!fullRes.ok) {
+      showToast(full.error || 'No se pudo abrir el informe', 'err');
+      return;
+    }
+    switchView('chat');
+    if ($('emptyState')) $('emptyState').style.display = 'none';
+    $('feed').innerHTML = '';
+    appendReportCard(full);
+  } catch (_) {
+    showToast('Error al cargar el informe', 'err');
+  }
+}
+
 function renderHistoryList() {
   const list = $('historyList');
   list.innerHTML = '';
@@ -3731,12 +3748,7 @@ function renderHistoryList() {
     const rFull = formatConvFullDate(r.created_at);
     body.title = rFull ? `${r.topic}\n${rFull}` : r.topic;
     body.innerHTML = `<div class="conv-row-head"><div class="history-title">${escHtml(r.topic)}</div>${rDate ? `<span class="conv-time-tag" title="${escHtml(rFull)}">${escHtml(rDate)}</span>` : ''}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
-    body.onclick = async () => {
-      const fullRes = await fetch(`/api/research/history/${r.id}`);
-      const full = await fullRes.json();
-      $('feed').innerHTML = '';
-      appendReportCard(full);
-    };
+    body.onclick = () => openReport(r.id);
     const delBtn = document.createElement('button');
     delBtn.className = 'history-del';
     delBtn.title = 'Eliminar informe';
@@ -6023,7 +6035,7 @@ function renderUsersView() {
             loadNodes(),
             loadMemory(),
             loadNotifications(),
-            loadPrivacyAudit(),
+            loadPrivacy(),
           ]);
         } else {
           await loadUsers();
