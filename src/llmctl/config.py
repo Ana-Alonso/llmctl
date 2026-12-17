@@ -27,7 +27,7 @@ DEFAULT_RESEARCH_DEPTH = "standard"
 DEFAULT_RESEARCH_RIGOR = 3
 DEFAULT_SCHEDULER_TIMEOUT = 300
 DEFAULT_SCHEDULER_MCP_TOP_K = 0  # 0 = auto (5 on CPU-only, 6 with GPU/remote node)
-LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}  # noqa: S104
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _LOCAL_ONLY_BIND_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 _RIGOR_ALIASES: dict[str, int] = {

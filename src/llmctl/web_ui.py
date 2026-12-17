@@ -417,7 +417,10 @@ def _same_listen_endpoint(host: str, port: int, upstream_url: str) -> bool:
         return False
     if up_host == listen_host:
         return True
-    return up_host in LOOPBACK_HOSTS and listen_host in LOOPBACK_HOSTS
+    wildcard_hosts = {"0.0.0.0", "::"}  # noqa: S104
+    return (up_host in LOOPBACK_HOSTS and listen_host in (LOOPBACK_HOSTS | wildcard_hosts)) or (
+        listen_host in LOOPBACK_HOSTS and up_host in wildcard_hosts
+    )
 
 
 _CHAT_QUALITY_SYSTEM_PROMPT = (
@@ -830,6 +833,32 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
         def _user_config(self) -> AppConfig:
             return config_for_user(state.config, self._active_user_id())
 
+        def _user_allowed_fs_roots(self, ucfg: AppConfig) -> list[Path]:
+            """Return allowed host roots for `/api/fs/browse`, attachments, and `@path` in chat.
+
+            Non-admin users are strictly confined to their own isolated user vault and explicitly
+            configured SharedSpaces rather than the server host's `$HOME` or `cwd`.
+            """
+            shared_roots = user_shared_space_roots(state.config, self._active_user_id())
+            if self._is_admin():
+                mcp_roots = [
+                    Path(a)
+                    for srv in load_mcp_servers(ucfg)
+                    if srv.transport == "stdio"
+                    for a in srv.args
+                    if a.startswith(("/", "~"))
+                ]
+                return default_allowed_roots([*mcp_roots, *shared_roots])
+            raw_roots = [ucfg.state_dir, ucfg.config_file.parent, *shared_roots]
+            seen: set[str] = set()
+            out: list[Path] = []
+            for r in raw_roots:
+                real = str(Path(r).expanduser().resolve())
+                if real not in seen:
+                    seen.add(real)
+                    out.append(Path(real))
+            return out
+
         def _is_central_server(self) -> bool:
             cur_link = load_node_link(state.config)
             return not (cur_link is not None and cur_link.enabled)
@@ -1120,6 +1149,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             if isinstance(body.get("target_node_ids"), list)
                             else None
                         ),
+                        strict_containment=True,
+                        restrict_to_user_vault=not self._is_admin(),
                     )
                 except (ValueError, TypeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
@@ -2046,18 +2077,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     lim = max(1, min(60, int((qs.get("limit") or ["25"])[0])))
                 except ValueError:
                     lim = 25
-                mcp_roots = [
-                    Path(a)
-                    for srv in load_mcp_servers(ucfg)
-                    if srv.transport == "stdio"
-                    for a in srv.args
-                    if a.startswith(("/", "~"))
-                ]
-                shared_roots = user_shared_space_roots(state.config, self._active_user_id())
                 entries = browse_filesystem_entries(
                     q_str,
                     limit=lim,
-                    allowed_roots=default_allowed_roots([*mcp_roots, *shared_roots]),
+                    allowed_roots=self._user_allowed_fs_roots(ucfg),
                 )
                 self._send_json(HTTPStatus.OK, {"entries": entries, "query": q_str})
                 return
@@ -2890,19 +2913,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing path"})
                     return
                 ucfg_att = self._user_config()
-                mcp_roots = [
-                    Path(a)
-                    for srv in load_mcp_servers(ucfg_att)
-                    if srv.transport == "stdio"
-                    for a in srv.args
-                    if a.startswith(("/", "~"))
-                ]
-                shared_roots = user_shared_space_roots(state.config, self._active_user_id())
                 try:
                     extracted = load_any_path_spec(
                         raw_p,
                         nodes=load_nodes(ucfg_att),
-                        allowed_roots=default_allowed_roots([*mcp_roots, *shared_roots]),
+                        allowed_roots=self._user_allowed_fs_roots(ucfg_att),
                     )
                 except (ValueError, OSError, AttachmentError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -3240,6 +3255,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             [str(n) for n in raw_nodes] if isinstance(raw_nodes, list) else None
                         ),
                         description=str(body.get("description") or ""),
+                        strict_containment=True,
+                        restrict_to_user_vault=not self._is_admin(),
                     )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
@@ -3499,7 +3516,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 target_cfg = config_for_user(state.config, target_uid)
                 try:
                     raw_zip = base64.b64decode(content_b64, validate=True)
-                    imported = import_user_data_zip(target_cfg, raw_zip)
+                    allow_stdio = not (
+                        state.config.homelab_enabled
+                        and not state.config.homelab_allow_remote_stdio_mcp
+                    )
+                    imported = import_user_data_zip(
+                        target_cfg, raw_zip, allow_stdio_mcp=allow_stdio
+                    )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -3884,8 +3907,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     raw_zip = base64.b64decode(b64, validate=True)
+                    allow_stdio = not (
+                        state.config.homelab_enabled
+                        and not state.config.homelab_allow_remote_stdio_mcp
+                    )
                     imported = import_user_data_zip(
-                        target_cfg, raw_zip, reindex_rag=False, apply_tombstones=True
+                        target_cfg,
+                        raw_zip,
+                        reindex_rag=False,
+                        apply_tombstones=True,
+                        allow_stdio_mcp=allow_stdio,
                     )
                 except (ValueError, RuntimeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
@@ -4225,10 +4256,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 at_paths, cleaned_last = extract_at_path_tokens(raw_last)
                 if at_paths:
                     active_nodes = load_nodes(ucfg)
+                    allowed_chat_roots = self._user_allowed_fs_roots(ucfg)
                     inline_atts: list[Attachment] = []
                     for pspec in at_paths:
                         with contextlib.suppress(AttachmentError, OSError, ValueError):
-                            inline_atts.extend(load_any_path_spec(pspec, nodes=active_nodes))
+                            inline_atts.extend(
+                                load_any_path_spec(
+                                    pspec,
+                                    nodes=active_nodes,
+                                    allowed_roots=allowed_chat_roots,
+                                )
+                            )
                     if inline_atts:
                         attachments = [*attachments, *inline_atts]
                         messages[-1]["content"] = cleaned_last or raw_last

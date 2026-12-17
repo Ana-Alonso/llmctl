@@ -678,6 +678,25 @@ def config_for_node(base_config: AppConfig, node: InferenceNode) -> AppConfig:
     )
 
 
+_SAFE_SSH_TARGET_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9._:\[\]-]+$")
+
+
+def validate_ssh_target(ssh_target: str) -> str:
+    """Validate an SSH `[user@]host` destination, blocking option injection (`-...`)."""
+    clean = ssh_target.strip()
+    if (
+        not clean
+        or clean.startswith("-")
+        or any(ch in clean for ch in (" ", "\t", "\r", "\n", "\x00"))
+        or not _SAFE_SSH_TARGET_RE.match(clean)
+    ):
+        raise ValueError(tr("Destino SSH inválido.", "Invalid SSH destination."))
+    host_part = clean.split("@", 1)[1] if "@" in clean else clean
+    if not host_part or host_part.startswith("-"):
+        raise ValueError(tr("Destino SSH inválido.", "Invalid SSH destination."))
+    return clean
+
+
 def build_node_bridge_command(
     ssh_target: str,
     *,
@@ -693,6 +712,7 @@ def build_node_bridge_command(
     When *background* is True (POSIX), adds `-f` so OpenSSH detaches cleanly into the background.
     When *batch_mode* is True, disables interactive prompts so background daemons never hang.
     """
+    clean_target = validate_ssh_target(ssh_target)
     binary = ssh_bin or shutil.which("ssh") or "ssh"
     cmd = [binary]
     if background:
@@ -719,7 +739,8 @@ def build_node_bridge_command(
             f"127.0.0.1:{int(remote_port)}:127.0.0.1:{int(local_port)}",
             "-p",
             str(int(ssh_port)),
-            ssh_target.strip(),
+            "--",
+            clean_target,
         ]
     )
     return cmd
@@ -1003,6 +1024,10 @@ def diagnose_remote_forward_failure(
         "    nxt = next((c for c in range(p + 1, min(p + 25, 65535)) if free(c)), 0)\n"
         '    print(f"PORT_IN_USE {nxt}")\n'
     )
+    try:
+        clean_target = validate_ssh_target(ssh_target)
+    except ValueError:
+        return {"reason": "unknown", "batch_ok": False, "detail": "", "suggested_port": None}
     probe_script = f"python3 -c '{probe_py}' {rport}"
     cmd = [
         binary,
@@ -1012,7 +1037,8 @@ def diagnose_remote_forward_failure(
         "ConnectTimeout=4",
         "-p",
         str(int(ssh_port)),
-        ssh_target.strip(),
+        "--",
+        clean_target,
         probe_script,
     ]
     try:
@@ -1287,11 +1313,12 @@ def save_node_link(
         if clear_central_api_key
         else (link.central_api_key.strip() or (prev.central_api_key if prev is not None else ""))
     )
+    clean_ssh = validate_ssh_target(link.central_ssh) if link.central_ssh.strip() else ""
     saved = NodeLinkConfig(
         node_name=clean_name,
         central_url=clean_url,
         enabled=bool(link.enabled),
-        central_ssh=link.central_ssh.strip(),
+        central_ssh=clean_ssh,
         ssh_port=max(1, min(65535, int(link.ssh_port or 22))),
         local_port=max(1, min(65535, int(link.local_port or DEFAULT_BRIDGE_LOCAL_PORT))),
         remote_port=max(1, min(65535, int(link.remote_port or DEFAULT_BRIDGE_REMOTE_PORT))),
