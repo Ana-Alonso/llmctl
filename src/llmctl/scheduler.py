@@ -31,7 +31,7 @@ from llmctl.nodes import (
 )
 from llmctl.notifications import dispatch_task_notifications
 from llmctl.presets import list_presets
-from llmctl.research import CapabilityGateError, run_deep_research, strip_thinking_tags
+from llmctl.research import run_deep_research, strip_thinking_tags
 from llmctl.service.base import load_model_via_api
 from llmctl.top import fetch_server_slots
 
@@ -328,26 +328,35 @@ def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
 
 def _parse_cron_field(expr: str, min_val: int, max_val: int, *, dow: bool = False) -> set[int]:
     values: set[int] = set()
-    for part in expr.split(","):
-        tok = part.strip()
-        if not tok:
-            continue
+    max_input = 7 if dow else max_val
+    parts = [p.strip() for p in expr.split(",")]
+    if not parts or any(not p for p in parts):
+        raise ValueError(f"Campo cron vacío en '{expr}'.")
+    for tok in parts:
         step = 1
         if "/" in tok:
             tok, step_raw = tok.split("/", 1)
-            step = max(1, int(step_raw))
+            step = int(step_raw)
+            if step <= 0:
+                raise ValueError(f"Paso cron inválido (<= 0): '{step_raw}'.")
         if tok == "*":
             lo, hi = min_val, max_val
         elif "-" in tok:
             lo_s, hi_s = tok.split("-", 1)
             lo, hi = int(lo_s), int(hi_s)
+            if lo < min_val or hi > max_input or lo > hi:
+                raise ValueError(f"Rango cron fuera de límites ({min_val}-{max_val}): '{tok}'.")
         else:
             val = int(tok)
+            if val < min_val or val > max_input:
+                raise ValueError(f"Valor cron fuera de límites ({min_val}-{max_val}): '{tok}'.")
             lo = hi = 0 if (dow and val == 7) else val
         for v in range(lo, hi + 1, step):
             norm = 0 if (dow and v == 7) else v
             if min_val <= norm <= max_val:
                 values.add(norm)
+    if not values:
+        raise ValueError(f"Expresión cron sin coincidencias válidas: '{expr}'.")
     return values
 
 
@@ -1308,7 +1317,7 @@ def _run_single_prompt_inference(
                 break
             cleaned_out, _ = strip_thinking_tags(raw)
             output_md = f"{prefix_note}{cleaned_out}"
-    except (HttpError, CapabilityGateError, ValueError, RuntimeError) as exc:
+    except Exception as exc:
         from llmctl.troubleshoot import simplify_error_message
 
         status = "error"
@@ -1363,7 +1372,7 @@ def execute_global_scheduled_task(
         raise KeyError(f"Tarea global #{task_id} no encontrada.")
 
     t0 = time.monotonic()
-    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    ran_at = now_for_scheduler(base_config).strftime("%Y-%m-%d %H:%M")
     policy = task.offline_policy if task.offline_policy in VALID_OFFLINE_POLICIES else "fallback"
 
     with _connect(_ensure_schedules_db(base_config, is_global=True)) as conn:
@@ -1543,7 +1552,7 @@ def execute_scheduled_task(
         raise KeyError(f"Tarea programada #{task_id} no encontrada.")
 
     t0 = time.monotonic()
-    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    ran_at = now_for_scheduler(config).strftime("%Y-%m-%d %H:%M")
 
     infer_cfg, infer_model, infer_node = resolve_inference_target(config, task.model)
     prefix_note = ""
@@ -1766,12 +1775,38 @@ class TaskSchedulerDaemon:
         self._ran_keys: set[tuple[str, int, str]] = set()
         self._sem = threading.Semaphore(self.max_concurrent)
         self._queue_lock = threading.Lock()
-        self._pending_items: list[tuple[AppConfig, int, bool]] = []
+        self._pending_items: list[tuple[AppConfig, int, bool, tuple[str, int, bool]]] = []
+        self._in_flight: set[tuple[str, int, bool]] = set()
         self._drain_thread: threading.Thread | None = None
+
+    def _reset_stale_running_tasks(self) -> None:
+        """Reset any tasks left stuck in `last_status = 'running'` after an unclean shutdown."""
+        msg = "Reiniciada tras apagado inesperado del servidor."
+        for _uid, ucfg in self._user_configs():
+            with contextlib.suppress(sqlite3.Error, OSError):
+                db_path = schedules_db_path(ucfg)
+                if db_path.is_file():
+                    with _connect(db_path) as conn:
+                        conn.execute(
+                            "UPDATE scheduled_tasks SET last_status = 'error', last_error = ? "
+                            "WHERE last_status = 'running'",
+                            (msg,),
+                        )
+        if self._is_central_server():
+            with contextlib.suppress(sqlite3.Error, OSError):
+                gdb = global_schedules_db_path(self.config)
+                if gdb.is_file():
+                    with _connect(gdb) as conn:
+                        conn.execute(
+                            "UPDATE scheduled_tasks SET last_status = 'error', last_error = ? "
+                            "WHERE last_status = 'running'",
+                            (msg,),
+                        )
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        self._reset_stale_running_tasks()
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="llmctl-scheduler", daemon=True)
         self._thread.start()
@@ -1858,16 +1893,29 @@ class TaskSchedulerDaemon:
         loaded = detect_loaded_router_models(self.config) if len(due_entries) > 1 else set()
         meta_by_key = {id(t): (ucfg, is_glob) for ucfg, t, is_glob in due_entries}
         ordered = order_tasks_by_model([t for _cfg, t, _g in due_entries], loaded_models=loaded)
-        triggered = [t.id for t in ordered]
-        enqueued = [(meta_by_key[id(t)][0], t.id, meta_by_key[id(t)][1]) for t in ordered]
 
+        enqueued: list[tuple[AppConfig, int, bool, tuple[str, int, bool]]] = []
+        triggered: list[int] = []
         with self._queue_lock:
-            self._pending_items.extend(enqueued)
-            if self._drain_thread is None or not self._drain_thread.is_alive():
-                self._drain_thread = threading.Thread(
-                    target=self._drain_queue, name="llmctl-sched-queue", daemon=True
+            for t in ordered:
+                t_cfg, is_glob = meta_by_key[id(t)]
+                flight_key = (
+                    "__global__" if is_glob else str(t_cfg.config_file.parent),
+                    t.id,
+                    is_glob,
                 )
-                self._drain_thread.start()
+                if flight_key in self._in_flight:
+                    continue
+                self._in_flight.add(flight_key)
+                enqueued.append((t_cfg, t.id, is_glob, flight_key))
+                triggered.append(t.id)
+            if enqueued:
+                self._pending_items.extend(enqueued)
+                if self._drain_thread is None or not self._drain_thread.is_alive():
+                    self._drain_thread = threading.Thread(
+                        target=self._drain_queue, name="llmctl-sched-queue", daemon=True
+                    )
+                    self._drain_thread.start()
 
         # Keep memory bounded
         if len(self._ran_keys) > 200:
@@ -1879,21 +1927,34 @@ class TaskSchedulerDaemon:
             with self._queue_lock:
                 if not self._pending_items:
                     return
-                task_cfg, task_id, is_global = self._pending_items.pop(0)
+                task_cfg, task_id, is_global, flight_key = self._pending_items.pop(0)
             if self.max_concurrent == 1:
-                self._safe_run_for_config(task_cfg, task_id, is_global=is_global)
+                try:
+                    self._safe_run_for_config(task_cfg, task_id, is_global=is_global)
+                finally:
+                    with self._queue_lock:
+                        self._in_flight.discard(flight_key)
             else:
                 self._sem.acquire()
                 threading.Thread(
                     target=self._run_and_release,
-                    args=(task_cfg, task_id, is_global),
+                    args=(task_cfg, task_id, is_global, flight_key),
                     daemon=True,
                 ).start()
 
-    def _run_and_release(self, task_cfg: AppConfig, task_id: int, is_global: bool = False) -> None:
+    def _run_and_release(
+        self,
+        task_cfg: AppConfig,
+        task_id: int,
+        is_global: bool = False,
+        flight_key: tuple[str, int, bool] | None = None,
+    ) -> None:
         try:
             self._safe_run_for_config(task_cfg, task_id, is_global=is_global)
         finally:
+            if flight_key is not None:
+                with self._queue_lock:
+                    self._in_flight.discard(flight_key)
             self._sem.release()
 
     def _safe_run_for_config(
