@@ -287,16 +287,35 @@ from llmctl.web_search import RIGOR_PROFILES
 from llmctl.web_sessions import (
     LoginRateLimiter,
     create_persistent_session,
-    get_persistent_session_user_id,
+    get_persistent_session_info,
     list_persistent_sessions,
     revoke_other_persistent_sessions,
     revoke_persistent_session,
+    revoke_user_persistent_sessions,
 )
 from llmctl.web_spa import FAVICON_SVG, SPA_CSS, SPA_HTML, SPA_JS
 
 MAX_HTTP_BODY_BYTES = 26 * 1024 * 1024
 MAX_STORED_ATTACHMENTS = 50
 MAX_STORED_JOBS = 30
+
+_NODE_TOKEN_ALLOWED_ENDPOINTS: dict[str, frozenset[str]] = {
+    "GET": frozenset(
+        {
+            "/api/auth/status",
+            "/api/config",
+            "/api/nodes",
+            "/api/nodes/sync/bundle",
+        }
+    ),
+    "POST": frozenset(
+        {
+            "/api/nodes/register",
+            "/api/nodes/sync/bundle",
+            "/api/privacy/import",
+        }
+    ),
+}
 
 _SW_KILLSWITCH_JS = (
     "self.addEventListener('install', () => self.skipWaiting());\n"
@@ -556,10 +575,11 @@ class WebUIState:
                     self._sessions.pop(clean, None)
                     return None
                 return uid
-        persisted_uid = get_persistent_session_user_id(self.config, clean)
-        if persisted_uid is not None:
+        info = get_persistent_session_info(self.config, clean)
+        if info is not None:
+            persisted_uid, persisted_exp = info
             with self._lock:
-                self._sessions[clean] = (now + 3600.0, persisted_uid)
+                self._sessions[clean] = (persisted_exp, persisted_uid)
             return persisted_uid
         return None
 
@@ -574,14 +594,30 @@ class WebUIState:
             self._sessions.pop(clean, None)
         revoke_persistent_session(self.config, clean)
 
-    def revoke_other_sessions(self, keep_tok: str) -> int:
-        clean = keep_tok.strip()
+    def revoke_user_sessions(self, user_id: str) -> int:
+        """Revoke all in-memory and persistent sessions bound to *user_id*."""
+        clean_uid = user_id.strip()
+        if not clean_uid:
+            return 0
         with self._lock:
-            if clean and clean in self._sessions:
+            self._sessions = {k: v for k, v in self._sessions.items() if v[1] != clean_uid}
+        return revoke_user_persistent_sessions(self.config, clean_uid)
+
+    def revoke_other_sessions(self, keep_tok: str, *, user_id: str | None = None) -> int:
+        clean = keep_tok.strip()
+        filter_uid = user_id.strip() if isinstance(user_id, str) else None
+        with self._lock:
+            if filter_uid is not None:
+                self._sessions = {
+                    k: v
+                    for k, v in self._sessions.items()
+                    if v[1] != filter_uid or (clean and k == clean)
+                }
+            elif clean and clean in self._sessions:
                 self._sessions = {clean: self._sessions[clean]}
             else:
                 self._sessions.clear()
-        return revoke_other_persistent_sessions(self.config, keep_token=clean)
+        return revoke_other_persistent_sessions(self.config, keep_token=clean, user_id=filter_uid)
 
     def store_attachment(self, att: Attachment, *, user_id: str = "default") -> str:
         att_id = uuid.uuid4().hex[:12]
@@ -715,14 +751,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
         def _authenticated_identity(self) -> tuple[bool, str | None, str]:
             """Return `(is_authed, bound_user_id, kind)` with per-user & node-token checks."""
-            sess_uid = state.session_user_id(self._extract_session_cookie())
+            raw_sess_tok = self._extract_session_cookie()
+            sess_uid = state.session_user_id(raw_sess_tok)
             if sess_uid is not None:
-                return True, (sess_uid or None), "session"
+                if sess_uid and get_user(state.config, sess_uid) is None:
+                    # Deleted user session: fail closed and purge stale session token.
+                    state.revoke_session(raw_sess_tok)
+                else:
+                    return True, (sess_uid or None), "session"
             auth = (self.headers.get("Authorization") or "").strip()
             if auth.lower().startswith("bearer "):
                 candidate = auth[7:].strip()
                 nt_uid = authenticate_node_token(state.config, candidate)
-                if nt_uid is not None:
+                if nt_uid is not None and get_user(state.config, nt_uid) is not None:
                     return True, nt_uid, "node_token"
                 if state.config.api_key and hmac.compare_digest(candidate, state.config.api_key):
                     return True, None, "api_key"
@@ -739,9 +780,40 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return resolve_active_user_id(state.config, bound_uid)
             if kind == "session":
                 bound_u = get_user(state.config, bound_uid)
-                if bound_u is not None and bound_u.role != "admin":
+                if bound_u is None:
+                    return bound_uid
+                if bound_u.role != "admin":
                     return bound_u.id
             return None
+
+        def _is_admin(self) -> bool:
+            """Return True if caller has admin (or local secondary-node owner) privileges."""
+            ok, bound_uid, kind = self._authenticated_identity()
+            if not ok or kind == "node_token":
+                return False
+
+            def _user_is_device_admin(u: Any) -> bool:
+                if u is None:
+                    return True
+                if u.role == "admin":
+                    return True
+                # On a linked secondary node, the local `default` account has role="node"
+                # and represents the local device owner.
+                return bool(
+                    u.role == "node" and u.id == "default" and not self._is_central_server()
+                )
+
+            if kind == "session" and bound_uid:
+                bound_u = get_user(state.config, bound_uid)
+                return bound_u is not None and _user_is_device_admin(bound_u)
+            active_u = get_user(state.config, self._active_user_id())
+            return _user_is_device_admin(active_u)
+
+        def _require_admin(self, message: str = "Se requieren permisos de administrador.") -> bool:
+            if self._is_admin():
+                return True
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": message})
+            return False
 
         def _active_user_id(self) -> str:
             locked = self._locked_user_id()
@@ -768,25 +840,39 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             body: dict[str, Any] | None = None,
             qs: dict[str, list[str]] | None = None,
             allow_explicit_unassigned: bool = False,
+            require_admin_for_cross_scope: bool = True,
         ) -> tuple[AppConfig, bool, str]:
             """Resolve `(store_config, is_global, owner_uid)` for schedule endpoints."""
             is_central = self._is_central_server()
+            active_uid = self._active_user_id()
+            is_admin = self._is_admin()
             raw_scope = ""
             if qs and qs.get("scope"):
                 raw_scope = str(qs["scope"][0] or "").strip().lower()
             elif body and "scope" in body:
                 raw_scope = str(body.get("scope") or "").strip().lower()
             if raw_scope == "global" and is_central:
+                if require_admin_for_cross_scope and not is_admin:
+                    raise PermissionError(
+                        "Solo un administrador puede gestionar tareas globales del servidor."
+                    )
                 return state.config, True, ""
 
             if allow_explicit_unassigned and body is not None and "target_user" in body:
                 raw_tu = str(body.get("target_user") or "").strip()
                 if raw_tu.lower() in {"", "all", "__global__", "global"}:
                     if is_central:
+                        if require_admin_for_cross_scope and not is_admin:
+                            raise PermissionError(
+                                "Solo un administrador puede crear tareas globales."
+                            )
                         return state.config, True, ""
-                    uid = self._active_user_id()
-                    return config_for_user(state.config, uid), False, uid
+                    return config_for_user(state.config, active_uid), False, active_uid
                 uid = resolve_active_user_id(state.config, raw_tu)
+                if uid != active_uid and require_admin_for_cross_scope and not is_admin:
+                    raise PermissionError(
+                        "Solo un administrador puede gestionar tareas de otros usuarios."
+                    )
                 return config_for_user(state.config, uid), False, uid
 
             req_uid = ""
@@ -796,14 +882,21 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 req_uid = str(body.get("user_id") or "").strip()
             if req_uid:
                 if req_uid.lower() in {"__global__", "global", "all"} and is_central:
+                    if require_admin_for_cross_scope and not is_admin:
+                        raise PermissionError(
+                            "Solo un administrador puede gestionar tareas globales del servidor."
+                        )
                     return state.config, True, ""
                 uid = resolve_active_user_id(state.config, req_uid)
-                active_u = get_user(state.config, self._active_user_id())
-                if uid == self._active_user_id() or (active_u is None or active_u.role == "admin"):
+                if uid != active_uid and not is_admin:
+                    if require_admin_for_cross_scope:
+                        raise PermissionError(
+                            "Solo un administrador puede gestionar tareas de otros usuarios."
+                        )
+                else:
                     return config_for_user(state.config, uid), False, uid
 
-            uid = self._active_user_id()
-            return config_for_user(state.config, uid), False, uid
+            return config_for_user(state.config, active_uid), False, active_uid
 
         def _publish_user_event(self, event_name: str, **fields: Any) -> None:
             publish_live_event(event_name, user_id=self._active_user_id(), **fields)
@@ -813,6 +906,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             return ok
 
         def _require_auth(self, path: str) -> bool:
+            ok, _uid, kind = self._authenticated_identity()
+            if kind == "node_token":
+                allowed = _NODE_TOKEN_ALLOWED_ENDPOINTS.get(self.command.upper(), frozenset())
+                if path not in allowed:
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {
+                            "error": "node_token_scope",
+                            "message": (
+                                "Los tokens de nodo solo tienen acceso a endpoints de "
+                                "sincronización y registro."
+                            ),
+                        },
+                    )
+                    return False
+                return True
             if not state.login_required():
                 return True
             if not path.startswith("/api/") or path in {
@@ -821,7 +930,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 "/api/auth/logout",
             }:
                 return True
-            if self._is_authenticated():
+            if ok:
                 return True
             self._send_json(
                 HTTPStatus.UNAUTHORIZED,
@@ -875,11 +984,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
         def _proxy_to_upstream(self, method: str) -> None:
             """Transparently forward llama-server OpenAI/router requests (including SSE streams)."""
             parsed_proxy_path = urllib.parse.urlparse(self.path).path
+            auth_ok, _auth_uid, auth_kind = self._authenticated_identity()
+            if auth_kind == "node_token":
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {
+                        "error": {
+                            "message": "Node tokens cannot access upstream proxy endpoints",
+                            "type": "node_token_scope",
+                        }
+                    },
+                )
+                return
             if (
                 state.login_required()
                 and parsed_proxy_path != "/health"
                 and method != "OPTIONS"
-                and not self._is_authenticated()
+                and not auth_ok
             ):
                 self._send_json(
                     HTTPStatus.UNAUTHORIZED,
@@ -1072,9 +1193,25 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_sched_put:
                 task_id = int(m_sched_put.group(1))
                 put_qs = urllib.parse.parse_qs(parsed.query)
-                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
-                    body=body, qs=put_qs
-                )
+                try:
+                    sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                        body=body, qs=put_qs
+                    )
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                if "new_target_user" in body and self._is_central_server() and not self._is_admin():
+                    raw_ntu_chk = str(body.get("new_target_user") or "").strip()
+                    dst_glob_chk = raw_ntu_chk.lower() in {"", "all", "__global__", "global"}
+                    dst_uid_chk = (
+                        "" if dst_glob_chk else resolve_active_user_id(state.config, raw_ntu_chk)
+                    )
+                    if dst_glob_chk or dst_uid_chk != self._active_user_id():
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"error": "Solo un administrador puede reasignar tareas."},
+                        )
+                        return
                 try:
                     sched_expr: str | None = None
                     sched_label: str | None = None
@@ -1255,6 +1392,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_mod = re.match(r"^/api/models/([^/]+)$", path)
             if m_mod:
+                if not self._require_admin("Solo un administrador puede modificar modelos."):
+                    return
                 alias = urllib.parse.unquote(m_mod.group(1))
                 opts_val = body.get("options")
                 raw_opts: dict[str, Any] = opts_val if isinstance(opts_val, dict) else body
@@ -1387,7 +1526,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/auth/sessions":
                 cur_tok = self._extract_session_cookie()
-                sessions = list_persistent_sessions(state.config, current_token=cur_tok)
+                scope_uid = None if self._is_admin() else self._active_user_id()
+                sessions = list_persistent_sessions(
+                    state.config, current_token=cur_tok, user_id=scope_uid
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {"sessions": sessions, "count": len(sessions)},
@@ -1509,10 +1651,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 active_uid = self._active_user_id()
                 users_list = list_users(state.config)
                 active_u = get_user(state.config, active_uid) or users_list[0]
+                visible_users = users_list if self._is_admin() else [active_u]
                 cur_link = load_node_link(state.config)
                 is_node_dev = cur_link is not None and cur_link.enabled
                 enriched_users: list[dict[str, Any]] = []
-                for usr in users_list:
+                for usr in visible_users:
                     u_dict = usr.to_dict()
                     u_cfg = config_for_user(state.config, usr.id)
                     u_counts: dict[str, Any] = {}
@@ -1579,6 +1722,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/central/overview":
+                if not self._require_admin("Solo un administrador puede acceder al panel central."):
+                    return
                 gpu_info: dict[str, Any] = {}
                 with contextlib.suppress(Exception):
                     gpu_info = dict(_compact_hardware_vram())
@@ -1720,7 +1865,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_sruns = re.match(r"^/api/schedules/(\d+)/runs$", path)
             if m_sruns:
-                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=qs)
+                try:
+                    sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(
+                        qs=qs, require_admin_for_cross_scope=False
+                    )
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 runs = list_scheduled_runs(
                     sched_cfg, int(m_sruns.group(1)), is_global=sched_is_global
                 )
@@ -1739,6 +1890,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/nodes/connect-info":
+                if not self._require_admin(
+                    "Solo un administrador puede consultar la información de conexión del servidor."
+                ):
+                    return
                 qs = urllib.parse.parse_qs(parsed.query)
                 req_name = (qs.get("name") or [""])[0]
                 raw_rport = (qs.get("remote_port") or [""])[0].strip()
@@ -1866,6 +2021,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/node-link":
+                if not self._require_admin(
+                    "Solo un administrador puede consultar el vínculo del nodo."
+                ):
+                    return
                 cur_link = load_node_link(state.config)
                 central_status = probe_central_server(cur_link) if cur_link is not None else None
                 inv_counts = get_data_inventory(ucfg).get("counts", {})
@@ -2167,6 +2326,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/system/health":
+                if not self._require_admin(
+                    "Solo un administrador puede consultar el diagnóstico del sistema."
+                ):
+                    return
                 try:
                     lines_n = max(10, min(200, int((qs.get("lines") or ["80"])[0])))
                 except ValueError:
@@ -2274,6 +2437,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             ucfg = self._user_config()
             if parsed.path == "/api/node-link":
+                if not self._require_admin(
+                    "Solo un administrador puede desvincular este dispositivo."
+                ):
+                    return
                 removed = clear_node_link(state.config)
                 publish_live_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
@@ -2304,8 +2471,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_user_del:
                 target_uid = m_user_del.group(1)
                 active_uid = self._active_user_id()
-                active_u = get_user(state.config, active_uid)
-                if target_uid != active_uid and active_u is not None and active_u.role != "admin":
+                _auth_ok, sess_bound_uid, auth_kind = self._authenticated_identity()
+                caller_is_admin = self._is_admin()
+                if target_uid != active_uid and not caller_is_admin:
                     self._send_json(
                         HTTPStatus.FORBIDDEN,
                         {"error": "Solo un administrador puede eliminar a otros usuarios."},
@@ -2322,14 +2490,31 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
-                extra_hdrs: dict[str, str] | None = None
+                extra_hdrs: list[tuple[str, str]] | None = None
                 switched_to_default = False
-                if removed and target_uid == active_uid:
-                    switched_to_default = True
-                    extra_hdrs = {
-                        "Set-Cookie": "llmctl_user=default; Path=/; HttpOnly; SameSite=Lax"
-                    }
                 if removed:
+                    state.revoke_user_sessions(target_uid)
+                    if target_uid == active_uid:
+                        if auth_kind == "session" and sess_bound_uid == target_uid:
+                            # Self-deletion of session-bound user: clear session & user cookies.
+                            extra_hdrs = [
+                                (
+                                    "Set-Cookie",
+                                    "llmctl_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+                                ),
+                                (
+                                    "Set-Cookie",
+                                    "llmctl_user=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+                                ),
+                            ]
+                        elif caller_is_admin:
+                            switched_to_default = True
+                            extra_hdrs = [
+                                (
+                                    "Set-Cookie",
+                                    "llmctl_user=default; Path=/; HttpOnly; SameSite=Lax",
+                                )
+                            ]
                     publish_live_event("users_updated", deleted_user_id=target_uid)
                 self._send_json(
                     HTTPStatus.OK,
@@ -2365,7 +2550,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             del_qs = urllib.parse.parse_qs(parsed.query)
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
             if m_srun_del:
-                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                try:
+                    sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 removed = delete_scheduled_run(
                     sched_cfg, int(m_srun_del.group(1)), is_global=sched_is_global
                 )
@@ -2373,7 +2562,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_sruns_clr = re.match(r"^/api/schedules/(\d+)/runs$", parsed.path)
             if m_sruns_clr:
-                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                try:
+                    sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 cleared = clear_scheduled_runs(
                     sched_cfg, int(m_sruns_clr.group(1)), is_global=sched_is_global
                 )
@@ -2381,7 +2574,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_sched = re.match(r"^/api/schedules/(\d+)$", parsed.path)
             if m_sched:
-                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                try:
+                    sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(qs=del_qs)
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 removed = delete_scheduled_task(
                     sched_cfg, int(m_sched.group(1)), is_global=sched_is_global
                 )
@@ -2422,6 +2619,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_mod_del = re.match(r"^/api/models/([^/]+)$", parsed.path)
             if m_mod_del:
+                if not self._require_admin("Solo un administrador puede eliminar modelos."):
+                    return
                 alias = urllib.parse.unquote(m_mod_del.group(1))
                 try:
                     res = remove_preset_from_web(state.config, alias)
@@ -2556,12 +2755,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/auth/sessions/revoke-others":
                 cur_tok = self._extract_session_cookie()
-                revoked = state.revoke_other_sessions(cur_tok)
+                scope_uid = None if self._is_admin() else self._active_user_id()
+                revoked = state.revoke_other_sessions(cur_tok, user_id=scope_uid)
                 self._send_json(HTTPStatus.OK, {"ok": True, "revoked": revoked})
                 return
 
             if path == "/api/update/apply":
                 scope = str(body.get("scope") or "local").strip().lower()
+                if scope in {"local", "all"} and not self._require_admin(
+                    "Solo un administrador puede actualizar el servidor local."
+                ):
+                    return
                 node_ref = str(body.get("node_ref") or "").strip() or None
                 restart_flag = bool(body.get("restart", False))
                 local_res = None
@@ -2615,6 +2819,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/models/parallel-limit":
+                if not self._require_admin(
+                    "Solo un administrador puede cambiar el límite de modelos paralelos."
+                ):
+                    return
                 raw_max = body.get("models_max")
                 try:
                     if raw_max is None:
@@ -2742,6 +2950,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/models/add":
+                if not self._require_admin("Solo un administrador puede añadir modelos."):
+                    return
                 try:
                     res = add_preset_from_web(
                         state.config,
@@ -2764,6 +2974,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/models/tune":
+                if not self._require_admin("Solo un administrador puede ajustar modelos."):
+                    return
                 alias = str(body.get("alias") or body.get("model") or "").strip()
                 raw_ctx = body.get("ctx_size")
                 ctx_opt: int | None = None
@@ -3074,9 +3286,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_stog = re.match(r"^/api/schedules/(\d+)/toggle$", path)
             if m_stog:
                 post_qs = urllib.parse.parse_qs(parsed.query)
-                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
-                    body=body, qs=post_qs
-                )
+                try:
+                    sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                        body=body, qs=post_qs
+                    )
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 updated = toggle_scheduled_task(
                     sched_cfg,
                     int(m_stog.group(1)),
@@ -3096,9 +3312,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_srun = re.match(r"^/api/schedules/(\d+)/run$", path)
             if m_srun:
                 post_qs = urllib.parse.parse_qs(parsed.query)
-                sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(
-                    body=body, qs=post_qs
-                )
+                try:
+                    sched_cfg, sched_is_global, _sched_uid = self._resolve_schedule_scope(
+                        body=body, qs=post_qs
+                    )
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 try:
                     if sched_is_global:
                         run_res = execute_global_scheduled_task(state.config, int(m_srun.group(1)))
@@ -3263,12 +3483,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 if "," in content_b64 and content_b64.startswith("data:"):
                     content_b64 = content_b64.split(",", 1)[1]
+                active_uid = self._active_user_id()
+                locked_uid = self._locked_user_id()
                 req_user = str(body.get("central_user") or "").strip()
-                target_uid = (
-                    resolve_active_user_id(state.config, req_user)
-                    if req_user
-                    else self._active_user_id()
-                )
+                if locked_uid is not None:
+                    target_uid = locked_uid
+                elif req_user:
+                    target_uid = resolve_active_user_id(state.config, req_user)
+                    if target_uid != active_uid and not self._require_admin(
+                        "Solo un administrador puede importar datos en la cuenta de otro usuario."
+                    ):
+                        return
+                else:
+                    target_uid = active_uid
                 target_cfg = config_for_user(state.config, target_uid)
                 try:
                     raw_zip = base64.b64decode(content_b64, validate=True)
@@ -3415,6 +3642,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/node-link":
+                if not self._require_admin(
+                    "Solo un administrador puede configurar el vínculo del nodo."
+                ):
+                    return
                 try:
                     prev_link = load_node_link(state.config)
                     saved_link = save_node_link(
@@ -3487,6 +3718,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/node-link/bridge":
+                if not self._require_admin(
+                    "Solo un administrador puede gestionar el túnel SSH del nodo."
+                ):
+                    return
                 cur_link = load_node_link(state.config)
                 if cur_link is None or not cur_link.enabled:
                     self._send_json(
@@ -3524,6 +3759,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path in {"/api/node-link/sync", "/api/nodes/sync"}:
                 cur_link = load_node_link(state.config)
+                needs_admin = path == "/api/node-link/sync" or (
+                    cur_link is not None and cur_link.enabled
+                )
+                if needs_admin and not self._require_admin(
+                    "Solo un administrador puede sincronizar el vínculo del nodo."
+                ):
+                    return
                 if cur_link is not None and cur_link.enabled:
                     if cur_link.central_ssh.strip() and cur_link.auto_bridge:
                         with contextlib.suppress(Exception):
@@ -3698,6 +3940,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/node-link/transfer-data":
+                if not self._require_admin(
+                    "Solo un administrador puede transferir los datos del dispositivo."
+                ):
+                    return
                 try:
                     res = transfer_node_data_to_central(
                         state.config,
@@ -4602,15 +4848,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._write_sse("error", {"message": simplify_error_message(str(exc))})
 
         def _handle_schedule_create(self, body: dict[str, Any]) -> None:
-            sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
-                body=body, allow_explicit_unassigned=True
-            )
+            try:
+                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                    body=body, allow_explicit_unassigned=True
+                )
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                return
             preset = str(body.get("preset") or "daily").strip().lower()
             time_hhmm = str(body.get("time") or "09:00").strip()
-            weekday = int(body.get("weekday", 1))
             custom_cron = str(body.get("custom_cron") or "").strip()
             run_date = str(body.get("run_date") or "").strip()
             try:
+                weekday = int(body.get("weekday", 1))
                 expr, label = build_schedule_expr(
                     preset,
                     time_hhmm=time_hhmm,
