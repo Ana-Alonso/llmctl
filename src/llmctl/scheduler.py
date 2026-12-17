@@ -488,11 +488,13 @@ def save_clock_settings(
     elif offset_minutes is not None:
         offset_min = max(-527040, min(527040, int(offset_minutes)))
 
+    from llmctl.fs_atomic import atomic_write_text
+
     path = clock_settings_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    atomic_write_text(
+        path,
         json.dumps({"timezone": tz_name, "offset_minutes": offset_min}, indent=2) + "\n",
-        encoding="utf-8",
+        mode=0o600,
     )
     return get_clock_settings(config)
 

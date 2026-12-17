@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,24 +52,10 @@ class Preset:
 
 
 def atomic_write_text(path: Path, content: str) -> None:
-    """Write *content* atomically via a temporary file in the same directory."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
+    """Write *content* atomically, preserving existing POSIX permissions when overwriting."""
+    from llmctl.fs_atomic import atomic_write_text as _atomic_write
+
+    _atomic_write(path, content, preserve_mode=True)
 
 
 def ensure_ini(ini_path: Path) -> Path:
@@ -346,6 +330,8 @@ def set_preset_options(
             else:
                 rebuilt_lines.append(line)
 
+        if remaining and rebuilt_lines and not rebuilt_lines[-1].endswith("\n"):
+            rebuilt_lines[-1] = f"{rebuilt_lines[-1]}\n"
         for key, new_val in remaining.items():
             if new_val is not None:
                 rebuilt_lines.append(f"{key} = {new_val}\n")
@@ -408,6 +394,8 @@ def clone_preset(
         else:
             cloned_lines.append(line)
 
+    if remaining and cloned_lines and not cloned_lines[-1].endswith("\n"):
+        cloned_lines[-1] = f"{cloned_lines[-1]}\n"
     for key, new_val in remaining.items():
         if new_val is not None:
             cloned_lines.append(f"{key} = {new_val}\n")

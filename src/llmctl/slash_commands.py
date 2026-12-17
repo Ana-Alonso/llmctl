@@ -147,7 +147,9 @@ def _save_all_slash_commands(config: AppConfig, commands: list[CustomSlashComman
             for c in sorted(commands, key=lambda x: x.name)
         ]
     }
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    from llmctl.fs_atomic import atomic_write_text
+
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
 def save_custom_slash_command(

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from llmctl import __version__
-from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.config import AppConfig
 from llmctl.http_client import default_headers, validate_http_url
 from llmctl.i18n import tr
 from llmctl.troubleshoot import format_error_with_hint, suggest_fix_for_missing_command
@@ -708,13 +708,11 @@ def load_mcp_servers(config: AppConfig) -> list[McpServerConfig]:
 
 
 def _save_all_mcp_servers(config: AppConfig, servers: Sequence[McpServerConfig]) -> None:
+    from llmctl.fs_atomic import atomic_write_text
+
     path = mcp_config_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
     payload = {"servers": [s.to_storage_dict() for s in servers]}
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
 def save_mcp_server(config: AppConfig, server: McpServerConfig) -> McpServerConfig:

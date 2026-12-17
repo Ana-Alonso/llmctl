@@ -280,9 +280,10 @@ def save_rag_config(
             embeddings_enabled and (clean_model or detect_embedding_model(config))
         ),
     }
+    from llmctl.fs_atomic import atomic_write_text
+
     path = rag_config_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o600)
     return payload
 
 

@@ -111,15 +111,14 @@ def load_tombstones(config: AppConfig) -> dict[str, dict[str, str]]:
 
 
 def _save_tombstones(config: AppConfig, data: dict[str, dict[str, str]]) -> None:
+    from llmctl.fs_atomic import atomic_write_text
+
     path = tombstones_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
     trimmed: dict[str, dict[str, str]] = {}
     for cat in TOMBSTONE_CATEGORIES:
         items = sorted(data.get(cat, {}).items(), key=lambda kv: kv[1], reverse=True)[:2000]
         trimmed[cat] = dict(items)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
 def record_tombstone(config: AppConfig, category: str, key: str) -> None:

@@ -568,11 +568,9 @@ def _dump_toml(data: dict[str, Any]) -> str:
 
 
 def _save_toml_file(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".toml.tmp")
-    tmp_path.write_text(_dump_toml(data), encoding="utf-8")
-    _restrict_file_permissions(tmp_path)
-    os.replace(tmp_path, path)
+    from llmctl.fs_atomic import atomic_write_text
+
+    atomic_write_text(path, _dump_toml(data), mode=0o600)
 
 
 def _load_toml_file(path: Path) -> dict[str, Any]:
