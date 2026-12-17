@@ -229,9 +229,7 @@ def _read_value(fh: Any, vtype: int, *, key: str = "") -> Any:
         return struct.unpack(fmt, _read_exact(fh, size))[0]
     if vtype == _TYPE_STRING:
         if key == "tokenizer.chat_template":
-            length = _read_u64(fh)
-            fh.seek(length, os.SEEK_CUR)
-            return length > 0
+            return _read_string(fh, max_len=262_144)
         return _read_string(fh)
     if vtype == _TYPE_ARRAY:
         # Never materialize large tokenizer/tensor arrays in memory

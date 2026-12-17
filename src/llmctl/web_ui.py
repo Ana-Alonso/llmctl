@@ -514,6 +514,17 @@ class WebUIState:
         self._sessions: dict[str, tuple[float, str]] = {}
         self._model_vram_gb: dict[str, float] = {}
         self.login_limiter = LoginRateLimiter()
+        self.shutdown_event = threading.Event()
+
+    def request_shutdown(self) -> None:
+        """Signal all long-lived SSE streams and research watchers to exit cleanly."""
+        self.shutdown_event.set()
+        get_notification_bus().notify_shutdown()
+        with self._lock:
+            jobs = list(self._jobs.values())
+        for job in jobs:
+            with job.cond:
+                job.cond.notify_all()
 
     def record_model_vram(
         self,
@@ -2266,13 +2277,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         },
                     ):
                         return
-                    while True:
+                    while not state.shutdown_event.is_set():
                         try:
                             ev = sub_q.get(timeout=20.0)
                         except queue.Empty:
+                            if state.shutdown_event.is_set():
+                                return
                             if not self._write_sse("ping", {"ts": int(time.time())}):
                                 return
                             continue
+                        if ev.get("event") == "__shutdown__" or state.shutdown_event.is_set():
+                            return
                         ev_uid = str(ev.get("user_id") or "").strip()
                         if ev_uid and ev_uid != sub_user_id:
                             continue
@@ -2431,12 +2446,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._send_sse_headers()
                 # Cursor-based replay & live streaming over history_events (no duplicates/drops)
                 idx = 0
-                while True:
+                while not state.shutdown_event.is_set():
                     with job.cond:
-                        if idx >= len(job.history_events) and not job.done:
+                        if (
+                            idx >= len(job.history_events)
+                            and not job.done
+                            and not state.shutdown_event.is_set()
+                        ):
                             job.cond.wait(timeout=15.0)
                         batch = list(job.history_events[idx:])
                         is_done = job.done
+                    if state.shutdown_event.is_set():
+                        return
                     if batch:
                         for item in batch:
                             if not self._write_sse(item["event"], item["data"]):
@@ -5262,6 +5283,31 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
     return LlmctlWebHandler
 
 
+class _LlmctlWebServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that never blocks shutdown on long-lived SSE handler threads."""
+
+    daemon_threads = True
+    block_on_close = False
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        request_handler_class: type[BaseHTTPRequestHandler],
+        *,
+        ui_state: WebUIState,
+    ) -> None:
+        self.ui_state = ui_state
+        super().__init__(server_address, request_handler_class)
+
+    def shutdown(self) -> None:
+        self.ui_state.request_shutdown()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.ui_state.request_shutdown()
+        super().server_close()
+
+
 def create_web_server(
     config: AppConfig,
     *,
@@ -5278,7 +5324,7 @@ def create_web_server(
         upstream_url=upstream_url,
         proxy_enabled=proxy_enabled,
     )
-    return ThreadingHTTPServer((host, port), _make_handler(state))
+    return _LlmctlWebServer((host, port), _make_handler(state), ui_state=state)
 
 
 def _override_host_port_argv(argv: list[str], host: str, port: int) -> list[str]:
