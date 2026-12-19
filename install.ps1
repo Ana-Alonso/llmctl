@@ -6,6 +6,7 @@
 param(
     [switch]$Uninstall,
     [switch]$KeepOllama,
+    [switch]$StopOllama,
     [switch]$NoServer,
     [string]$RepoUrl = "https://github.com/Ana-Alonso/llmctl.git"
 )
@@ -83,7 +84,7 @@ Write-Host ""
 Write-Host "Instalacion completada."
 if (Get-Command llmctl -ErrorAction SilentlyContinue) {
     llmctl --version
-    if (-not $KeepOllama -and $env:LLMCTL_KEEP_OLLAMA -ne "1") {
+    if (($StopOllama -or $env:LLMCTL_STOP_OLLAMA -eq "1") -and -not $KeepOllama) {
         $ollamaSvc = Get-Service -Name "Ollama*" -ErrorAction SilentlyContinue
         if ($ollamaSvc) {
             Write-Host "Ollama detectado. Deteniendo y deshabilitando para evitar conflictos con llama-server..."
