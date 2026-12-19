@@ -135,3 +135,12 @@ def test_completions_subcommands_exist_in_parser() -> None:
             a for a in top.choices[name]._actions if isinstance(a, argparse._SubParsersAction)
         )
         assert set(listed) <= set(sub.choices), (name, set(listed) - set(sub.choices))
+
+
+def test_systemd_managed_flags_are_reapplied() -> None:
+    from llmctl.service.systemd import SystemdBackend
+
+    argv = ["/bin/llama-server", "--models-max", "1", "--api-key", "old", "--jinja"]
+    out = SystemdBackend._set_managed_flag(argv, "--models-max", "3")
+    out = SystemdBackend._set_managed_flag(out, "--api-key", None)
+    assert out == ["/bin/llama-server", "--jinja", "--models-max", "3"]
