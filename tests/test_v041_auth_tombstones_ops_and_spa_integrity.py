@@ -9,7 +9,6 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -408,7 +407,7 @@ def test_task_reassignment_and_central_operational_alerts(tmp_path: Path) -> Non
         srv.server_close()
 
 
-def test_modular_spa_js_syntax_and_dom_integrity() -> None:
+def test_modular_spa_js_syntax_and_dom_integrity(tmp_path: Path) -> None:
     modules = list_js_module_names()
     assert "central_console.js" in modules
     assembled_js = assemble_spa_js()
@@ -435,8 +434,9 @@ def test_modular_spa_js_syntax_and_dom_integrity() -> None:
                 [node_bin, "--check", str(js_file)], capture_output=True, text=True
             )
             assert proc.returncode == 0, f"JS syntax error in {js_file.name}: {proc.stderr}"
-        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tmp:
-            tmp.write(assembled_js)
-            tmp.flush()
-            proc = subprocess.run([node_bin, "--check", tmp.name], capture_output=True, text=True)
-            assert proc.returncode == 0, f"Assembled SPA_JS syntax error: {proc.stderr}"
+        assembled_path = tmp_path / "assembled_spa.js"
+        assembled_path.write_text(assembled_js, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, "--check", str(assembled_path)], capture_output=True, text=True
+        )
+        assert proc.returncode == 0, f"Assembled SPA_JS syntax error: {proc.stderr}"
