@@ -201,8 +201,40 @@ function setSidebarOpen(open) {
   const openBtn = $('openSidebarBtn');
   const bd = $('sbBackdrop');
   sb.classList.toggle('collapsed', !open);
+  sb.inert = !open;
   openBtn.style.display = open ? 'none' : 'grid';
   if (bd) bd.classList.toggle('open', open && isMobileViewport());
+}
+
+function makeKeyboardActivatable(el, handler) {
+  if (!el) return;
+  el.setAttribute('role', 'button');
+  el.tabIndex = 0;
+  el.onclick = handler;
+  el.onkeydown = (ev) => {
+    if (ev.target !== el) return;
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      handler(ev);
+    }
+  };
+}
+
+function enhanceStaticA11y() {
+  document.querySelectorAll('svg.ic').forEach((svg) => {
+    if (!svg.hasAttribute('aria-label') && !svg.hasAttribute('role')) {
+      svg.setAttribute('aria-hidden', 'true');
+    }
+  });
+  let autoId = 0;
+  document.querySelectorAll('.field').forEach((field) => {
+    const lbl = field.querySelector('label:not([for])');
+    const ctrl = field.querySelector('input:not([type="hidden"]), select, textarea');
+    if (lbl && ctrl) {
+      if (!ctrl.id) ctrl.id = `llmctlAutoField_${++autoId}`;
+      lbl.setAttribute('for', ctrl.id);
+    }
+  });
 }
 
 function stopHeroTypewriter() {
@@ -1268,6 +1300,8 @@ function renderChips() {
     const thumb = safeThumb ? `<img src="${safeThumb}" alt="" />` : ICONS.file;
     div.innerHTML = `${thumb}<span${warnTitle}>${escHtml(a.name)}</span>${a.warnings && a.warnings.length ? `<span class="warn-dot"${warnTitle}>!</span>` : ''}`;
     const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', `Quitar adjunto ${a.name || ''}`.trim());
     btn.innerHTML = ICONS.x;
     btn.onclick = async () => {
       await fetch(`/api/attachments/${a.id}`, { method: 'DELETE' });
@@ -1652,21 +1686,41 @@ function showUiModal({ title = 'Confirmar', message = '', mode = 'confirm', defa
   inputEl.placeholder = placeholder || '';
   confirmBtn.textContent = confirmLabel;
   confirmBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   overlay.classList.add('open');
 
   return new Promise((resolve) => {
+    const getFocusables = () =>
+      Array.from(overlay.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+        .filter((el) => el.offsetParent !== null && !el.disabled);
     const cleanup = (val) => {
       overlay.classList.remove('open');
       cancelBtn.onclick = null;
       confirmBtn.onclick = null;
       overlay.onclick = null;
       document.removeEventListener('keydown', onKey);
+      if (prevFocused && document.contains(prevFocused)) {
+        try { prevFocused.focus(); } catch (_) {}
+      }
       resolve(val);
     };
     const onKey = (ev) => {
       if (ev.key === 'Escape') {
         ev.preventDefault();
         cleanup(mode === 'prompt' ? null : false);
+      } else if (ev.key === 'Tab') {
+        const focusables = getFocusables();
+        if (focusables.length) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (ev.shiftKey && document.activeElement === first) {
+            ev.preventDefault();
+            last.focus();
+          } else if (!ev.shiftKey && document.activeElement === last) {
+            ev.preventDefault();
+            first.focus();
+          }
+        }
       } else if (ev.key === 'Enter' && mode === 'prompt') {
         ev.preventDefault();
         cleanup(inputEl.value);
@@ -1792,10 +1846,13 @@ function renderConvMetaBar() {
     if (activeProj) {
       projEl.style.display = 'inline-flex';
       projEl.textContent = activeProj.name;
-      projEl.onclick = () => openProjectWorkspace(activeProj.id);
+      makeKeyboardActivatable(projEl, () => openProjectWorkspace(activeProj.id));
     } else {
       projEl.style.display = 'none';
       projEl.onclick = null;
+      projEl.onkeydown = null;
+      projEl.removeAttribute('role');
+      projEl.removeAttribute('tabindex');
     }
   }
 
@@ -1941,6 +1998,9 @@ async function regenerateLastTurn(userIdx) {
 async function sendChat(text) {
   setDrPanelOpen(false);
   exitEmptyState();
+  const streamMessagesRef = state.messages;
+  const streamConvId = state.currentConvId;
+  const streamUserId = state.activeUserId;
   const model = state.selectedModel;
   const attachment_ids = state.attachments.map(a => a.id);
   const attPreviews = state.attachments.map(a => ({
@@ -2206,6 +2266,15 @@ async function sendChat(text) {
     }
   }
 
+  const contextChanged =
+    state.messages !== streamMessagesRef ||
+    state.currentConvId !== streamConvId ||
+    state.activeUserId !== streamUserId;
+  if (contextChanged) {
+    refreshVramAndStatus();
+    return;
+  }
+
   const finalParsed = splitThinkBlocks(full);
   let finalBody = finalParsed.body;
   const finalThinking = [thinking, finalParsed.thinking].filter(Boolean).join('\n\n');
@@ -2372,13 +2441,14 @@ function renderConversationList() {
       </div>
       <div class="history-meta"><span class="conv-model-dot"></span><span class="conv-model-name" title="${escHtml(c.model || 'chat')}">${escHtml(c.model || 'chat')}</span><span style="flex-shrink:0;">·</span><span class="conv-msg-count">${c.message_count || 0} msgs${srcBadge}</span></div>
       ${snippetHtml}`;
-    body.onclick = () => openConversation(c.id);
+    makeKeyboardActivatable(body, () => openConversation(c.id));
     const acts = document.createElement('div');
     acts.className = 'history-actions';
     const renBtn = document.createElement('button');
     renBtn.type = 'button';
     renBtn.className = 'history-act';
     renBtn.title = 'Renombrar conversación';
+    renBtn.setAttribute('aria-label', 'Renombrar conversación');
     renBtn.innerHTML = ICONS.edit;
     renBtn.onclick = (e) => {
       e.stopPropagation();
@@ -2388,6 +2458,7 @@ function renderConversationList() {
     delBtn.type = 'button';
     delBtn.className = 'history-del';
     delBtn.title = 'Eliminar conversación';
+    delBtn.setAttribute('aria-label', 'Eliminar conversación');
     delBtn.innerHTML = ICONS.trash;
     delBtn.onclick = async (e) => {
       e.stopPropagation();
@@ -3769,10 +3840,12 @@ function renderHistoryList() {
     const rFull = formatConvFullDate(r.created_at);
     body.title = rFull ? `${r.topic}\n${rFull}` : r.topic;
     body.innerHTML = `<div class="conv-row-head"><div class="history-title">${escHtml(r.topic)}</div>${rDate ? `<span class="conv-time-tag" title="${escHtml(rFull)}">${escHtml(rDate)}</span>` : ''}</div><div class="history-meta">${escHtml(r.alias)} · Rigor ${r.rigor_level}/5</div>`;
-    body.onclick = () => openReport(r.id);
+    makeKeyboardActivatable(body, () => openReport(r.id));
     const delBtn = document.createElement('button');
+    delBtn.type = 'button';
     delBtn.className = 'history-del';
     delBtn.title = 'Eliminar informe';
+    delBtn.setAttribute('aria-label', `Eliminar informe ${r.topic || ''}`.trim());
     delBtn.innerHTML = ICONS.trash;
     delBtn.onclick = async (e) => {
       e.stopPropagation();
@@ -3891,19 +3964,20 @@ function renderProjectsSidebar() {
         <span class="proj-folder-cnt">${p.conversation_count || 0}</span>
       </div>
       <div class="proj-folder-actions">
-        <button type="button" class="sb-mini-btn p-new-chat" title="Nuevo chat en este proyecto">${ICONS.plus}</button>
-        <button type="button" class="sb-mini-btn p-edit" title="Editar proyecto e instrucciones">${ICONS.edit}</button>
-        <button type="button" class="sb-mini-btn p-del" title="Eliminar proyecto">${ICONS.trash}</button>
+        <button type="button" class="sb-mini-btn p-new-chat" title="Nuevo chat en este proyecto" aria-label="Nuevo chat en este proyecto">${ICONS.plus}</button>
+        <button type="button" class="sb-mini-btn p-edit" title="Editar proyecto e instrucciones" aria-label="Editar proyecto e instrucciones">${ICONS.edit}</button>
+        <button type="button" class="sb-mini-btn p-del" title="Eliminar proyecto" aria-label="Eliminar proyecto">${ICONS.trash}</button>
       </div>`;
 
-    row.onclick = () => {
+    row.setAttribute('aria-expanded', String(isOpen));
+    makeKeyboardActivatable(row, () => {
       const next = !state.openProjectFolders[p.id];
       state.openProjectFolders[p.id] = next;
       if (next) {
         loadProjectFolderConversations(p.id);
       }
       renderProjectsSidebar();
-    };
+    });
     row.querySelector('.p-new-chat').onclick = (e) => {
       e.stopPropagation();
       state.activeProjectId = p.id;
@@ -3942,8 +4016,8 @@ function renderProjectsSidebar() {
           ci.className = `proj-child-item ${c.id === state.currentConvId ? 'active' : ''}`;
           const pDate = formatConvShortTime(c.updated_at || c.created_at);
           const pFull = formatConvFullDate(c.updated_at || c.created_at);
-          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(pFull ? `${c.title} · ${pFull}` : c.title)}">${escHtml(c.title)}</span>${pDate ? `<span class="proj-child-date" title="${escHtml(pFull)}">${escHtml(pDate)}</span>` : ''}<span class="history-actions"><button type="button" class="history-act" title="Renombrar conversación">${ICONS.edit}</button><button type="button" class="history-del" title="Eliminar conversación">${ICONS.trash}</button></span>`;
-          ci.onclick = () => openConversation(c.id);
+          ci.innerHTML = `<span class="proj-child-title" title="${escHtml(pFull ? `${c.title} · ${pFull}` : c.title)}">${escHtml(c.title)}</span>${pDate ? `<span class="proj-child-date" title="${escHtml(pFull)}">${escHtml(pDate)}</span>` : ''}<span class="history-actions"><button type="button" class="history-act" title="Renombrar conversación" aria-label="Renombrar conversación">${ICONS.edit}</button><button type="button" class="history-del" title="Eliminar conversación" aria-label="Eliminar conversación">${ICONS.trash}</button></span>`;
+          makeKeyboardActivatable(ci, () => openConversation(c.id));
           ci.querySelector('.history-act').onclick = (e) => {
             e.stopPropagation();
             renameConversation(c.id, c.title, p.id);
@@ -4778,6 +4852,7 @@ async function checkAuthStatus() {
 }
 
 async function init() {
+  enhanceStaticA11y();
   if (isMobileViewport()) setSidebarOpen(false);
   const authed = await checkAuthStatus();
   if (!authed) return;
@@ -6210,6 +6285,25 @@ $('saveProjInstBtn').onclick = async () => {
   updateTopModeIndicator();
   showToast('Proyecto actualizado');
 };
+
+if ($('loginOverlay')) {
+  $('loginOverlay').addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || !$('loginOverlay').classList.contains('open')) return;
+    const focusables = Array.from(
+      $('loginOverlay').querySelectorAll('button:not([disabled]), input:not([disabled]):not([type="hidden"]), [tabindex]:not([tabindex="-1"])')
+    ).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+}
 
 $('loginForm').onsubmit = async (e) => {
   e.preventDefault();
