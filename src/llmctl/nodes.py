@@ -1502,7 +1502,7 @@ def ensure_persistent_ssh_bridge(
             ssh_port=eff_link.ssh_port,
             ssh_bin=binary,
         )
-        alt_port = int(diag.get("suggested_port") or 0)
+        alt_port = int(diag.get("suggested_port") or diag.get("next_free_port") or 0)
         if diag.get("reason") == "port_in_use" and alt_port > 0 and alt_port != rport:
             ok_alt, err_alt = _spawn_once(alt_port)
             if ok_alt:

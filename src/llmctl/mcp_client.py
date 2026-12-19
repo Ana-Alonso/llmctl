@@ -1055,15 +1055,25 @@ def _stdio_mcp_session(
     finally:
         with contextlib.suppress(OSError):
             proc.stdin.close()
-        if os.name != "nt" and hasattr(os, "killpg") and hasattr(signal, "SIGTERM"):
+        if (
+            os.name != "nt"
+            and isinstance(getattr(proc, "pid", None), int)
+            and hasattr(os, "killpg")
+            and hasattr(signal, "SIGTERM")
+        ):
             with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGTERM)
+                os.killpg(int(proc.pid), signal.SIGTERM)
         with contextlib.suppress(OSError):
             proc.terminate()
         try:
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
-            if os.name != "nt" and hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+            if (
+                os.name != "nt"
+                and isinstance(getattr(proc, "pid", None), int)
+                and hasattr(os, "killpg")
+                and hasattr(signal, "SIGKILL")
+            ):
                 with contextlib.suppress(OSError):
                     os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(OSError):
