@@ -415,7 +415,7 @@ def handle_telegram_command(
                 return (
                     f"{_status_header(info)}\n\n"
                     "No hay proyectos creados todavía. Crea uno desde la Web UI "
-                    "o con `llmctl project new`."
+                    "o con `llmctl project create`."
                 )
             lines = [
                 f"• {'🟢' if p.id == active_pid else '⚪'} **{p.name}** (`{p.id}`)"

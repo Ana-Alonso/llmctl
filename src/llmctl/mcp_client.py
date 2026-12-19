@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -1163,8 +1164,14 @@ def call_mcp_tool(
 
 def _mcp_tool_openai_name(server_id: str, raw_name: str) -> str:
     safe_sid = _SAFE_TOOL_RE.sub("_", server_id)[:18] or "srv"
-    safe_tname = _SAFE_TOOL_RE.sub("_", raw_name)[:36]
-    return f"mcp_{safe_sid}_{safe_tname}"
+    safe_full = _SAFE_TOOL_RE.sub("_", raw_name)
+    if len(safe_full) <= 36 and safe_full == raw_name:
+        return f"mcp_{safe_sid}_{safe_full}"
+    # Truncated or sanitized names could collide silently: disambiguate with a short hash.
+    digest = hashlib.sha1(f"{server_id}\0{raw_name}".encode(), usedforsecurity=False).hexdigest()[
+        :6
+    ]
+    return f"mcp_{safe_sid}_{safe_full[:29]}_{digest}"
 
 
 def _extract_mcp_tool_hints(

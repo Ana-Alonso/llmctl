@@ -144,3 +144,19 @@ def test_systemd_managed_flags_are_reapplied() -> None:
     out = SystemdBackend._set_managed_flag(argv, "--models-max", "3")
     out = SystemdBackend._set_managed_flag(out, "--api-key", None)
     assert out == ["/bin/llama-server", "--jinja", "--models-max", "3"]
+
+
+def test_mcp_tool_names_do_not_collide_after_truncation() -> None:
+    from llmctl.mcp_client import _mcp_tool_openai_name
+
+    a = _mcp_tool_openai_name("srv", "x" * 50 + "_alpha")
+    b = _mcp_tool_openai_name("srv", "x" * 50 + "_beta")
+    assert a != b
+    assert _mcp_tool_openai_name("srv", "list") == "mcp_srv_list"
+    assert len(a) <= 64
+
+
+def test_push_remote_commands_prepend_local_bin() -> None:
+    from llmctl import push
+
+    assert ".local/bin" in push._REMOTE_PATH_PREFIX
