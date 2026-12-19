@@ -902,6 +902,15 @@
   .item-card:hover { border-color: var(--border-strong); }
   .item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .item-row {
+    display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+    background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .item-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .item-row-title { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
+  .item-row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .item-row-sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .tool-list { display: flex; flex-wrap: wrap; gap: 6px; }
   .tool-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
   .tool-badge {
     font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: 7px;
