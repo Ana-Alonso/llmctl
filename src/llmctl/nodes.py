@@ -13,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1475,21 +1476,25 @@ def ensure_persistent_ssh_bridge(
 
         # Windows: launch detached background process without console window
         flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # stderr goes to a temp file (not a pipe) so a long-lived ssh.exe never blocks on a
+        # full, unread pipe buffer once we stop waiting for it.
         try:
-            proc_w = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                creationflags=flags,
-            )
-            try:
-                _out, err_b = proc_w.communicate(timeout=2.5)
-                err_s = (err_b or b"").decode("utf-8", errors="replace").strip()
+            with tempfile.TemporaryFile() as err_f:
+                proc_w = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_f,
+                    creationflags=flags,
+                )
+                try:
+                    proc_w.wait(timeout=2.5)
+                except subprocess.TimeoutExpired:
+                    # Still running after 2.5s -> tunnel established cleanly
+                    return True, ""
+                err_f.seek(0)
+                err_s = err_f.read().decode("utf-8", errors="replace").strip()
                 return False, err_s or f"ssh exit {proc_w.returncode}"
-            except subprocess.TimeoutExpired:
-                # Still running after 2.5s -> tunnel established cleanly
-                return True, ""
         except OSError as exc:
             return False, str(exc)
 
