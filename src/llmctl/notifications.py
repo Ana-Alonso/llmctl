@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import html
 import json
-import os
 import queue
 import re
 import threading
@@ -18,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.config import AppConfig
 from llmctl.http_client import default_headers
 from llmctl.i18n import tr
 
@@ -151,15 +150,14 @@ def save_notification_settings(config: AppConfig, updates: dict[str, Any]) -> No
     if updates.get("clear_discord_webhook"):
         current.discord_webhook_url = ""
 
+    from llmctl.fs_atomic import atomic_write_text
+
     path = notifications_config_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(
+    atomic_write_text(
+        path,
         json.dumps(current.to_storage_dict(), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
+        mode=0o600,
     )
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
     return current
 
 

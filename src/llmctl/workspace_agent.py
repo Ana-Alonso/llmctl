@@ -568,6 +568,12 @@ class WorkspaceAgentSession:
                 if len(entries) >= _MAX_TREE_ENTRIES:
                     truncated = True
                     return
+                if child.is_symlink():
+                    try:
+                        if not child.resolve().is_relative_to(root):
+                            continue
+                    except OSError:
+                        continue
                 rel = _rel_display(root, child)
                 if child.is_dir():
                     entries.append({"path": rel + "/", "type": "dir"})
@@ -604,12 +610,17 @@ class WorkspaceAgentSession:
         rel_disp = _rel_display(root, target)
         self._emit(f"[ws] Leyendo {rel_disp} (L{start_line}-L{end_line})...")
 
-        raw = target.read_bytes()
-        if _is_binary_bytes(raw):
+        with target.open("rb") as fh:
+            raw = fh.read(_MAX_READ_BYTES + 1)
+        if _is_binary_bytes(raw[:8192]):
+            try:
+                file_sz = target.stat().st_size
+            except OSError:
+                file_sz = len(raw)
             return json.dumps(
                 {
                     "ok": False,
-                    "error": f"'{rel_disp}' parece un archivo binario ({len(raw)} bytes).",
+                    "error": f"'{rel_disp}' parece un archivo binario ({file_sz} bytes).",
                 },
                 ensure_ascii=False,
             )
@@ -653,12 +664,23 @@ class WorkspaceAgentSession:
         if base.is_file():
             files_to_scan.append(base)
         else:
-            for dirpath, dirnames, filenames in os.walk(base):
-                dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
+            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                dirnames[:] = sorted(
+                    d
+                    for d in dirnames
+                    if d not in _IGNORED_DIRS and not (Path(dirpath) / d).is_symlink()
+                )
                 for fname in sorted(filenames):
                     if glob_pat != "*" and not fnmatch.fnmatch(fname, glob_pat):
                         continue
-                    files_to_scan.append(Path(dirpath) / fname)
+                    cand = Path(dirpath) / fname
+                    if cand.is_symlink():
+                        try:
+                            if not cand.resolve().is_relative_to(root):
+                                continue
+                        except OSError:
+                            continue
+                    files_to_scan.append(cand)
 
         for fpath in files_to_scan:
             if len(hits) >= max_hits:
@@ -688,7 +710,12 @@ class WorkspaceAgentSession:
         rel_in = str(args.get("path") or "").strip()
         old_text = str(args.get("old_text") or "")
         new_text = str(args.get("new_text") or "")
-        replace_all = bool(args.get("replace_all", False))
+        raw_replace_all = args.get("replace_all", False)
+        replace_all = (
+            raw_replace_all.strip().lower() in {"1", "true", "yes", "on"}
+            if isinstance(raw_replace_all, str)
+            else bool(raw_replace_all)
+        )
         if not rel_in or not old_text:
             raise ValueError("Se requieren 'path' y 'old_text' no vacíos.")
         target = resolve_workspace_path(root, rel_in)
@@ -741,7 +768,12 @@ class WorkspaceAgentSession:
     def _do_write_file(self, root: Path, args: dict[str, Any]) -> str:
         rel_in = str(args.get("path") or "").strip()
         content = str(args.get("content") or "")
-        overwrite = bool(args.get("overwrite", False))
+        raw_overwrite = args.get("overwrite", False)
+        overwrite = (
+            raw_overwrite.strip().lower() in {"1", "true", "yes", "on"}
+            if isinstance(raw_overwrite, str)
+            else bool(raw_overwrite)
+        )
         if not rel_in:
             raise ValueError("Falta el parámetro 'path'.")
         target = resolve_workspace_path(root, rel_in)

@@ -295,7 +295,8 @@ TokenCallback = Callable[[str], None]
 
 _THINK_BLOCK_RE = re.compile(r"<(?:think|thought)>(.*?)</(?:think|thought)>", re.DOTALL | re.I)
 _TRAILING_REF_HEADING_RE = re.compile(
-    r"\n#{1,3}\s+(?:referencias|references|fuentes|bibliograf[ií]a|sources)\b.*",
+    r"\n#{1,3}\s+(?:referencias(?:\s+y\s+fuentes)?|references(?:\s+(?:&|and)\s+sources)?"
+    r"|fuentes(?:\s+consultadas)?|bibliograf[ií]a|sources)\s*(?:\r?\n|$).*",
     re.DOTALL | re.I,
 )
 

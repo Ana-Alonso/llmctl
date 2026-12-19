@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import threading
 import uuid
 from collections.abc import Iterable
@@ -13,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.config import AppConfig
 from llmctl.http_client import HttpError, request_json
 
 MAX_MEMORY_FACTS = 60
@@ -98,15 +97,14 @@ def load_user_memory(config: AppConfig) -> UserMemoryStore:
 
 def save_user_memory(config: AppConfig, store: UserMemoryStore) -> UserMemoryStore:
     """Atomically write user memory to disk with owner-only `0600` permissions."""
+    from llmctl.fs_atomic import atomic_write_text
+
     path = user_memory_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(
+    atomic_write_text(
+        path,
         json.dumps(store.to_dict(), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
+        mode=0o600,
     )
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
     return store
 
 

@@ -709,6 +709,7 @@ class WebUIState:
 def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
     class LlmctlWebHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 60.0
 
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -725,6 +726,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             if extra_headers:
                 pairs = extra_headers.items() if isinstance(extra_headers, dict) else extra_headers
@@ -1544,7 +1546,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             "default-src 'self'; "
                             "script-src 'unsafe-inline'; "
                             "style-src 'unsafe-inline'; "
-                            "img-src 'self' data:;"
+                            "img-src 'self' data:; "
+                            "base-uri 'self'; "
+                            "object-src 'none'; "
+                            "frame-ancestors 'none';"
                         ),
                     },
                 )
@@ -4882,25 +4887,28 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if not ephemeral and last_user_plain.strip():
                     reply_text = _clean_visible_reply("".join(full_reply_parts))
 
-                    def _learn_bg() -> None:
-                        if conv_id and get_web_conversation(ucfg, conv_id) is None:
-                            return
-                        added = learn_from_exchange(
-                            infer_cfg,
-                            model=infer_model,
-                            user_message=last_user_plain,
-                            assistant_message=reply_text,
-                            conv_id=conv_id,
-                        )
-                        if added:
-                            get_notification_bus().publish(
-                                {
-                                    "event": "memory_updated",
-                                    "user_id": self._active_user_id(),
-                                    "added": len(added),
-                                    "facts": [f.to_dict() for f in added],
-                                }
+                    learn_uid = self._active_user_id()
+
+                    def _learn_bg(uid_ref: str = learn_uid) -> None:
+                        with contextlib.suppress(Exception):
+                            if conv_id and get_web_conversation(ucfg, conv_id) is None:
+                                return
+                            added = learn_from_exchange(
+                                infer_cfg,
+                                model=infer_model,
+                                user_message=last_user_plain,
+                                assistant_message=reply_text,
+                                conv_id=conv_id,
                             )
+                            if added:
+                                get_notification_bus().publish(
+                                    {
+                                        "event": "memory_updated",
+                                        "user_id": uid_ref,
+                                        "added": len(added),
+                                        "facts": [f.to_dict() for f in added],
+                                    }
+                                )
 
                     threading.Thread(target=_learn_bg, daemon=True).start()
             except HttpError as exc:
@@ -5614,5 +5622,10 @@ def run_web_server(
         if managed_proc is not None:
             with contextlib.suppress(OSError):
                 managed_proc.terminate()
-                managed_proc.wait(timeout=5.0)
+                try:
+                    managed_proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    managed_proc.kill()
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        managed_proc.wait(timeout=2.0)
     return 0
