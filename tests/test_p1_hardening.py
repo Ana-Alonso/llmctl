@@ -117,3 +117,21 @@ def test_spa_security_and_a11y_markers() -> None:
     assert "focus-visible" in SPA_CSS
     for swatch in re.findall(r"<button[^>]*color-swatch[^>]*>", SPA_HTML):
         assert "aria-label=" in swatch
+
+
+def test_completions_subcommands_exist_in_parser() -> None:
+    import argparse
+
+    from llmctl import completions
+    from llmctl.cli import _build_parser
+
+    top = next(a for a in _build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    for name, listed in (
+        ("node", completions.NODE_SUBCOMMANDS),
+        ("schedule", completions.SCHEDULE_SUBCOMMANDS),
+        ("user", completions.USER_SUBCOMMANDS),
+    ):
+        sub = next(
+            a for a in top.choices[name]._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        assert set(listed) <= set(sub.choices), (name, set(listed) - set(sub.choices))
