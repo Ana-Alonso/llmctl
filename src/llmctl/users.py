@@ -26,7 +26,6 @@ from typing import Any
 
 from llmctl.config import (
     AppConfig,
-    _restrict_file_permissions,
     hash_web_password,
     verify_web_password,
 )
@@ -317,19 +316,18 @@ def _save_users(
     )
     if not any(u.id == eff_active for u in users):
         eff_active = DEFAULT_USER_ID
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(
+    from llmctl.fs_atomic import atomic_write_text
+
+    atomic_write_text(
+        path,
         json.dumps(
             {"active_user_id": eff_active, "users": [u.to_storage_dict() for u in users]},
             indent=2,
             ensure_ascii=False,
         )
         + "\n",
-        encoding="utf-8",
+        mode=0o600,
     )
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
-    _restrict_file_permissions(path)
 
 
 def get_active_cli_user_id(base_config: AppConfig) -> str:

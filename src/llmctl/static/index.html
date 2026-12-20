@@ -19,6 +19,7 @@
 <!--LLMCTL_STYLES-->
 </head>
 <body>
+  <a href="#mainEl" class="skip-link">Ir al contenido principal</a>
   <div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
     <form class="login-card" id="loginForm">
       <div class="brand">
@@ -31,7 +32,7 @@
         <h2 id="loginTitle">Iniciar sesión</h2>
         <p>Este servidor local requiere contraseña para acceder a la Web UI y la API.</p>
       </div>
-      <div class="login-err" id="loginError"></div>
+      <div class="login-err" id="loginError" role="alert" aria-live="assertive"></div>
       <div class="field">
         <label for="loginUsername">Usuario (opcional · vacío = principal / Homelab)</label>
         <input class="clean-input" type="text" id="loginUsername" autocomplete="username" placeholder="ej: principal, ana..." />
@@ -605,7 +606,7 @@
             Genera un token dedicado para cada equipo secundario del usuario activo. Cada token queda bloqueado a su propio espacio aislado y puede revocarse en cualquier momento sin afectar a otros dispositivos.
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
-            <input class="clean-input" id="nodeTokenLabelInput" style="flex:1;min-width:190px;" placeholder="Etiqueta del dispositivo (ej: portátil-trabajo)" />
+            <input class="clean-input" id="nodeTokenLabelInput" aria-label="Etiqueta del dispositivo para el token de nodo" style="flex:1;min-width:190px;" placeholder="Etiqueta del dispositivo (ej: portátil-trabajo)" />
             <button type="button" class="btn btn-primary" id="createNodeTokenBtn">Generar token de nodo</button>
           </div>
           <div id="nodeTokenRevealBox" class="token-reveal-box" style="display:none;"></div>
@@ -624,33 +625,33 @@
         <div class="conv-meta-right">
           <span class="conv-meta-date" id="convMetaDate"></span>
           <span class="conv-meta-count" id="convMetaCount"></span>
-          <select class="conv-meta-move" id="convMetaProjectSelect" title="Mover conversación a un proyecto" style="display:none;"></select>
-          <button type="button" class="sb-mini-btn" id="convMetaRenameBtn" title="Renombrar conversación">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <select class="conv-meta-move" id="convMetaProjectSelect" aria-label="Mover conversación a un proyecto" title="Mover conversación a un proyecto" style="display:none;"></select>
+          <button type="button" class="sb-mini-btn" id="convMetaRenameBtn" aria-label="Renombrar conversación" title="Renombrar conversación">
+            <svg class="ic ic-sm" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </button>
         </div>
       </div>
-      <div class="feed" id="feed">
+      <div class="feed" id="feed" aria-live="polite" aria-relevant="additions">
         <div class="hero" id="hero">
           <div class="hero-badge"><span class="hero-badge-dot"></span><span>IA 100% local · Privada y bajo tu control</span></div>
           <h1><span id="heroTyped">¿Por dónde empezamos?</span><span class="type-caret" aria-hidden="true"></span></h1>
           <p class="hero-sub">Pregunta lo que necesites, adjunta archivos o lanza una investigación a fondo con tus modelos locales.</p>
           <div class="hero-starters" id="heroQuickPrompts">
             <button type="button" class="starter-card" data-starter-prompt="Explícame de forma clara y paso a paso cómo funciona ">
-              <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.7-3.3 5.9L15 17H9l-.7-2.1A7 7 0 0 1 12 2z"/><path d="M9 21h6"/></svg></span>
-              <span class="starter-txt"><div class="starter-title">Explicar paso a paso</div><div class="starter-desc">Desglosa un tema complejo en lenguaje claro</div></span>
+              <span class="starter-ic"><svg class="ic ic-sm" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.7-3.3 5.9L15 17H9l-.7-2.1A7 7 0 0 1 12 2z"/><path d="M9 21h6"/></svg></span>
+              <span class="starter-txt"><span class="starter-title">Explicar paso a paso</span><span class="starter-desc">Desglosa un tema complejo en lenguaje claro</span></span>
             </button>
             <button type="button" class="starter-card" data-starter-prompt="Ayúdame a escribir y revisar código limpio para ">
-              <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></span>
-              <span class="starter-txt"><div class="starter-title">Programar o depurar</div><div class="starter-desc">Escribe código, corrige errores o refactoriza</div></span>
+              <span class="starter-ic"><svg class="ic ic-sm" aria-hidden="true" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></span>
+              <span class="starter-txt"><span class="starter-title">Programar o depurar</span><span class="starter-desc">Escribe código, corrige errores o refactoriza</span></span>
             </button>
             <button type="button" class="starter-card" data-starter-dr="1" data-starter-prompt="Investiga a fondo y redacta un informe con fuentes sobre ">
-              <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
-              <span class="starter-txt"><div class="starter-title">Deep Research</div><div class="starter-desc">Busca en fuentes reales y genera informe citable</div></span>
+              <span class="starter-ic"><svg class="ic ic-sm" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
+              <span class="starter-txt"><span class="starter-title">Deep Research</span><span class="starter-desc">Busca en fuentes reales y genera informe citable</span></span>
             </button>
             <button type="button" class="starter-card" data-starter-prompt="Resume los puntos clave, decisiones y próximos pasos de: ">
-              <span class="starter-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
-              <span class="starter-txt"><div class="starter-title">Resumir y estructurar</div><div class="starter-desc">Extrae ideas clave de textos, notas o documentos</div></span>
+              <span class="starter-ic"><svg class="ic ic-sm" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
+              <span class="starter-txt"><span class="starter-title">Resumir y estructurar</span><span class="starter-desc">Extrae ideas clave de textos, notas o documentos</span></span>
             </button>
           </div>
         </div>
@@ -1145,13 +1146,13 @@
             </div>
             <div class="field">
               <label>Color</label>
-              <div class="color-dots" id="projColorDots" style="padding-top:5px;">
-                <button type="button" class="color-swatch active" data-color="#6ea8fe" style="background:#6ea8fe"></button>
-                <button type="button" class="color-swatch" data-color="#34d399" style="background:#34d399"></button>
-                <button type="button" class="color-swatch" data-color="#fbbf24" style="background:#fbbf24"></button>
-                <button type="button" class="color-swatch" data-color="#c084fc" style="background:#c084fc"></button>
-                <button type="button" class="color-swatch" data-color="#f87171" style="background:#f87171"></button>
-                <button type="button" class="color-swatch" data-color="#38bdf8" style="background:#38bdf8"></button>
+              <div class="color-dots" id="projColorDots" role="group" aria-label="Color del proyecto" style="padding-top:5px;">
+                <button type="button" class="color-swatch active" data-color="#6ea8fe" aria-label="Color azul" style="background:#6ea8fe"></button>
+                <button type="button" class="color-swatch" data-color="#34d399" aria-label="Color verde" style="background:#34d399"></button>
+                <button type="button" class="color-swatch" data-color="#fbbf24" aria-label="Color ámbar" style="background:#fbbf24"></button>
+                <button type="button" class="color-swatch" data-color="#c084fc" aria-label="Color morado" style="background:#c084fc"></button>
+                <button type="button" class="color-swatch" data-color="#f87171" aria-label="Color rojo" style="background:#f87171"></button>
+                <button type="button" class="color-swatch" data-color="#38bdf8" aria-label="Color celeste" style="background:#38bdf8"></button>
               </div>
             </div>
           </div>
@@ -1186,13 +1187,13 @@
               </div>
               <div class="field">
                 <label>Color</label>
-                <div class="color-dots" id="projEditColorDots" style="padding-top:5px;">
-                  <button type="button" class="color-swatch" data-color="#6ea8fe" style="background:#6ea8fe"></button>
-                  <button type="button" class="color-swatch" data-color="#34d399" style="background:#34d399"></button>
-                  <button type="button" class="color-swatch" data-color="#fbbf24" style="background:#fbbf24"></button>
-                  <button type="button" class="color-swatch" data-color="#c084fc" style="background:#c084fc"></button>
-                  <button type="button" class="color-swatch" data-color="#f87171" style="background:#f87171"></button>
-                  <button type="button" class="color-swatch" data-color="#38bdf8" style="background:#38bdf8"></button>
+                <div class="color-dots" id="projEditColorDots" role="group" aria-label="Color del proyecto" style="padding-top:5px;">
+                  <button type="button" class="color-swatch" data-color="#6ea8fe" aria-label="Color azul" style="background:#6ea8fe"></button>
+                  <button type="button" class="color-swatch" data-color="#34d399" aria-label="Color verde" style="background:#34d399"></button>
+                  <button type="button" class="color-swatch" data-color="#fbbf24" aria-label="Color ámbar" style="background:#fbbf24"></button>
+                  <button type="button" class="color-swatch" data-color="#c084fc" aria-label="Color morado" style="background:#c084fc"></button>
+                  <button type="button" class="color-swatch" data-color="#f87171" aria-label="Color rojo" style="background:#f87171"></button>
+                  <button type="button" class="color-swatch" data-color="#38bdf8" aria-label="Color celeste" style="background:#38bdf8"></button>
                 </div>
               </div>
             </div>
@@ -1244,10 +1245,10 @@
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
-            <label class="chk-label" style="font-size:13px;">
-              <span>Aprender automáticamente</span>
-              <label class="switch"><input type="checkbox" id="memEnabledChk" checked /><span class="slider"></span></label>
-            </label>
+            <div class="chk-label" style="font-size:13px;">
+              <label for="memEnabledChk">Aprender automáticamente</label>
+              <span class="switch"><input type="checkbox" id="memEnabledChk" checked /><span class="slider"></span></span>
+            </div>
             <button type="button" class="btn btn-sm btn-danger" id="clearMemBtn">Vaciar memoria</button>
           </div>
         </div>
@@ -1810,7 +1811,7 @@
     <div class="ui-modal-card">
       <h3 id="uiModalTitle">Confirmar</h3>
       <p id="uiModalBody"></p>
-      <input class="clean-input" id="uiModalInput" style="display:none;" />
+      <input class="clean-input" id="uiModalInput" aria-label="Valor" style="display:none;" />
       <div class="ui-modal-actions">
         <button type="button" class="btn" id="uiModalCancel">Cancelar</button>
         <button type="button" class="btn btn-primary" id="uiModalConfirm">Aceptar</button>
@@ -1818,7 +1819,7 @@
     </div>
   </div>
 
-  <div class="toast-stack" id="toastStack"></div>
+  <div class="toast-stack" id="toastStack" role="status" aria-live="polite" aria-atomic="false"></div>
 
 <!--LLMCTL_SCRIPT-->
 </body>

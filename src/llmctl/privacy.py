@@ -111,15 +111,14 @@ def load_tombstones(config: AppConfig) -> dict[str, dict[str, str]]:
 
 
 def _save_tombstones(config: AppConfig, data: dict[str, dict[str, str]]) -> None:
+    from llmctl.fs_atomic import atomic_write_text
+
     path = tombstones_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
     trimmed: dict[str, dict[str, str]] = {}
     for cat in TOMBSTONE_CATEGORIES:
         items = sorted(data.get(cat, {}).items(), key=lambda kv: kv[1], reverse=True)[:2000]
         trimmed[cat] = dict(items)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
 def record_tombstone(config: AppConfig, category: str, key: str) -> None:
@@ -984,6 +983,8 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         sched_path = schedules_db_path(config)
         if sched_path.is_file():
             sched_path.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):
+                Path(f"{sched_path}{suffix}").unlink(missing_ok=True)
         mcps_del = clear_mcp_servers(config)
         notif_path = notifications_config_path(config)
         notif_removed = False
@@ -998,6 +999,8 @@ def purge_user_data(config: AppConfig, scopes: Sequence[str]) -> dict[str, Any]:
         rag_path = rag_db_path(config)
         if rag_path.is_file():
             rag_path.unlink(missing_ok=True)
+            for suffix in ("-wal", "-shm"):
+                Path(f"{rag_path}{suffix}").unlink(missing_ok=True)
         from llmctl.web_sessions import clear_persistent_sessions
 
         clear_persistent_sessions(config)

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,24 +52,10 @@ class Preset:
 
 
 def atomic_write_text(path: Path, content: str) -> None:
-    """Write *content* atomically via a temporary file in the same directory."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
+    """Write *content* atomically, preserving existing POSIX permissions when overwriting."""
+    from llmctl.fs_atomic import atomic_write_text as _atomic_write
+
+    _atomic_write(path, content, preserve_mode=True)
 
 
 def ensure_ini(ini_path: Path) -> Path:
@@ -217,6 +201,23 @@ def find_duplicate_preset(
     return None
 
 
+_SAFE_INI_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _validate_ini_single_line(value: str, *, label: str) -> str:
+    clean = value.strip()
+    if any(ch in clean for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"{label} no puede contener saltos de línea ni caracteres nulos.")
+    return clean
+
+
+def _validate_ini_key(key: str) -> str:
+    clean = key.strip()
+    if not clean or not _SAFE_INI_KEY_RE.match(clean):
+        raise ValueError(f"Clave INI inválida: {key!r}")
+    return clean
+
+
 def add_preset(
     ini_path: Path,
     name: str,
@@ -229,19 +230,30 @@ def add_preset(
     extra_options: dict[str, str] | None = None,
 ) -> Preset:
     """Append a new preset (Hugging Face or local GGUF) to *ini_path* atomically."""
-    clean_name = name.strip()
+    clean_name = _validate_ini_single_line(name, label="Alias")
     if not clean_name or clean_name == "*" or "[" in clean_name or "]" in clean_name:
         raise ValueError(f"Alias inválido: {name!r}")
-    if not hf_repo.strip() and not (model_path and model_path.strip()):
+    clean_repo = _validate_ini_single_line(hf_repo, label="hf_repo")
+    clean_model_path = (
+        _validate_ini_single_line(model_path, label="model_path") if model_path else ""
+    )
+    clean_hf_file = _validate_ini_single_line(hf_file, label="hf_file") if hf_file else ""
+    if not clean_repo and not clean_model_path:
         raise ValueError("Se requiere 'hf_repo' o 'model_path' para crear el preset.")
+    validated_extra: dict[str, str] = {}
+    if extra_options:
+        for raw_k, raw_v in extra_options.items():
+            k = _validate_ini_key(str(raw_k))
+            v = _validate_ini_single_line(str(raw_v), label=f"Opción '{k}'")
+            validated_extra[k] = v
 
     ensure_ini(ini_path)
     dup = find_duplicate_preset(
         ini_path,
         name=clean_name,
-        hf_repo=hf_repo,
-        hf_file=hf_file,
-        model_path=model_path,
+        hf_repo=clean_repo,
+        hf_file=clean_hf_file or None,
+        model_path=clean_model_path or None,
     )
     if dup is not None:
         existing, reason = dup
@@ -260,19 +272,18 @@ def add_preset(
     existing_text = ini_path.read_text(encoding="utf-8", errors="replace")
 
     block_lines = [f"[{clean_name}]\n"]
-    if model_path and model_path.strip():
-        block_lines.append(f"model = {model_path.strip()}\n")
-    if hf_repo.strip():
-        block_lines.append(f"hf-repo = {hf_repo.strip()}\n")
-    if hf_file:
-        block_lines.append(f"hf-file = {hf_file.strip()}\n")
+    if clean_model_path:
+        block_lines.append(f"model = {clean_model_path}\n")
+    if clean_repo:
+        block_lines.append(f"hf-repo = {clean_repo}\n")
+    if clean_hf_file:
+        block_lines.append(f"hf-file = {clean_hf_file}\n")
     if n_cpu_moe is not None:
         block_lines.append(f"n-cpu-moe = {n_cpu_moe}\n")
     elif cpu_moe:
         block_lines.append("cpu-moe = true\n")
-    if extra_options:
-        for key, value in extra_options.items():
-            block_lines.append(f"{key} = {value}\n")
+    for key, value in validated_extra.items():
+        block_lines.append(f"{key} = {value}\n")
 
     prefix = existing_text.rstrip("\n")
     new_text = f"{prefix}\n\n{''.join(block_lines)}" if prefix else "".join(block_lines)
@@ -324,7 +335,14 @@ def set_preset_options(
             new_sections.append((name, lines))
             continue
 
-        remaining = dict(updates)
+        remaining: dict[str, str | None] = {}
+        for raw_k, raw_v in updates.items():
+            k = _validate_ini_key(str(raw_k))
+            remaining[k] = (
+                _validate_ini_single_line(str(raw_v), label=f"Opción '{k}'")
+                if raw_v is not None
+                else None
+            )
         rebuilt_lines: list[str] = [lines[0]]
         trailing_blanks: list[str] = []
 
@@ -346,6 +364,8 @@ def set_preset_options(
             else:
                 rebuilt_lines.append(line)
 
+        if remaining and rebuilt_lines and not rebuilt_lines[-1].endswith("\n"):
+            rebuilt_lines[-1] = f"{rebuilt_lines[-1]}\n"
         for key, new_val in remaining.items():
             if new_val is not None:
                 rebuilt_lines.append(f"{key} = {new_val}\n")
@@ -408,6 +428,8 @@ def clone_preset(
         else:
             cloned_lines.append(line)
 
+    if remaining and cloned_lines and not cloned_lines[-1].endswith("\n"):
+        cloned_lines[-1] = f"{cloned_lines[-1]}\n"
     for key, new_val in remaining.items():
         if new_val is not None:
             cloned_lines.append(f"{key} = {new_val}\n")

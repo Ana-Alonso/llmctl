@@ -486,8 +486,14 @@ def import_local_skills(
 
 
 def remove_skill(skills_dir: Path, name: str) -> bool:
-    """Remove an installed skill directory by name."""
-    target = skills_dir / name
+    """Remove an installed skill directory by name (strictly contained in *skills_dir*)."""
+    clean = name.strip()
+    if not clean or clean in {".", ".."} or "/" in clean or "\\" in clean or "\x00" in clean:
+        return False
+    root = skills_dir.resolve()
+    target = (root / clean).resolve()
+    if target == root or not target.is_relative_to(root):
+        return False
     if not target.is_dir() or not (target / "SKILL.md").is_file():
         return False
     shutil.rmtree(target)
