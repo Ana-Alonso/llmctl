@@ -5127,7 +5127,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 }
             )
             try:
-                saved = save_mcp_server(ucfg, updated)
+                saved = save_mcp_server(
+                    ucfg,
+                    updated,
+                    replace_env=bool(body.get("replace_env")),
+                    replace_headers=bool(body.get("replace_headers")),
+                )
                 if body.get("auto_connect", True):
                     saved = test_and_discover_mcp(ucfg, saved.id)
             except McpDuplicateError as exc:
