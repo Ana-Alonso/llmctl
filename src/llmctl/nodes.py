@@ -8,7 +8,6 @@ import dataclasses
 import getpass
 import hashlib
 import json
-import os
 import re
 import shutil
 import socket
@@ -25,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from llmctl.config import AppConfig, _restrict_file_permissions, is_port_free
+from llmctl.config import AppConfig, is_port_free
 from llmctl.http_client import default_headers, validate_http_url
 from llmctl.i18n import tr
 from llmctl.ssh_sessions import SshConnection, classify_ssh_command, list_ssh_connections
@@ -167,13 +166,11 @@ def load_nodes(config: AppConfig) -> list[InferenceNode]:
 
 
 def _save_all_nodes(config: AppConfig, nodes: Sequence[InferenceNode]) -> None:
+    from llmctl.fs_atomic import atomic_write_text
+
     path = nodes_config_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
     payload = {"nodes": [n.to_storage_dict() for n in nodes]}
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
 def find_node(config: AppConfig, node_ref: str) -> InferenceNode | None:
@@ -1336,15 +1333,14 @@ def save_node_link(
         last_bridge_status=link.last_bridge_status.strip(),
         last_bridge_error=link.last_bridge_error.strip(),
     )
+    from llmctl.fs_atomic import atomic_write_text
+
     path = node_link_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(
-        json.dumps(saved.to_storage_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    atomic_write_text(
+        path,
+        json.dumps(saved.to_storage_dict(), indent=2, ensure_ascii=False) + "\n",
+        mode=0o600,
     )
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
-    _restrict_file_permissions(path)
     return saved
 
 
@@ -1506,7 +1502,7 @@ def ensure_persistent_ssh_bridge(
             ssh_port=eff_link.ssh_port,
             ssh_bin=binary,
         )
-        alt_port = int(diag.get("next_free_port") or 0)
+        alt_port = int(diag.get("suggested_port") or diag.get("next_free_port") or 0)
         if diag.get("reason") == "port_in_use" and alt_port > 0 and alt_port != rport:
             ok_alt, err_alt = _spawn_once(alt_port)
             if ok_alt:
@@ -1785,10 +1781,10 @@ def compute_state_fingerprint(config: AppConfig) -> str:
     st_dir = config.state_dir
     tracked = (
         st_dir / "history.db",
-        st_dir / "user_memory.json",
+        cfg_dir / "user_memory.json",
         st_dir / "tombstones.json",
         cfg_dir / "slash_commands.json",
-        cfg_dir / "mcp_servers.json",
+        cfg_dir / "mcps.json",
         cfg_dir / "schedules.db",
     )
     h = hashlib.sha256()
