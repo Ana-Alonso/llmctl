@@ -9,6 +9,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from llmctl import __version__
-from llmctl.config import AppConfig, _restrict_file_permissions
+from llmctl.config import AppConfig
 from llmctl.http_client import default_headers, validate_http_url
 from llmctl.i18n import tr
 from llmctl.troubleshoot import format_error_with_hint, suggest_fix_for_missing_command
@@ -708,13 +709,11 @@ def load_mcp_servers(config: AppConfig) -> list[McpServerConfig]:
 
 
 def _save_all_mcp_servers(config: AppConfig, servers: Sequence[McpServerConfig]) -> None:
+    from llmctl.fs_atomic import atomic_write_text
+
     path = mcp_config_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
     payload = {"servers": [s.to_storage_dict() for s in servers]}
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    _restrict_file_permissions(tmp)
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
 def save_mcp_server(config: AppConfig, server: McpServerConfig) -> McpServerConfig:
@@ -942,6 +941,7 @@ def _stdio_mcp_session(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=child_env,
+            start_new_session=(os.name != "nt"),
         )
     except OSError as exc:
         base_msg = tr(
@@ -959,33 +959,46 @@ def _stdio_mcp_session(
 
     def _reader() -> None:
         assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            text = raw_line.decode("utf-8", errors="replace").strip()
-            if not text or not text.startswith("{"):
-                continue
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(msg, dict):
-                out_q.put(msg)
-        out_q.put(None)
+        try:
+            for raw_line in proc.stdout:
+                text = raw_line.decode("utf-8", errors="replace").strip()
+                if not text or not text.startswith("{"):
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(msg, dict):
+                    out_q.put(msg)
+        except (OSError, ValueError):
+            pass
+        finally:
+            out_q.put(None)
 
     def _stderr_reader() -> None:
         assert proc.stderr is not None
-        for raw_line in proc.stderr:
-            line = raw_line.decode("utf-8", errors="replace").rstrip()
-            if line:
-                stderr_lines.append(line)
+        with contextlib.suppress(OSError, ValueError):
+            for raw_line in proc.stderr:
+                line = raw_line.decode("utf-8", errors="replace").rstrip()
+                if line:
+                    stderr_lines.append(line)
 
-    threading.Thread(target=_reader, daemon=True).start()
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
     stderr_thread = threading.Thread(target=_stderr_reader, daemon=True)
     stderr_thread.start()
 
     def _send(payload: dict[str, Any]) -> None:
         assert proc.stdin is not None
-        proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
-        proc.stdin.flush()
+        try:
+            proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except OSError as exc:
+            stderr_thread.join(timeout=0.3)
+            err_txt = "\n".join(stderr_lines).strip()
+            raise McpError(
+                err_txt or f"Error escribiendo al proceso MCP '{server.command}': {exc}"
+            ) from exc
 
     def _wait_id(req_id: int) -> dict[str, Any]:
         end_time = time.monotonic() + max(0.1, float(timeout))
@@ -1042,17 +1055,39 @@ def _stdio_mcp_session(
     finally:
         with contextlib.suppress(OSError):
             proc.stdin.close()
+        if (
+            os.name != "nt"
+            and isinstance(getattr(proc, "pid", None), int)
+            and hasattr(os, "killpg")
+            and hasattr(signal, "SIGTERM")
+        ):
+            with contextlib.suppress(OSError):
+                os.killpg(int(proc.pid), signal.SIGTERM)
         with contextlib.suppress(OSError):
             proc.terminate()
         try:
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
+            if (
+                os.name != "nt"
+                and isinstance(getattr(proc, "pid", None), int)
+                and hasattr(os, "killpg")
+                and hasattr(signal, "SIGKILL")
+            ):
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(OSError):
                 proc.kill()
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 proc.wait(timeout=2.0)
         except OSError:
             pass
+        reader_thread.join(timeout=0.5)
+        stderr_thread.join(timeout=0.5)
+        with contextlib.suppress(OSError):
+            proc.stdout.close()
+        with contextlib.suppress(OSError):
+            proc.stderr.close()
         with contextlib.suppress(OSError):
             proc.stdout.close()
         with contextlib.suppress(OSError):

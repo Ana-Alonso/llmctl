@@ -80,11 +80,18 @@ class StateWatcherDaemon:
             u_st_dir = ucfg.state_dir
             entries.extend(
                 [
+                    (f"{uid}:mcps", u_cfg_dir / "mcps.json", "mcp_updated", uid),
                     (f"{uid}:mcp_servers", u_cfg_dir / "mcp_servers.json", "mcp_updated", uid),
                     (f"{uid}:nodes", u_cfg_dir / "nodes.json", "nodes_updated", uid),
                     (f"{uid}:schedules_db", u_cfg_dir / "schedules.db", "schedule_updated", uid),
                     (f"{uid}:clock_json", u_st_dir / "clock.json", "schedule_updated", uid),
-                    (f"{uid}:user_memory", u_st_dir / "user_memory.json", "memory_updated", uid),
+                    (f"{uid}:user_memory", u_cfg_dir / "user_memory.json", "memory_updated", uid),
+                    (
+                        f"{uid}:user_memory_legacy",
+                        u_st_dir / "user_memory.json",
+                        "memory_updated",
+                        uid,
+                    ),
                     (
                         f"{uid}:slash_commands",
                         u_cfg_dir / "slash_commands.json",
@@ -153,9 +160,9 @@ class StateWatcherDaemon:
                     if (
                         self._last_loaded is not None
                         and loaded_now != self._last_loaded
-                        and "models_updated" not in emitted_set
+                        and "models_updated" not in emitted
                     ):
-                        emitted_set.add("models_updated")
+                        emitted_set.add(":models_updated")
                         emitted.append("models_updated")
                         self._bus.publish(
                             {

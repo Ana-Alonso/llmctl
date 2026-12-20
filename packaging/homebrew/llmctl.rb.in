@@ -3,14 +3,22 @@ class Llmctl < Formula
 
   desc "Cross-platform CLI for llama-server router presets, GGUF models, and skills"
   homepage "https://github.com/Ana-Alonso/llmctl"
-  url "https://github.com/Ana-Alonso/llmctl/releases/download/v@VERSION@/llmctl_cli-@VERSION@.tar.gz"
+  url "https://github.com/Ana-Alonso/llmctl/releases/download/v@VERSION@/llmctl_cli-@VERSION@-py3-none-any.whl",
+      using: :nounzip
   sha256 "@SHA256@"
   license "MIT"
 
   depends_on "python@3.13"
 
   def install
-    virtualenv_install_with_resources
+    virtualenv_create(libexec, "python3.13")
+    system Formula["python@3.13"].opt_bin/"pip3.13", "install",
+           "--python", libexec/"bin/python",
+           "--no-deps", "--no-index",
+           buildpath/"llmctl_cli-@VERSION@-py3-none-any.whl"
+    bin.install_symlink libexec/"bin/llmctl",
+                        libexec/"bin/llmctl-hf",
+                        libexec/"bin/llmctl-rm"
     generate_completions_from_executable(bin/"llmctl", "completion")
   end
 

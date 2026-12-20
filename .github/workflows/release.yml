@@ -6,12 +6,37 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    name: Verify tests, lint, typecheck & SPA JS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - run: uv python install 3.13
+      - run: uv sync --all-groups --python 3.13
+
+      - name: Lint, typecheck and JS syntax
+        run: |
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run ty check src/
+          node --check src/llmctl/static/app.js
+          for f in src/llmctl/static/js/*.js; do node --check "$f"; done
+
+      - name: Run full test suite with coverage gate
+        run: uv run --python 3.13 pytest --cov=llmctl --cov-report=term --cov-fail-under=80
+
   build-python:
     name: Build sdist, wheel, Homebrew & Scoop manifests
     runs-on: ubuntu-latest
+    needs: verify
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -36,9 +61,8 @@ jobs:
       - name: Generate Homebrew formula and Scoop manifest
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          SDIST_SHA="$(sha256sum "release-artifacts/llmctl_cli-${VER}.tar.gz" | awk '{print $1}')"
           WHL_SHA="$(sha256sum "release-artifacts/llmctl_cli-${VER}-py3-none-any.whl" | awk '{print $1}')"
-          sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${SDIST_SHA}/g" \
+          sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${WHL_SHA}/g" \
             packaging/homebrew/llmctl.rb.in > release-artifacts/llmctl.rb
           sed -e "s/@VERSION@/${VER}/g" -e "s/@SHA256@/${WHL_SHA}/g" \
             packaging/scoop/llmctl.json.in > release-artifacts/llmctl.json
@@ -87,6 +111,8 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: [build-python, build-deb, build-rpm]
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:

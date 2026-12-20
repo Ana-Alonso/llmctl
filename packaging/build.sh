@@ -38,8 +38,8 @@ generate_completions_into() {
 
 build_deb() {
   if ! command -v dpkg-deb >/dev/null 2>&1; then
-    echo "[AVISO] dpkg-deb no está instalado; omitiendo construcción de .deb."
-    return 0
+    echo "[ERROR] dpkg-deb no está instalado; no se puede construir el paquete .deb." >&2
+    return 1
   fi
 
   local stage="$OUT_DIR/deb-stage"
@@ -75,8 +75,8 @@ build_deb() {
 
 build_rpm() {
   if ! command -v rpmbuild >/dev/null 2>&1; then
-    echo "[AVISO] rpmbuild no está instalado (instálalo con: sudo dnf install rpm-build); omitiendo construcción de .rpm."
-    return 0
+    echo "[ERROR] rpmbuild no está instalado (instálalo con: sudo dnf install rpm-build); no se puede construir el paquete .rpm." >&2
+    return 1
   fi
 
   local topdir="$OUT_DIR/rpmbuild"
@@ -90,6 +90,11 @@ build_rpm() {
       --exclude="__pycache__" \
       --exclude=".pytest_cache" \
       --exclude=".ruff_cache" \
+      --exclude=".coverage" \
+      --exclude="htmlcov" \
+      --exclude="build" \
+      --exclude="*.pyc" \
+      --exclude="*.pyo" \
       --exclude="dist" \
       -czf "$src_tar" \
       -C "$(dirname "$REPO_DIR")" \

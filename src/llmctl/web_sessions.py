@@ -34,22 +34,60 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+_INIT_SESS_LOCK = threading.Lock()
+_INIT_SESS_DBS: set[tuple[str, int, int]] = set()
+
+
+def _sess_cache_key(db_path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    return (str(db_path.resolve()), int(st.st_ino), int(st.st_ctime_ns))
+
+
 @contextlib.contextmanager
 def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not db_path.exists()
-    conn = sqlite3.connect(str(db_path), timeout=5.0)
+    cache_key = _sess_cache_key(db_path) if not is_new else None
+    needs_init = cache_key is None or cache_key not in _INIT_SESS_DBS
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
     try:
-        conn.execute("PRAGMA secure_delete = ON")
-        conn.executescript(_SCHEMA)
-        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(web_sessions)").fetchall()}
-        if "user_id" not in cols:
-            conn.execute("ALTER TABLE web_sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
-        if is_new and os.name != "nt":
-            with contextlib.suppress(OSError):
-                os.chmod(db_path, 0o600)
+        conn.execute("PRAGMA busy_timeout = 10000")
+        if needs_init:
+            with _INIT_SESS_LOCK:
+                cur_key = _sess_cache_key(db_path) if db_path.exists() else None
+                if cur_key is None or cur_key not in _INIT_SESS_DBS:
+                    conn.execute("PRAGMA journal_mode = WAL")
+                    conn.execute("PRAGMA secure_delete = ON")
+                    conn.executescript(_SCHEMA)
+                    cols = {
+                        str(r[1])
+                        for r in conn.execute("PRAGMA table_info(web_sessions)").fetchall()
+                    }
+                    if "user_id" not in cols:
+                        conn.execute(
+                            "ALTER TABLE web_sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''"
+                        )
+                    conn.commit()
+                    if is_new and os.name != "nt":
+                        with contextlib.suppress(OSError):
+                            os.chmod(db_path, 0o600)
+                    new_key = _sess_cache_key(db_path)
+                    if new_key is not None:
+                        _INIT_SESS_DBS.add(new_key)
+        else:
+            conn.execute("PRAGMA secure_delete = ON")
         yield conn
-        conn.commit()
+        if conn.in_transaction:
+            conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -228,6 +266,11 @@ def clear_persistent_sessions(config: AppConfig) -> int:
         cur = conn.execute("DELETE FROM web_sessions")
         removed = max(0, int(cur.rowcount or 0))
     db_path.unlink(missing_ok=True)
+    for suffix in ("-wal", "-shm"):
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+    resolved = str(db_path.resolve())
+    with _INIT_SESS_LOCK:
+        _INIT_SESS_DBS.difference_update({k for k in _INIT_SESS_DBS if k[0] == resolved})
     return removed
 
 

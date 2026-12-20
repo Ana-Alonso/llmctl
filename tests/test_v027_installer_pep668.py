@@ -87,8 +87,13 @@ def test_install_sh_syntax_and_uninstall_cleans_managed_venv(tmp_path: Path) -> 
     )
     fake_uv.chmod(0o755)
 
+    # Provide a local stub for llmctl so post-install checks never invoke any host /usr/bin/llmctl
+    fake_llmctl = local_bin / "llmctl"
+    fake_llmctl.write_text("#!/bin/sh\necho 'llmctl 0.0.0-test'\nexit 0\n", encoding="utf-8")
+    fake_llmctl.chmod(0o755)
+
     res_inst = subprocess.run(
-        [bash, str(ROOT / "install.sh")],
+        [bash, str(ROOT / "install.sh"), "--keep-ollama", "--no-server"],
         check=False,
         capture_output=True,
         text=True,
