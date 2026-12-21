@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -184,13 +186,27 @@ def scan_gguf_directory(
     discovered: list[DiscoveredModel] = []
     seen_aliases: set[str] = set()
 
+    shard_re = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
     for folder, files in sorted(by_dir.items()):
         mmprojs = [f.name for f in files if "mmproj" in f.name.lower()]
         best_mmproj_name = pick_best_mmproj(mmprojs)
         best_mmproj_path = (folder / best_mmproj_name).resolve() if best_mmproj_name else None
 
+        # Sum total bytes per split-GGUF prefix so only shard 00001-of-NNNNN is registered
+        # with the full combined model size.
+        shard_totals: dict[str, int] = {}
+        for fp in files:
+            m_sh = shard_re.match(fp.name)
+            if m_sh:
+                prefix_key = m_sh.group(1).lower()
+                with contextlib.suppress(OSError):
+                    shard_totals[prefix_key] = shard_totals.get(prefix_key, 0) + fp.stat().st_size
+
         for file_path in files:
             if "mmproj" in file_path.name.lower():
+                continue
+            m_sh = shard_re.match(file_path.name)
+            if m_sh and int(m_sh.group(2)) != 1:
                 continue
             base_alias = default_alias_for_local_file(file_path)
             alias = base_alias
@@ -201,7 +217,11 @@ def scan_gguf_directory(
             seen_aliases.add(alias)
 
             try:
-                size_bytes = file_path.stat().st_size
+                size_bytes = (
+                    shard_totals[m_sh.group(1).lower()]
+                    if m_sh and m_sh.group(1).lower() in shard_totals
+                    else file_path.stat().st_size
+                )
             except OSError:
                 continue
 
