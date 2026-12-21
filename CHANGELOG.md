@@ -2,6 +2,32 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.42.0] - 2026-12-21
+
+### Security
+- **Critical P0/P1 Security Hardening (#126, #130)**:
+  - Fixed authentication, authorization, SSRF/path-traversal (`remove_skill`, workspace symlink containment), INI newline/key injection (`presets.py`), TOML control-char escaping (`config.py`), HTTP security headers (`X-Frame-Options: DENY`, CSP `base-uri 'self'; object-src 'none'; frame-ancestors 'none'`), and frontend XSS sanitization (`safeRawUrl`, `safeUrl`, shielded Markdown links).
+  - Enforced least-privilege `permissions` and mandatory test/lint/JS-check gates in `.github/workflows/release.yml`.
+
+### Added
+- **Persistent TTL Stdio MCP Pool & Legacy HTTP+SSE Support (`mcp_pool.py`, `mcp_client.py`) (#132, #136)**:
+  - Added `StdioMcpPool` to reuse warm `initialize`d stdio MCP processes across turns with idle TTL eviction, automatic crash recovery, config-change invalidation, and `atexit` process-group teardown.
+  - Added automatic HTTP 405 fallback to legacy MCP HTTP+SSE transport (enabling Home Assistant `/mcp_server/sse` out of the box), hash disambiguation for truncated tool names, and `replace_env` / `replace_headers` support to clear secrets.
+- **Modular Architecture & Incremental Sync (`tombstones.py`, `turn_engine.py`, `fs_atomic.py`, `web_helpers.py`, `static/js/updater_and_sched_chat.js`) (#130, #136)**:
+  - Extracted zero-upward-dep `tombstones.py` and decoupled `gguf.py` from `hf.py` to break circular imports.
+  - Extracted shared `turn_engine.py` (`ContextOverflowController`, `clip_tool_result`) and `fs_atomic.py` (per-path locks, unique `mkstemp` files, POSIX mode preservation).
+  - Added per-entity sync fingerprints (`compute_entity_fingerprints` / `diff_entity_fingerprints`) tracking SQLite `-wal` sidecars.
+- **Quality, JS Unit Tests, Thread-Safe i18n & Python 3.14 CI (#138)**:
+  - Added zero-dependency Node.js SPA unit tests (`tests/js/spa_utils.test.mjs`) run via `node --test` in CI and release workflows.
+  - Made `i18n.py` thread/context-safe using `contextvars` (`language_scope()`), added shared `tests/conftest.py` fixtures and RBAC tests, added Python 3.14 to Linux CI, and synced `docs/CLI_REFERENCE.md` and `docs/PRIVACY_AND_DATA.md`.
+
+### Fixed
+- **Storage & Concurrency (#130)**: Enabled SQLite `WAL`, `busy_timeout = 10000`, once-per-path schema initialization, missing indexes, and `-wal`/`-shm` sidecar cleanup across `history.db`, `rag.db`, `schedules.db`, and `sessions.db`.
+- **WCAG 2.2 Accessibility & Chat Streaming Race (#130)**: Added skip-link, `aria-live` regions, keyboard activation (`makeKeyboardActivatable`), modal focus traps, `inert` collapsed sidebar, accessible contrast/focus outlines/touch targets, and fixed conversation corruption when switching chats mid-stream.
+- **Cross-Platform Parity & Remaining Audit Bugs (#132, #134)**:
+  - Fixed `systemd` `web_proxy` managed flag updates, `launchd.restart()` web agent restart, Windows `shlex` backslash parsing and bridge `stderr` pipe deadlock, `push.py` remote `~/.local/bin` PATH, `completions.py` drift, missing node-card CSS, and installer Ollama shutdown (now opt-in via `--stop-ollama` / `-StopOllama`).
+  - Fixed Deep Research CLI streaming references / `<think>` filtering / `EOFError` / Stage-2 cancellation, `global_schedules_db_path()` user-config unwrapping, word-boundary `am`/`pm` parsing, CLI chat tool-round `ctx_retry` / `/save` / custom slash commands, NFKD slash deletion, Telegram `/project` history reset and STT timeout handling, recursive HF GGUF listing, split-shard grouping in `importer.py`, `n-gpu-layers = -1` validation, Vulkan sysfs VRAM probing, orphan `web_pid` cleanup, detached restart reaping, `uninstall` ordering, and `llama-swap` `--capabilities` filtering.
+
 ## [0.41.0] - 2026-12-15
 
 ### Added
