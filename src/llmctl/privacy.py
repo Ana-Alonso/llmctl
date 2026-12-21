@@ -61,6 +61,27 @@ from llmctl.slash_commands import (
     save_custom_slash_command,
     slash_commands_path,
 )
+from llmctl.tombstones import (
+    TOMBSTONE_CATEGORIES as TOMBSTONE_CATEGORIES,
+)
+from llmctl.tombstones import (
+    _save_tombstones as _save_tombstones,
+)
+from llmctl.tombstones import (
+    load_tombstones as load_tombstones,
+)
+from llmctl.tombstones import (
+    merge_tombstones as merge_tombstones,
+)
+from llmctl.tombstones import (
+    record_tombstone as record_tombstone,
+)
+from llmctl.tombstones import (
+    synced_central_global_schedules_path as synced_central_global_schedules_path,
+)
+from llmctl.tombstones import (
+    tombstones_path as tombstones_path,
+)
 from llmctl.user_context import (
     add_user_fact,
     clear_user_memory,
@@ -68,99 +89,6 @@ from llmctl.user_context import (
     load_user_memory,
     user_memory_path,
 )
-
-TOMBSTONE_CATEGORIES: tuple[str, ...] = (
-    "conversations",
-    "projects",
-    "memory_facts",
-    "schedules",
-)
-
-
-def tombstones_path(config: AppConfig) -> Path:
-    """Return path to per-user sync deletion tombstones (`tombstones.json`)."""
-    return config.state_dir / "tombstones.json"
-
-
-def synced_central_global_schedules_path(config: AppConfig) -> Path:
-    """Return path where secondary nodes cache read-only central global tasks."""
-    return config.state_dir / "central_global_schedules.json"
-
-
-def load_tombstones(config: AppConfig) -> dict[str, dict[str, str]]:
-    """Load recorded deletion tombstones (`category -> {key: iso_timestamp}`)."""
-    out: dict[str, dict[str, str]] = {cat: {} for cat in TOMBSTONE_CATEGORIES}
-    path = tombstones_path(config)
-    if not path.is_file():
-        return out
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return out
-    if not isinstance(raw, dict):
-        return out
-    for cat in TOMBSTONE_CATEGORIES:
-        bucket = raw.get(cat)
-        if isinstance(bucket, dict):
-            out[cat] = {
-                str(k).strip(): str(v).strip()
-                for k, v in bucket.items()
-                if str(k).strip() and str(v).strip()
-            }
-    return out
-
-
-def _save_tombstones(config: AppConfig, data: dict[str, dict[str, str]]) -> None:
-    from llmctl.fs_atomic import atomic_write_text
-
-    path = tombstones_path(config)
-    trimmed: dict[str, dict[str, str]] = {}
-    for cat in TOMBSTONE_CATEGORIES:
-        items = sorted(data.get(cat, {}).items(), key=lambda kv: kv[1], reverse=True)[:2000]
-        trimmed[cat] = dict(items)
-    atomic_write_text(path, json.dumps(trimmed, indent=2, ensure_ascii=False) + "\n", mode=0o600)
-
-
-def record_tombstone(config: AppConfig, category: str, key: str) -> None:
-    """Record a deleted item key so bidirectional central <-> node sync never resurrects it."""
-    clean_cat = category.strip().lower()
-    clean_key = key.strip()
-    if clean_cat not in TOMBSTONE_CATEGORIES or not clean_key:
-        return
-    if clean_cat in {"memory_facts", "schedules"}:
-        clean_key = clean_key.lower()
-    data = load_tombstones(config)
-    data[clean_cat][clean_key] = datetime.now(UTC).isoformat(timespec="seconds")
-    with contextlib.suppress(OSError):
-        _save_tombstones(config, data)
-
-
-def merge_tombstones(
-    config: AppConfig, incoming: dict[str, Any] | None
-) -> dict[str, dict[str, str]]:
-    """Merge incoming sync tombstones with local tombstones and persist the union."""
-    merged = load_tombstones(config)
-    changed = False
-    if isinstance(incoming, dict):
-        for cat in TOMBSTONE_CATEGORIES:
-            inc_bucket = incoming.get(cat)
-            if not isinstance(inc_bucket, dict):
-                continue
-            for raw_k, raw_ts in inc_bucket.items():
-                k = str(raw_k).strip()
-                ts = str(raw_ts).strip()
-                if not k or not ts:
-                    continue
-                if cat in {"memory_facts", "schedules"}:
-                    k = k.lower()
-                cur_ts = merged[cat].get(k, "")
-                if ts > cur_ts:
-                    merged[cat][k] = ts
-                    changed = True
-    if changed:
-        with contextlib.suppress(OSError):
-            _save_tombstones(config, merged)
-    return merged
 
 
 def load_synced_central_global_schedules(config: AppConfig) -> list[dict[str, Any]]:

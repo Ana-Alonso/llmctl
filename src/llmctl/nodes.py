@@ -1780,25 +1780,53 @@ def transfer_node_data_to_central(
     }
 
 
-def compute_state_fingerprint(config: AppConfig) -> str:
-    """Return a fast fingerprint of local user state files to detect changes for auto-sync."""
+def compute_entity_fingerprints(config: AppConfig) -> dict[str, str]:
+    """Return per-entity state fingerprints (`entity -> hex12`) for incremental node sync.
+
+    Includes SQLite `-wal` sidecars so uncommitted WAL writes are detected immediately.
+    """
     cfg_dir = config.config_file.parent
     st_dir = config.state_dir
-    tracked = (
-        st_dir / "history.db",
-        cfg_dir / "user_memory.json",
-        st_dir / "tombstones.json",
-        cfg_dir / "slash_commands.json",
-        cfg_dir / "mcps.json",
-        cfg_dir / "schedules.db",
-    )
+    groups: dict[str, tuple[Path, ...]] = {
+        "history": (st_dir / "history.db", st_dir / "history.db-wal"),
+        "memory": (cfg_dir / "user_memory.json",),
+        "tombstones": (st_dir / "tombstones.json",),
+        "slash_commands": (cfg_dir / "slash_commands.json",),
+        "mcps": (cfg_dir / "mcps.json",),
+        "schedules": (cfg_dir / "schedules.db", cfg_dir / "schedules.db-wal"),
+    }
+    out: dict[str, str] = {}
+    for entity, paths in groups.items():
+        eh = hashlib.sha256()
+        for p in paths:
+            try:
+                st = p.stat()
+                eh.update(f"{p.name}:{st.st_mtime_ns}:{st.st_size}|".encode())
+            except OSError:
+                eh.update(f"{p.name}:0:0|".encode())
+        out[entity] = eh.hexdigest()[:12]
+    return out
+
+
+def diff_entity_fingerprints(
+    local_fps: dict[str, str], remote_fps: dict[str, str] | None
+) -> list[str]:
+    """Return sorted entity names whose fingerprint differs between local and remote."""
+    if not remote_fps:
+        return sorted(local_fps)
+    return [
+        entity
+        for entity in sorted(set(local_fps) | set(remote_fps))
+        if local_fps.get(entity) != remote_fps.get(entity)
+    ]
+
+
+def compute_state_fingerprint(config: AppConfig) -> str:
+    """Return a fast fingerprint of local user state files to detect changes for auto-sync."""
+    per_entity = compute_entity_fingerprints(config)
     h = hashlib.sha256()
-    for p in tracked:
-        try:
-            st = p.stat()
-            h.update(f"{p.name}:{st.st_mtime_ns}:{st.st_size}|".encode())
-        except OSError:
-            h.update(f"{p.name}:0:0|".encode())
+    for entity in sorted(per_entity):
+        h.update(f"{entity}:{per_entity[entity]}|".encode())
     return h.hexdigest()[:16]
 
 

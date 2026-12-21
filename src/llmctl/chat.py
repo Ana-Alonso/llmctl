@@ -1103,35 +1103,29 @@ def _send_turn(
             except HttpError as exc:
                 spinner.stop()
                 md_streamer.flush()
-                ovf = parse_ctx_overflow_error(str(exc))
-                if ovf is not None and ctx_retries_left > 0 and not round_content:
-                    _req_t, avail_ctx = ovf
-                    chat_ctx = avail_ctx
-                    record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
-                    if ctx_retries_left == 3 and include_tools_st:
-                        mcp_tools = fit_tools_to_context(mcp_tools, avail_ctx, aggressive=True)
-                    elif ctx_retries_left == 2 and include_tools_st:
-                        mcp_tools = fit_tools_to_context(
-                            mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
-                        )
-                    elif ctx_retries_left <= 1:
-                        include_tools_st = False
-                    target_ctx = (
-                        avail_ctx
-                        if ctx_retries_left >= 3
-                        else max(1024, int(avail_ctx * (0.78 if ctx_retries_left == 2 else 0.65)))
+                if not round_content and ctx_retries_left > 0:
+                    from llmctl.turn_engine import ContextOverflowController
+
+                    ctrl = ContextOverflowController(
+                        ctx_size=chat_ctx,
+                        tools=mcp_tools,
+                        tools_enabled=include_tools_st,
+                        max_retries=3,
+                        retries_used=3 - ctx_retries_left,
                     )
-                    ctx_retries_left -= 1
-                    fitted_messages, _ = fit_messages_to_context(
-                        infer_cfg,
+                    recovered, fitted_messages = ctrl.recover(
+                        str(exc),
+                        config=infer_cfg,
                         model=infer_alias,
                         messages=fitted_messages,
-                        tools=mcp_tools if include_tools_st else None,
-                        ctx_size=target_ctx,
-                        force_compact=True,
                         requester=request_json,
                     )
-                    continue
+                    if recovered:
+                        chat_ctx = ctrl.ctx_size
+                        mcp_tools = ctrl.tools
+                        include_tools_st = ctrl.tools_enabled
+                        ctx_retries_left = ctrl.max_retries - ctrl.retries_used
+                        continue
                 if content_parts:
                     console.stdout.write("\n")
                     console.stdout.flush()

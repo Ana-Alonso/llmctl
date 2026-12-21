@@ -469,11 +469,10 @@ def test_web_users_admin_permissions_and_active_user_delete(tmp_path: Path) -> N
 
 
 def test_app_js_persists_selected_model_and_handles_restart_scheduled() -> None:
-    app_js = (
-        Path(__file__).resolve().parents[1] / "src" / "llmctl" / "static" / "app.js"
-    ).read_text(encoding="utf-8")
-    assert "llmctl_selected_model:" in app_js
-    assert "persistSelectedModel(" in app_js
-    assert "loadPersistedModel()" in app_js
-    assert "d.restart_scheduled" in app_js
-    assert "ed.switched_to_default" in app_js
+    from llmctl.web_spa import SPA_JS
+
+    assert "llmctl_selected_model:" in SPA_JS
+    assert "persistSelectedModel(" in SPA_JS
+    assert "loadPersistedModel()" in SPA_JS
+    assert "d.restart_scheduled" in SPA_JS
+    assert "ed.switched_to_default" in SPA_JS
