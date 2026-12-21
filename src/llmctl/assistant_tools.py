@@ -834,11 +834,16 @@ def fallback_create_scheduled_task_from_text(
         hour_val = int(m_hm.group(1))
         min_val = int(m_hm.group(2))
     else:
-        m_h = re.search(r"(?:a las|at)\s+([01]?\d|2[0-3])(?:\s*(?:h|horas|am|pm))?\b", low)
+        m_h = re.search(r"(?:a las|at)\s+([01]?\d|2[0-3])(?:\s*(h|horas|am|pm))?\b", low)
         if m_h:
             hour_val = int(m_h.group(1))
-            if "pm" in low and hour_val < 12:
+            meridiem = (m_h.group(2) or "").lower()
+            is_pm = meridiem == "pm" or bool(re.search(r"\bpm\b", low))
+            is_am = meridiem == "am" or bool(re.search(r"\bam\b", low))
+            if is_pm and hour_val < 12:
                 hour_val += 12
+            elif is_am and hour_val == 12:
+                hour_val = 0
     time_str = f"{hour_val:02d}:{min_val:02d}"
 
     # 2. Detect schedule frequency
