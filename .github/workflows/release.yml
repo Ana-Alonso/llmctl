@@ -29,6 +29,7 @@ jobs:
           uv run ty check src/
           node --check src/llmctl/static/app.js
           for f in src/llmctl/static/js/*.js; do node --check "$f"; done
+          node --test tests/js/*.test.mjs
 
       - name: Run full test suite with coverage gate
         run: uv run --python 3.13 pytest --cov=llmctl --cov-report=term --cov-fail-under=80
