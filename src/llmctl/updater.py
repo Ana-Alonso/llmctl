@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -153,6 +154,15 @@ def _managed_venv_pip() -> Path | None:
 
 def detect_install_method() -> str:
     """Detect how llmctl is installed on this host (`uv`, `venv`, `pipx`, or `pip`)."""
+    exe_str = ""
+    try:
+        exe_str = str(Path(sys.executable).resolve()).replace("\\", "/").lower()
+    except OSError:
+        exe_str = str(sys.executable).replace("\\", "/").lower()
+    if "/uv/tools/" in exe_str and shutil.which("uv"):
+        return "uv"
+    if "/pipx/venvs/" in exe_str and shutil.which("pipx"):
+        return "pipx"
     venv_pip = _managed_venv_pip()
     if venv_pip is not None:
         try:
@@ -226,7 +236,12 @@ def schedule_detached_restart(*, delay_seconds: float = 1.0) -> bool:
     else:
         popen_kwargs["start_new_session"] = True
     try:
-        subprocess.Popen([sys.executable, "-c", helper, f"{wait_s:.2f}", binary], **popen_kwargs)
+        proc = subprocess.Popen(
+            [sys.executable, "-c", helper, f"{wait_s:.2f}", binary], **popen_kwargs
+        )
+        # Reap the short-lived helper in a daemon thread so it never lingers as a <defunct> zombie.
+        if hasattr(proc, "wait"):
+            threading.Thread(target=proc.wait, daemon=True).start()
         return True
     except OSError:
         return False
@@ -578,7 +593,26 @@ def uninstall_local_llmctl(
         except Exception as exc:
             errors.append(f"service: {exc}")
 
-    # 2. Remove managed venv + ~/.local/bin symlinks pointing to it
+    # 2. Uninstall package via uv / pipx / pip BEFORE deleting the managed venv
+    # so `sys.executable -m pip uninstall` remains runnable if executing from that venv.
+    method = detect_install_method()
+    uninstall_cmds: list[list[str]] = []
+    if shutil.which("uv"):
+        uninstall_cmds.append(["uv", "tool", "uninstall", PACKAGE_NAME])
+    if shutil.which("pipx"):
+        uninstall_cmds.append(["pipx", "uninstall", PACKAGE_NAME])
+    if not uninstall_cmds:
+        uninstall_cmds.append([sys.executable, "-m", "pip", "uninstall", "-y", PACKAGE_NAME])
+    for cmd in uninstall_cmds:
+        actions.append(" ".join(cmd))
+        if dry_run:
+            continue
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=60.0, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"{cmd[0]}: {exc}")
+
+    # 3. Remove managed venv + ~/.local/bin symlinks pointing to it
     venv_dir = Path.home() / ".local" / "share" / "llmctl" / "venv"
     local_bin = Path.home() / ".local" / "bin"
     for bin_name in ("llmctl", "llmctl-hf", "llmctl-rm"):
@@ -596,24 +630,6 @@ def uninstall_local_llmctl(
         if not dry_run:
             shutil.rmtree(venv_dir, ignore_errors=True)
         removed_paths.append(str(venv_dir))
-
-    # 3. Uninstall package via uv / pipx / pip (best-effort)
-    method = detect_install_method()
-    uninstall_cmds: list[list[str]] = []
-    if shutil.which("uv"):
-        uninstall_cmds.append(["uv", "tool", "uninstall", PACKAGE_NAME])
-    if shutil.which("pipx"):
-        uninstall_cmds.append(["pipx", "uninstall", PACKAGE_NAME])
-    if not uninstall_cmds:
-        uninstall_cmds.append([sys.executable, "-m", "pip", "uninstall", "-y", PACKAGE_NAME])
-    for cmd in uninstall_cmds:
-        actions.append(" ".join(cmd))
-        if dry_run:
-            continue
-        try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=60.0, check=False)
-        except (OSError, subprocess.SubprocessError) as exc:
-            errors.append(f"{cmd[0]}: {exc}")
 
     # 4. Data/config directories
     data_dirs = [

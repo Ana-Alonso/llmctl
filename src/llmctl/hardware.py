@@ -335,6 +335,22 @@ def recommended_cpu_ctx_size(hw: HardwareInfo) -> int:
     return 4096 if hw.ram_total_gb <= 16.0 else 8192
 
 
+def _read_sysfs_discrete_vram_gb() -> list[float]:
+    """Read discrete GPU VRAM totals (GiB) from Linux DRM sysfs when vendor CLIs are absent."""
+    drm_root = Path("/sys/class/drm")
+    if not drm_root.is_dir():
+        return []
+    totals: list[float] = []
+    for vram_file in sorted(drm_root.glob("card*/device/mem_info_vram_total")):
+        try:
+            raw_bytes = int(vram_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if raw_bytes > 0:
+            totals.append(round(raw_bytes / (1024**3), 2))
+    return totals
+
+
 def _detect_vulkan_gpus(ram_total_gb: float) -> tuple[list[GpuInfo], bool]:
     """Detect discrete or integrated GPUs exposed via Vulkan (Intel Arc/Iris, AMD iGPU)."""
     if not shutil.which("vulkaninfo"):
@@ -356,6 +372,8 @@ def _detect_vulkan_gpus(ram_total_gb: float) -> tuple[list[GpuInfo], bool]:
                 devices.append((cur_type, cur_name))
                 cur_type, cur_name = "", ""
 
+    sysfs_vrams = _read_sysfs_discrete_vram_gb()
+    discrete_idx = 0
     gpus: list[GpuInfo] = []
     any_integrated = False
     for dev_type, dev_name in devices:
@@ -365,7 +383,10 @@ def _detect_vulkan_gpus(ram_total_gb: float) -> tuple[list[GpuInfo], bool]:
         is_integrated = "INTEGRATED" in dev_type
         if is_integrated:
             any_integrated = True
-        budget_gb = round(max(1.0, ram_total_gb * 0.5), 2) if is_integrated else 0.0
+            budget_gb = round(max(1.0, ram_total_gb * 0.5), 2)
+        else:
+            budget_gb = sysfs_vrams[discrete_idx] if discrete_idx < len(sysfs_vrams) else 0.0
+            discrete_idx += 1
         gpus.append(
             GpuInfo(
                 vendor="vulkan",

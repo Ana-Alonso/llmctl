@@ -184,7 +184,12 @@ class ScheduledRun:
 
 def global_schedules_db_path(config: AppConfig) -> Path:
     """Dedicated SQLite path for unassigned global central-server tasks (runs on all nodes)."""
-    return config.config_file.parent / "global_schedules.db"
+    base = config.config_file.parent
+    # Unwrap per-user scoped configs (`<cfg>/users/<uid>/config.toml`) so global tasks always
+    # land in the single root DB polled by TaskSchedulerDaemon.
+    if base.parent.name == "users":
+        base = base.parent.parent
+    return base / "global_schedules.db"
 
 
 def schedules_db_path(config: AppConfig, *, is_global: bool = False) -> Path:

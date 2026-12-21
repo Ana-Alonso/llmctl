@@ -188,7 +188,10 @@ def save_custom_slash_command(
 
 def delete_custom_slash_command(config: AppConfig, name: str) -> bool:
     """Delete a custom `/` slash command by name. Returns True if it existed."""
-    raw = name.strip().lstrip("/").lower()
+    try:
+        raw = normalize_command_name(name)
+    except ValueError:
+        raw = name.strip().lstrip("/").lower()
     if not raw:
         return False
     existing = load_custom_slash_commands(config)

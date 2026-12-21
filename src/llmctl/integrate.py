@@ -180,7 +180,7 @@ def render_tool_integration(
             if p.hf_file:
                 cmd_parts.extend(["--hf-file", p.hf_file])
             for opt_k, opt_v in p.options.items():
-                if opt_k in {"model", "hf-repo", "hf-file"}:
+                if opt_k in {"model", "hf-repo", "hf-file", "capabilities"}:
                     continue
                 if opt_v.lower() == "true":
                     cmd_parts.append(f"--{opt_k}")

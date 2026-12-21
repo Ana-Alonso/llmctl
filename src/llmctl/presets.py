@@ -224,12 +224,13 @@ def add_preset(
     hf_repo: str = "",
     *,
     model_path: str | None = None,
+    model_url: str | None = None,
     hf_file: str | None = None,
     cpu_moe: bool = False,
     n_cpu_moe: int | None = None,
     extra_options: dict[str, str] | None = None,
 ) -> Preset:
-    """Append a new preset (Hugging Face or local GGUF) to *ini_path* atomically."""
+    """Append a new preset (Hugging Face, direct URL, or local GGUF) to *ini_path* atomically."""
     clean_name = _validate_ini_single_line(name, label="Alias")
     if not clean_name or clean_name == "*" or "[" in clean_name or "]" in clean_name:
         raise ValueError(f"Alias inválido: {name!r}")
@@ -237,9 +238,10 @@ def add_preset(
     clean_model_path = (
         _validate_ini_single_line(model_path, label="model_path") if model_path else ""
     )
+    clean_model_url = _validate_ini_single_line(model_url, label="model_url") if model_url else ""
     clean_hf_file = _validate_ini_single_line(hf_file, label="hf_file") if hf_file else ""
-    if not clean_repo and not clean_model_path:
-        raise ValueError("Se requiere 'hf_repo' o 'model_path' para crear el preset.")
+    if not clean_repo and not clean_model_path and not clean_model_url:
+        raise ValueError("Se requiere 'hf_repo', 'model_path' o 'model_url' para crear el preset.")
     validated_extra: dict[str, str] = {}
     if extra_options:
         for raw_k, raw_v in extra_options.items():
@@ -274,6 +276,8 @@ def add_preset(
     block_lines = [f"[{clean_name}]\n"]
     if clean_model_path:
         block_lines.append(f"model = {clean_model_path}\n")
+    if clean_model_url:
+        block_lines.append(f"model-url = {clean_model_url}\n")
     if clean_repo:
         block_lines.append(f"hf-repo = {clean_repo}\n")
     if clean_hf_file:

@@ -245,7 +245,7 @@ def validate_models_ini(
                     kv_val = preset.options.get("cache-type-k")
                     est = estimate_vram_fit(info, resolved_hw, ctx_size=ctx_val, kv_type=kv_val)
                     ngl_raw = preset.options.get("n-gpu-layers", "").strip()
-                    wants_all_gpu = not ngl_raw or ngl_raw in {"99", "999", "all"}
+                    wants_all_gpu = not ngl_raw or ngl_raw in {"-1", "99", "999", "all"}
                     if (
                         est.fit_status != "100% GPU"
                         and wants_all_gpu

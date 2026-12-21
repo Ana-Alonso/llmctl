@@ -118,7 +118,7 @@ def get_repo_ggufs(
     """Fetch compatible GGUF files and any mmproj filenames from a Hugging Face repo."""
     try:
         tree = request_json(
-            f"https://huggingface.co/api/models/{repo_id}/tree/main",
+            f"https://huggingface.co/api/models/{repo_id}/tree/main?recursive=true",
             token=token,
             timeout=15.0,
         )
@@ -894,6 +894,13 @@ def run_get_model(
                 tr("Inspeccionando cabecera GGUF remota...", "Inspecting remote GGUF header...")
             ):
                 info = parse_remote_gguf_url(raw_target, token=config.hf_token)
+            m_hf_url = re.match(
+                r"^https?://(?:www\.)?huggingface\.co/([^/]+/[^/]+)/(?:resolve|blob)/[^/]+/(.+?)(?:\?.*)?$",
+                raw_target,
+            )
+            if m_hf_url:
+                repo_id = m_hf_url.group(1)
+                chosen_hf_file = urllib.parse.unquote(m_hf_url.group(2))
             resolved_label = raw_target
         else:
             clean_spec = (
@@ -1071,6 +1078,14 @@ def run_get_model(
                 config.models_ini,
                 alias,
                 model_path=str(local_file),
+                cpu_moe=est.recommended_cpu_moe,
+                extra_options=extra_options,
+            )
+        elif is_url and not repo_id:
+            preset = add_preset(
+                config.models_ini,
+                alias,
+                model_url=raw_target,
                 cpu_moe=est.recommended_cpu_moe,
                 extra_options=extra_options,
             )
