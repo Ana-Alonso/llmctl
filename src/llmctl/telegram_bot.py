@@ -430,6 +430,8 @@ def handle_telegram_command(
             )
         if arg.lower() in {"off", "none", "ninguno", "clear", "salir"}:
             save_active_telegram_project_id(config, "")
+            if history is not None:
+                history.clear()
             if persist_history:
                 reset_telegram_conversation(config)
             return f"{_status_header(info)}\n\n✅ Proyecto desactivado. Volviendo al chat general."
@@ -445,6 +447,8 @@ def handle_telegram_command(
                 "Usa `/project` para ver la lista."
             )
         save_active_telegram_project_id(config, match.id)
+        if history is not None:
+            history.clear()
         if persist_history:
             reset_telegram_conversation(config)
         return (
@@ -891,84 +895,91 @@ def transcribe_telegram_voice(
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
         return "", f"No se pudo descargar la nota de voz: {exc}"
 
-    with tempfile.TemporaryDirectory(prefix="llmctl-tg-voice-") as tmp_dir:
-        tmp = Path(tmp_dir)
-        ext = Path(file_path).suffix or ".ogg"
-        in_file = tmp / f"voice{ext}"
-        in_file.write_bytes(audio_bytes)
-        audio_input = in_file
+    try:
+        with tempfile.TemporaryDirectory(prefix="llmctl-tg-voice-") as tmp_dir:
+            tmp = Path(tmp_dir)
+            ext = Path(file_path).suffix or ".ogg"
+            in_file = tmp / f"voice{ext}"
+            in_file.write_bytes(audio_bytes)
+            audio_input = in_file
 
-        ffmpeg_bin = shutil.which("ffmpeg")
-        if ffmpeg_bin and in_file.suffix.lower() != ".wav":
-            wav_file = tmp / "voice.wav"
-            conv = subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-i",
-                    str(in_file),
-                    "-ar",
-                    "16000",
-                    "-ac",
-                    "1",
-                    str(wav_file),
-                ],
-                check=False,
-                capture_output=True,
-                timeout=20.0,
-            )
-            if conv.returncode == 0 and wav_file.is_file():
-                audio_input = wav_file
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin and in_file.suffix.lower() != ".wav":
+                wav_file = tmp / "voice.wav"
+                conv = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-i",
+                        str(in_file),
+                        "-ar",
+                        "16000",
+                        "-ac",
+                        "1",
+                        str(wav_file),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    timeout=20.0,
+                )
+                if conv.returncode == 0 and wav_file.is_file():
+                    audio_input = wav_file
 
-        if stt_kind == "whisper-cpp":
-            model_path = _find_whisper_cpp_model()
-            if model_path is None:
-                return "", "no_stt"
-            cmd = [
-                stt_bin,
-                "-m",
-                str(model_path),
-                "-f",
-                str(audio_input),
-                "-l",
-                "auto",
-                "--no-timestamps",
-            ]
-            proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
-            if proc.returncode != 0:
-                return "", f"Error en {stt_kind}: {(proc.stderr or proc.stdout).strip()[:160]}"
-            return proc.stdout.strip(), ""
-
-        if stt_kind == "whisper":
-            proc = subprocess.run(
-                [
+            if stt_kind == "whisper-cpp":
+                model_path = _find_whisper_cpp_model()
+                if model_path is None:
+                    return "", "no_stt"
+                cmd = [
                     stt_bin,
+                    "-m",
+                    str(model_path),
+                    "-f",
                     str(audio_input),
-                    "--output_format",
-                    "txt",
-                    "--output_dir",
-                    str(tmp),
-                ],
+                    "-l",
+                    "auto",
+                    "--no-timestamps",
+                ]
+                proc = subprocess.run(
+                    cmd, check=False, capture_output=True, text=True, timeout=timeout
+                )
+                if proc.returncode != 0:
+                    return "", f"Error en {stt_kind}: {(proc.stderr or proc.stdout).strip()[:160]}"
+                return proc.stdout.strip(), ""
+
+            if stt_kind == "whisper":
+                proc = subprocess.run(
+                    [
+                        stt_bin,
+                        str(audio_input),
+                        "--output_format",
+                        "txt",
+                        "--output_dir",
+                        str(tmp),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                txt_file = tmp / f"{audio_input.stem}.txt"
+                if proc.returncode == 0 and txt_file.is_file():
+                    return txt_file.read_text(encoding="utf-8", errors="replace").strip(), ""
+                return "", f"Error en whisper: {(proc.stderr or proc.stdout).strip()[:160]}"
+
+            proc = subprocess.run(
+                [stt_bin, str(audio_input)],
                 check=False,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
             )
-            txt_file = tmp / f"{audio_input.stem}.txt"
-            if proc.returncode == 0 and txt_file.is_file():
-                return txt_file.read_text(encoding="utf-8", errors="replace").strip(), ""
-            return "", f"Error en whisper: {(proc.stderr or proc.stdout).strip()[:160]}"
-
-        proc = subprocess.run(
-            [stt_bin, str(audio_input)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        if proc.returncode != 0:
-            return "", f"Error en STT local: {(proc.stderr or proc.stdout).strip()[:160]}"
-        return proc.stdout.strip(), ""
+            if proc.returncode != 0:
+                return "", f"Error en STT local: {(proc.stderr or proc.stdout).strip()[:160]}"
+            return proc.stdout.strip(), ""
+    except subprocess.TimeoutExpired:
+        return "", "Tiempo de espera agotado al transcribir la nota de voz."
+    except OSError as exc:
+        return "", f"Error ejecutando STT local: {exc}"
 
 
 def inspect_telegram_bot(

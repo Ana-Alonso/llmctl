@@ -752,6 +752,14 @@ def _send_turn(
                     turn_messages[0]["content"] = f"{turn_messages[0]['content']}\n\n{sk_sys}"
                 else:
                     turn_messages.insert(0, {"role": "system", "content": sk_sys})
+            else:
+                from llmctl.slash_commands import expand_custom_slash_command
+
+                matched_custom, expanded_prompt = expand_custom_slash_command(config, last_plain)
+                if matched_custom is not None:
+                    turn_messages = [dict(m) for m in turn_messages]
+                    if isinstance(turn_messages[last_user_idx].get("content"), str):
+                        turn_messages[last_user_idx]["content"] = expanded_prompt
     native_proj_web_names: set[str] = set()
     if should_enable_web_search_tool(turn_messages, project_id=project_id):
         existing_names = {
@@ -1096,7 +1104,7 @@ def _send_turn(
                 spinner.stop()
                 md_streamer.flush()
                 ovf = parse_ctx_overflow_error(str(exc))
-                if ovf is not None and ctx_retries_left > 0 and not content_parts:
+                if ovf is not None and ctx_retries_left > 0 and not round_content:
                     _req_t, avail_ctx = ovf
                     chat_ctx = avail_ctx
                     record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
@@ -1705,16 +1713,22 @@ def run_chat(
                     )
                 )
             continue
-        if user_input.startswith("/save"):
+        if user_input == "/save" or user_input.startswith("/save "):
             dest_raw = user_input[len("/save") :].strip() or f"chat-{active_alias}.md"
-            dest = export_transcript_markdown(active_alias, messages, Path(dest_raw).expanduser())
-            console.ok(
-                tr(
-                    "Conversación guardada en {path}",
-                    "Transcript saved to {path}",
-                    path=dest,
+            try:
+                dest = export_transcript_markdown(
+                    active_alias, messages, Path(dest_raw).expanduser()
                 )
-            )
+            except (OSError, ValueError) as exc:
+                console.error(str(exc))
+            else:
+                console.ok(
+                    tr(
+                        "Conversación guardada en {path}",
+                        "Transcript saved to {path}",
+                        path=dest,
+                    )
+                )
             continue
         if user_input.startswith("/reasoning"):
             arg_r = user_input[len("/reasoning") :].strip()
