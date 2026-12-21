@@ -149,6 +149,14 @@ class ProcessBackend(ServiceBackend):
             return None
         if is_pid_alive(raw_pid, sys_platform=self.config.sys_platform):
             return raw_pid
+        # llama-server died: clean up any orphaned web proxy before removing the PID file.
+        raw_web_pid = state.get("web_pid")
+        if (
+            isinstance(raw_web_pid, int)
+            and raw_web_pid > 0
+            and is_pid_alive(raw_web_pid, sys_platform=self.config.sys_platform)
+        ):
+            terminate_pid(raw_web_pid, sys_platform=self.config.sys_platform)
         # Clean up stale PID file
         self.pid_file.unlink(missing_ok=True)
         return None
