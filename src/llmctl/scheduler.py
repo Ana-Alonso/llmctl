@@ -1139,8 +1139,6 @@ def _run_single_prompt_inference(
                 fit_messages_to_context,
                 fit_tools_to_context,
                 max_tool_result_chars,
-                parse_ctx_overflow_error,
-                record_runtime_ctx_size,
                 resolve_model_ctx_size,
             )
             from llmctl.mcp_client import (
@@ -1231,35 +1229,26 @@ def _run_single_prompt_inference(
                         if tools_enabled and ctx_exc.status == 400 and "tool" in err_lower:
                             tools_enabled = False
                             continue
-                        ovf = parse_ctx_overflow_error(str(ctx_exc))
-                        if ovf is not None and ctx_retry < 3:
-                            _req_t, avail_ctx = ovf
-                            sched_ctx = avail_ctx
-                            record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
-                            if ctx_retry == 0 and tools_enabled:
-                                sched_tools = fit_tools_to_context(
-                                    sched_tools, avail_ctx, aggressive=True
-                                )
-                            elif ctx_retry == 1 and tools_enabled:
-                                sched_tools = fit_tools_to_context(
-                                    sched_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
-                                )
-                            elif ctx_retry >= 2:
-                                tools_enabled = False
-                            target_ctx = (
-                                avail_ctx
-                                if ctx_retry == 0
-                                else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
-                            )
-                            sched_msgs, _ = fit_messages_to_context(
-                                infer_cfg,
-                                model=infer_model,
-                                messages=sched_msgs,
-                                tools=sched_tools if tools_enabled else None,
-                                ctx_size=target_ctx,
-                                force_compact=True,
-                                requester=request_json,
-                            )
+                        from llmctl.turn_engine import ContextOverflowController
+
+                        ctrl = ContextOverflowController(
+                            ctx_size=sched_ctx,
+                            tools=sched_tools,
+                            tools_enabled=tools_enabled,
+                            max_retries=3,
+                            retries_used=ctx_retry,
+                        )
+                        recovered, sched_msgs = ctrl.recover(
+                            str(ctx_exc),
+                            config=infer_cfg,
+                            model=infer_model,
+                            messages=sched_msgs,
+                            requester=request_json,
+                        )
+                        if recovered:
+                            sched_ctx = ctrl.ctx_size
+                            sched_tools = ctrl.tools
+                            tools_enabled = ctrl.tools_enabled
                             continue
                         raise
                 choices = data.get("choices") if isinstance(data, dict) else None
