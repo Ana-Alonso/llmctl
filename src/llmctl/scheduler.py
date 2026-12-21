@@ -953,7 +953,7 @@ def delete_scheduled_task(config: AppConfig, task_id: int, *, is_global: bool = 
         deleted = cur.rowcount > 0
     if deleted and existing is not None and not is_global:
         with contextlib.suppress(Exception):
-            from llmctl.privacy import record_tombstone
+            from llmctl.tombstones import record_tombstone
 
             record_tombstone(config, "schedules", existing.title)
     return deleted

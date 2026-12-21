@@ -187,7 +187,7 @@ def delete_user_fact(config: AppConfig, fact_id: str) -> bool:
         save_user_memory(config, store)
     if removed_text:
         with contextlib.suppress(Exception):
-            from llmctl.privacy import record_tombstone
+            from llmctl.tombstones import record_tombstone
 
             record_tombstone(config, "memory_facts", removed_text)
     with contextlib.suppress(Exception):

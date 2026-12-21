@@ -470,14 +470,40 @@ def parse_remote_gguf_url(
     return info
 
 
+def _list_hf_gguf_entries(repo_id: str, *, token: str | None = None) -> list[tuple[str, float]]:
+    """List `(path, size_gb)` for non-mmproj `.gguf` files in a Hugging Face repo."""
+    from llmctl.http_client import HttpError, request_json
+
+    try:
+        tree = request_json(
+            f"https://huggingface.co/api/models/{repo_id}/tree/main?recursive=true",
+            token=token,
+            timeout=15.0,
+        )
+    except HttpError:
+        return []
+    if not isinstance(tree, list):
+        return []
+    out: list[tuple[str, float]] = []
+    for entry in tree:
+        if not isinstance(entry, dict):
+            continue
+        path = str(entry.get("path", ""))
+        if not path.endswith(".gguf") or "mmproj" in path.lower():
+            continue
+        size_bytes = entry.get("size", 0)
+        if isinstance(size_bytes, (int, float)) and size_bytes > 0:
+            out.append((path, size_bytes / GIB))
+    out.sort(key=lambda item: item[1], reverse=True)
+    return out
+
+
 def inspect_hf_repo_gguf(
     repo_spec: str,
     *,
     token: str | None = None,
 ) -> tuple[GgufInfo, str]:
     """Resolve a Hugging Face `org/repo[:quant]` spec and parse its GGUF header remotely."""
-    from llmctl.hf import get_repo_ggufs
-
     clean = repo_spec.strip()
     if clean.lower().startswith("hf:"):
         clean = clean[3:].strip()
@@ -488,38 +514,38 @@ def inspect_hf_repo_gguf(
     repo_id = repo_id.strip()
     quant_low = quant_filter.strip().lower()
 
-    files, _ = get_repo_ggufs(repo_id, 0.0, 0.0, token=token)
+    files = _list_hf_gguf_entries(repo_id, token=token)
     if not files:
         raise GgufError(f"No .gguf files found in Hugging Face repo '{repo_id}'.")
 
-    chosen = files[0]
+    chosen_path, chosen_size_gb = files[0]
     if quant_low:
-        matched = [f for f in files if quant_low in f.path.lower()]
+        matched = [f for f in files if quant_low in f[0].lower()]
         if not matched:
             raise GgufError(
                 f"No GGUF matching '{quant_filter}' found in '{repo_id}'. "
-                f"Available: {', '.join(f.path for f in files[:5])}"
+                f"Available: {', '.join(f[0] for f in files[:5])}"
             )
-        chosen = matched[0]
+        chosen_path, chosen_size_gb = matched[0]
     else:
         for pref in ("q4_k_m", "iq4_xs", "q4_k_s", "q5_k_m", "q8_0"):
-            hit = next((f for f in files if pref in f.path.lower()), None)
+            hit = next((f for f in files if pref in f[0].lower()), None)
             if hit is not None:
-                chosen = hit
+                chosen_path, chosen_size_gb = hit
                 break
 
     # Account for split shards if HF lists -00001-of-0000N
-    total_bytes = int(chosen.size_gb * GIB)
+    total_bytes = int(chosen_size_gb * GIB)
     shard_count = 1
-    m = _SPLIT_SHARD_RE.match(Path(chosen.path).name)
+    m = _SPLIT_SHARD_RE.match(Path(chosen_path).name)
     if m:
         stem = m.group("stem").lower()
-        shards = [f for f in files if Path(f.path).name.lower().startswith(f"{stem}-")]
+        shards = [f for f in files if Path(f[0]).name.lower().startswith(f"{stem}-")]
         if shards:
-            total_bytes = int(sum(s.size_gb for s in shards) * GIB)
+            total_bytes = int(sum(s[1] for s in shards) * GIB)
             shard_count = len(shards)
 
-    encoded_path = urllib.parse.quote(chosen.path, safe="/")
+    encoded_path = urllib.parse.quote(chosen_path, safe="/")
     url = f"https://huggingface.co/{repo_id}/resolve/main/{encoded_path}"
     info = parse_remote_gguf_url(
         url,
@@ -527,7 +553,7 @@ def inspect_hf_repo_gguf(
         total_weights_bytes=total_bytes,
         shard_count=shard_count,
     )
-    return info, f"{repo_id}/{chosen.path}"
+    return info, f"{repo_id}/{chosen_path}"
 
 
 def compute_kv_cache_bytes(info: GgufInfo, ctx_size: int, kv_type: str = "f16") -> int:

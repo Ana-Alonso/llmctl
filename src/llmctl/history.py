@@ -1273,7 +1273,7 @@ def delete_project(
         return False
     if deleted:
         with contextlib.suppress(Exception):
-            from llmctl.privacy import record_tombstone
+            from llmctl.tombstones import record_tombstone
 
             record_tombstone(config, "projects", pid)
             for cid in conv_ids:
@@ -1595,7 +1595,7 @@ def delete_web_conversation(config: AppConfig, conv_id: str) -> bool:
         return False
     if deleted:
         with contextlib.suppress(Exception):
-            from llmctl.privacy import record_tombstone
+            from llmctl.tombstones import record_tombstone
 
             record_tombstone(config, "conversations", cid)
         with contextlib.suppress(Exception):
