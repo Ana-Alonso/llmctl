@@ -72,6 +72,7 @@ from llmctl.context_paths import (
     load_any_path_spec,
 )
 from llmctl.exporter import build_docx_bytes
+from llmctl.hardware import detect_hardware
 from llmctl.history import (
     CONVERSATION_RETENTION_DAYS,
     add_project_file,
@@ -269,7 +270,7 @@ from llmctl.web_helpers import (
     clean_visible_reply as _clean_visible_reply,
 )
 from llmctl.web_helpers import (
-    compact_hardware_vram as _compact_hardware_vram,
+    compact_hardware_vram,
 )
 from llmctl.web_helpers import (
     is_llama_proxy_path as is_llama_proxy_path,
@@ -343,6 +344,10 @@ _SW_KILLSWITCH_JS = (
     "  ));\n"
     "});\n"
 )
+
+
+def _compact_hardware_vram() -> dict[str, object]:
+    return compact_hardware_vram(detector=detect_hardware)
 
 
 _CHAT_QUALITY_SYSTEM_PROMPT = (

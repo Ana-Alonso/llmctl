@@ -487,15 +487,10 @@ def test_remote_gguf_range_inspection(
     assert info.file_size_bytes == len(raw_bytes)
 
     # Also test `llmctl inspect org/repo:Q4_K_M --json` via mocked HF repo listing
-    from llmctl import hf as hf_mod
-
     monkeypatch.setattr(
-        hf_mod,
-        "get_repo_ggufs",
-        lambda repo_id, vram, ram, token=None: (
-            [hf_mod.GgufCandidate("Llama-3.1-8B-Q4_K_M.gguf", 4.6, "100% GPU")],
-            [],
-        ),
+        gguf,
+        "_list_hf_gguf_entries",
+        lambda repo_id, token=None: [("Llama-3.1-8B-Q4_K_M.gguf", 4.6)],
     )
     assert cli.main(["inspect", "bartowski/Llama-3.1-8B-GGUF:Q4_K_M", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)

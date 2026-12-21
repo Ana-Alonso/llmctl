@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 import shlex
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
 from llmctl.config import AppConfig
-from llmctl.hardware import detect_hardware
+from llmctl.hardware import HardwareInfo, detect_hardware
 from llmctl.service.base import build_server_argv
 from llmctl.service.systemd import SystemdBackend
 
@@ -45,10 +46,12 @@ _ORPHAN_THINK_END_RE = re.compile(
 )
 
 
-def compact_hardware_vram() -> dict[str, object]:
+def compact_hardware_vram(
+    *, detector: Callable[[], HardwareInfo] | None = None
+) -> dict[str, object]:
     """Return lightweight GPU VRAM / unified / CPU RAM telemetry for the Web UI."""
     try:
-        hw = detect_hardware()
+        hw = (detector or detect_hardware)()
         gpu_name = hw.gpus[0].name if hw.gpus else ""
         used = hw.vram_used_gb
         total = hw.vram_total_gb
