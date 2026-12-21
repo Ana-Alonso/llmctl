@@ -12,13 +12,16 @@ Puedes ver las rutas exactas y el tamaño real en disco en cualquier momento des
 
 | Archivo | Contenido | Permisos |
 | :--- | :--- | :--- |
-| `history.db` (SQLite) | Conversaciones Web, resúmenes rodantes, proyectos aislados, informes Deep Research, chats CLI y benchmarks. | `0600` + `secure_delete = ON` |
-| `rag.db` (SQLite FTS5) | Índice RAG híbrido local (BM25 + embeddings opcionales `array('f')`) aislado por `project_id`. | `0600` + `secure_delete = ON` |
-| `schedules.db` (SQLite) | Tareas programadas y su historial de ejecuciones. | `0600` + `secure_delete = ON` |
+| `history.db` (SQLite WAL) | Conversaciones Web, resúmenes rodantes, proyectos aislados, informes Deep Research, chats CLI y benchmarks. | `0600` + `WAL` + `secure_delete = ON` |
+| `rag.db` (SQLite WAL + FTS5) | Índice RAG híbrido local (BM25 + embeddings opcionales `array('f')`) aislado por `project_id`. | `0600` + `WAL` + `secure_delete = ON` |
+| `schedules.db` / `global_schedules.db` (SQLite WAL) | Tareas programadas por usuario, tareas globales del servidor central e historial de ejecuciones. | `0600` + `WAL` + `secure_delete = ON` |
+| `sessions.db` (SQLite WAL) | Sesiones HTTP autenticadas ligadas por usuario (`session_id` + expiración). | `0600` + `WAL` |
+| `tombstones.json` | Lápidas de borrado para sincronización bidireccional entre nodos (evita resucitar elementos eliminados). | `0600` |
 | `user_memory.json` | Recuerdos aprendidos sobre tus preferencias (desactivable; nunca guarda nada en Chats temporales). | `0600` |
-| `mcp_servers.json` | Servidores MCP configurados y caché de sus herramientas. | `0600` |
+| `mcps.json` | Servidores MCP configurados (Stdio, Streamable HTTP y HTTP+SSE) y caché de sus herramientas. | `0600` |
+| `users.json` | Perfiles multiusuario, roles (`admin`/`member`), hashes de contraseña PBKDF2-SHA256 y tokens revocables por nodo. | `0600` |
 | `notifications.json` | Configuración de avisos de navegador, Telegram y Discord. | `0600` |
-| `config.toml` y `models.ini` | Configuración de `llmctl`, hash de login Homelab (PBKDF2-SHA256) y presets de modelos. | `0600` |
+| `config.toml` y `models.ini` | Configuración de `llmctl`, modo Homelab y presets de modelos. | `0600` |
 
 ---
 

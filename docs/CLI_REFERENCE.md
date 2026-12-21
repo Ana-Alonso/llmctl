@@ -67,19 +67,24 @@
 | `llmctl --set-homelab` | Asistente de modo servidor local (LAN/Tailscale, login PBKDF2 opcional, SSH). |
 | `llmctl tunnel [usuario@servidor]` | Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab. |
 | `llmctl push <modelo> [usuario@servidor]` | Comprueba el hardware remoto por SSH antes de copiar un `.gguf`, registrarlo y optimizarlo (`--check-only`, `--gpu-only`, `--from ollama\|lmstudio\|jan`). |
-| `llmctl node ls\|add\|test\|on\|off\|rm\|bridge` | Modo híbrido: enlaza un portátil/PC con GPU al servidor (puente SSH inverso o Tailscale) manteniendo conversaciones, proyectos, memoria y MCPs en el servidor. |
+| `llmctl node ls\|add\|edit\|test\|on\|off\|rm\|bridge\|link\|unlink\|status\|transfer-data` | Modo híbrido: enlaza un portátil/PC con GPU al servidor (puente SSH inverso o Tailscale), sincronización incremental y transferencia de datos. |
+| `llmctl user ls\|whoami\|add\|use\|switch\|rename\|edit\|sharing\|space\|rm` | Gestión multiusuario (roles `admin`/`member`, contraseñas por usuario, tokens por nodo y espacios compartidos). |
+| `llmctl slash ls\|add\|rm` | Gestiona comandos `/` personalizados disponibles en Web UI, CLI y Telegram. |
+| `llmctl ssh ls\|close` | Inspecciona y cierra túneles o puentes SSH gestionados. |
 | `llmctl data info\|export\|import\|purge` | Inventario de archivos locales, backup/restauración `.zip` y borrado físico en cascada. |
 | `llmctl learn "<dato>" [-c cat]` | Guarda un recuerdo en tu memoria personal (también disponible como `/learn` en Web UI y chat). |
 | `llmctl memory ls\|add\|rm\|clear\|on\|off` | Gestiona los recuerdos de tu memoria personal y el aprendizaje automático. |
 | `llmctl rag stats\|reindex\|search` | Inspecciona, reconstruye (`--embed`) o consulta el índice RAG híbrido local (SQLite FTS5 + RRF). |
 | `llmctl project ls\|create\|show\|edit\|rm` | Gestiona proyectos aislados (con `--file` para cargar instrucciones desde archivo). |
 | `llmctl mcp ls\|catalog\|add\|add-path\|connect\|on\|off\|rm` | Gestiona conectores MCP (Stdio, múltiples rutas con `add-path`, HTTP o remoto vía `--ssh usuario@servidor`) e invócalos con `/<mcp>` en el chat. |
-| `llmctl schedule ls\|add\|run\|runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas (cola agrupada por modelo y retención configurable `--max-runs`). |
+| `llmctl schedule ls\|add\|edit\|run\|runs\|clear-runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas (cola agrupada por modelo y retención configurable `--max-runs`). |
 | `llmctl notify show\|set\|test` | Configura y prueba avisos por Telegram o Discord. |
 | `llmctl service install\|uninstall\|info` | Gestiona el servicio del SO (`systemd`, `launchd` o proceso; `--web-proxy`). |
 | `llmctl profile list\|set\|use\|rm` | Gestiona perfiles locales y remotos (con API key). |
 | `llmctl server install\|update\|status` | Instala o actualiza binarios oficiales de `llama.cpp`. |
 | `llmctl skill add\|import\|list\|rm\|run` | Gestiona y ejecuta bundles `SKILL.md`. |
-| `llmctl integrate <tool>` | Genera config para `opencode`, `continue`, `cline`, `aider`, `zed`, `claude-code`. |
+| `llmctl update` | Comprueba o instala actualizaciones de `llmctl` (local y propagación a nodos SSH). |
+| `llmctl uninstall` | Desinstala `llmctl` (conserva datos salvo con `--purge-data`). Nota: en `install.sh`/`install.ps1`, detener Ollama es opt-in (`--stop-ollama` / `-StopOllama`). |
+| `llmctl integrate <tool>` | Genera config para `opencode`, `continue`, `cline`, `aider`, `zed`, `claude-code`, `llama-swap`. |
 | `llmctl env` | Exporta `OPENAI_BASE_URL` y `OPENAI_API_KEY` para tu shell. |
 | `llmctl completion bash\|zsh\|fish\|powershell` | Genera script de autocompletado para tu shell. |
