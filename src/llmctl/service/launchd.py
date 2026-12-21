@@ -226,6 +226,21 @@ class LaunchdBackend(ServiceBackend):
         if proc.returncode != 0:
             self.stop()
             return self.start()
+        if self.config.web_proxy and self.web_plist_path.exists():
+            wkick = self._run_launchctl("kickstart", "-k", self.web_service_target)
+            if wkick.returncode != 0:
+                # Web agent not loaded (or plist changed): reload it from disk.
+                self._run_launchctl("bootout", self.web_service_target)
+                wproc = self._run_launchctl(
+                    "bootstrap", self.domain_target, str(self.web_plist_path)
+                )
+                if wproc.returncode != 0:
+                    return ServiceActionResult(
+                        ok=False,
+                        message=wproc.stderr.strip()
+                        or "No se pudo reiniciar llmctl-web (launchd).",
+                        backend=self.name,
+                    )
         return ServiceActionResult(
             ok=True,
             message=f"llama-server reiniciado en {self.config.api_root} (launchd).",

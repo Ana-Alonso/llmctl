@@ -262,10 +262,10 @@ def diagnose_error(message: str, *, context: str = "") -> str:
     ):
         return tr(
             "Cómo solucionarlo: sube la ventana de contexto del modelo con "
-            "'llmctl set <alias> ctx-size 16384' (o 'llmctl tune <alias>' / Ajustes → Modelos) "
+            "'llmctl set <alias> ctx-size=16384' (o 'llmctl tune <alias>' / Ajustes → Modelos) "
             "y recarga el modelo, o reduce los conectores MCP activos.",
             "How to fix: increase the model context window with "
-            "'llmctl set <alias> ctx-size 16384' (or 'llmctl tune <alias>' / Settings → Models) "
+            "'llmctl set <alias> ctx-size=16384' (or 'llmctl tune <alias>' / Settings → Models) "
             "and reload the model, or disable unused MCP connectors.",
         )
 
@@ -274,10 +274,10 @@ def diagnose_error(message: str, *, context: str = "") -> str:
         return tr(
             "Cómo solucionarlo: llama-server tiene configurado un máximo de modelos simultáneos "
             "en VRAM (por defecto models_max=1). Libera el modelo actual con 'llmctl unload --all' "
-            "o aumenta el límite con 'llmctl config set models_max 2' y 'llmctl restart'.",
+            "o aumenta el límite con 'llmctl config --models-max 2' y 'llmctl restart'.",
             "How to fix: llama-server enforces a local simultaneous loaded-model cap "
             "(default models_max=1). Free the current model with 'llmctl unload --all' "
-            "or raise the limit via 'llmctl config set models_max 2' and 'llmctl restart'.",
+            "or raise the limit via 'llmctl config --models-max 2' and 'llmctl restart'.",
         )
 
     # Context window overflow

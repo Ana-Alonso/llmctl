@@ -272,6 +272,10 @@ def hardware_info_from_dict(data: dict[str, Any]) -> HardwareInfo:
     )
 
 
+# Non-interactive SSH shells on Debian/Ubuntu often lack ~/.local/bin in PATH.
+_REMOTE_PATH_PREFIX = 'export PATH="$HOME/.local/bin:$PATH"; '
+
+
 def _ssh_base_cmd(ssh_target: str, ssh_port: int = 22) -> list[str]:
     from llmctl.nodes import validate_ssh_target
 
@@ -298,7 +302,7 @@ def probe_remote_hardware(
     timeout: float = 20.0,
 ) -> HardwareInfo:
     """Query the remote server's real GPU/VRAM/RAM capacity via `ssh <target> llmctl --json gpu`."""
-    cmd = [*_ssh_base_cmd(ssh_target, ssh_port), "llmctl --json gpu"]
+    cmd = [*_ssh_base_cmd(ssh_target, ssh_port), f"{_REMOTE_PATH_PREFIX}llmctl --json gpu"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -555,7 +559,7 @@ def _register_and_tune_remote(
     if no_restart:
         tune_parts.append("--no-restart")
 
-    remote_script = f"{' '.join(add_parts)} && {' '.join(tune_parts)}"
+    remote_script = f"{_REMOTE_PATH_PREFIX}{' '.join(add_parts)} && {' '.join(tune_parts)}"
     proc = subprocess.run(
         [*_ssh_base_cmd(ssh_target, ssh_port), remote_script],
         capture_output=True,

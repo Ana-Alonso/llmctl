@@ -18,14 +18,15 @@ LOCAL_BIN="$HOME/.local/bin"
 export PATH="$LOCAL_BIN:$HOME/.cargo/bin:$PATH"
 
 MODE="install"
-KEEP_OLLAMA="${LLMCTL_KEEP_OLLAMA:-0}"
+STOP_OLLAMA="${LLMCTL_STOP_OLLAMA:-0}"
 SKIP_SERVER="${LLMCTL_SKIP_SERVER:-0}"
 
 for arg in "$@"; do
   case "$arg" in
     --link|--editable|-e) MODE="editable" ;;
     --uninstall)          MODE="uninstall" ;;
-    --keep-ollama)        KEEP_OLLAMA="1" ;;
+    --stop-ollama)        STOP_OLLAMA="1" ;;
+    --keep-ollama)        STOP_OLLAMA="0" ;;  # compat: ahora es el comportamiento por defecto
     --no-server)          SKIP_SERVER="1" ;;
     -h|--help)
       cat << 'HELP'
@@ -35,7 +36,7 @@ Uso:
 
   Opciones:
     --link, -e        Instalación editable apuntando al repo local
-    --keep-ollama     No detener ni deshabilitar Ollama aunque esté activo
+    --stop-ollama     Detener y deshabilitar Ollama si está activo (por defecto se conserva)
     --no-server       No instalar ni arrancar llama-server automáticamente
     --uninstall       Desinstala llmctl (conserva models.ini, config.toml y caché)
 HELP
@@ -152,7 +153,7 @@ else
 fi
 
 disable_ollama_if_active() {
-  if [[ "$KEEP_OLLAMA" == "1" ]]; then
+  if [[ "$STOP_OLLAMA" != "1" ]]; then
     return 0
   fi
   local ollama_found=0
@@ -190,7 +191,7 @@ disable_ollama_if_active() {
     pkill -x ollama 2>/dev/null || true
   fi
   if [[ "$ollama_found" -eq 1 ]]; then
-    echo "Ollama detenido/deshabilitado (usa --keep-ollama si deseas conservarlo)."
+    echo "Ollama detenido/deshabilitado (opción --stop-ollama)."
   fi
 }
 

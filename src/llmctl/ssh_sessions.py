@@ -86,10 +86,15 @@ class SshConnection:
 
 
 def _safe_split_cmd(command: str) -> list[str]:
+    posix = os.name != "nt"
     try:
-        return shlex.split(command)
+        parts = shlex.split(command, posix=posix)
     except ValueError:
         return command.split()
+    if not posix:
+        # Non-POSIX mode keeps surrounding quotes but preserves Windows backslashes.
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
+    return parts
 
 
 def _parse_ssh_client_args(tokens: Sequence[str]) -> tuple[str, list[str], str]:

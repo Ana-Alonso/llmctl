@@ -237,6 +237,25 @@ class SystemdBackend(ServiceBackend):
             out.extend(["--port", str(port)])
         return out
 
+    @staticmethod
+    def _set_managed_flag(argv: list[str], flag: str, value: str | None) -> list[str]:
+        """Set (or remove when *value* is None) a single-valued flag in an existing argv."""
+        out: list[str] = []
+        i = 0
+        while i < len(argv):
+            tok = argv[i]
+            if tok == flag and i + 1 < len(argv):
+                i += 2
+                continue
+            if tok.startswith(flag + "="):
+                i += 1
+                continue
+            out.append(tok)
+            i += 1
+        if value is not None:
+            out.extend([flag, value])
+        return out
+
     def render_unit(self) -> str:
         target_port = self.config.web_upstream_port if self.config.web_proxy else self.config.port
         existing = self._existing_exec_argv()
@@ -248,6 +267,9 @@ class SystemdBackend(ServiceBackend):
             )
         ):
             argv = self._replace_host_and_port_in_argv(existing, host="127.0.0.1", port=target_port)
+            # Keep user-added flags but re-apply config-managed ones so edits are not ignored.
+            argv = self._set_managed_flag(argv, "--models-max", str(self.config.models_max))
+            argv = self._set_managed_flag(argv, "--api-key", self.config.api_key or None)
         elif self.config.web_proxy:
             argv = build_server_argv(
                 self.config, host_override="127.0.0.1", port_override=target_port

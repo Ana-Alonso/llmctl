@@ -117,3 +117,46 @@ def test_spa_security_and_a11y_markers() -> None:
     assert "focus-visible" in SPA_CSS
     for swatch in re.findall(r"<button[^>]*color-swatch[^>]*>", SPA_HTML):
         assert "aria-label=" in swatch
+
+
+def test_completions_subcommands_exist_in_parser() -> None:
+    import argparse
+
+    from llmctl import completions
+    from llmctl.cli import _build_parser
+
+    top = next(a for a in _build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    for name, listed in (
+        ("node", completions.NODE_SUBCOMMANDS),
+        ("schedule", completions.SCHEDULE_SUBCOMMANDS),
+        ("user", completions.USER_SUBCOMMANDS),
+    ):
+        sub = next(
+            a for a in top.choices[name]._actions if isinstance(a, argparse._SubParsersAction)
+        )
+        assert set(listed) <= set(sub.choices), (name, set(listed) - set(sub.choices))
+
+
+def test_systemd_managed_flags_are_reapplied() -> None:
+    from llmctl.service.systemd import SystemdBackend
+
+    argv = ["/bin/llama-server", "--models-max", "1", "--api-key", "old", "--jinja"]
+    out = SystemdBackend._set_managed_flag(argv, "--models-max", "3")
+    out = SystemdBackend._set_managed_flag(out, "--api-key", None)
+    assert out == ["/bin/llama-server", "--jinja", "--models-max", "3"]
+
+
+def test_mcp_tool_names_do_not_collide_after_truncation() -> None:
+    from llmctl.mcp_client import _mcp_tool_openai_name
+
+    a = _mcp_tool_openai_name("srv", "x" * 50 + "_alpha")
+    b = _mcp_tool_openai_name("srv", "x" * 50 + "_beta")
+    assert a != b
+    assert _mcp_tool_openai_name("srv", "list") == "mcp_srv_list"
+    assert len(a) <= 64
+
+
+def test_push_remote_commands_prepend_local_bin() -> None:
+    from llmctl import push
+
+    assert ".local/bin" in push._REMOTE_PATH_PREFIX

@@ -70,26 +70,42 @@ SKILL_SUBCOMMANDS = ["add", "import", "list", "rm", "run"]
 SERVICE_SUBCOMMANDS = ["install", "uninstall", "info"]
 PROFILE_SUBCOMMANDS = ["list", "set", "use", "rm"]
 SERVER_SUBCOMMANDS = ["install", "update", "info"]
-USER_SUBCOMMANDS = ["ls", "add", "switch", "rename", "sharing", "space", "rm"]
+USER_SUBCOMMANDS = [
+    "ls",
+    "whoami",
+    "add",
+    "use",
+    "switch",
+    "rename",
+    "edit",
+    "sharing",
+    "space",
+    "rm",
+]
 NODE_SUBCOMMANDS = [
     "ls",
     "add",
+    "edit",
     "test",
+    "connect",
     "on",
     "off",
     "rm",
     "bridge",
+    "invite",
+    "connect-info",
+    "pair",
+    "status",
+    "central",
+    "info",
     "link",
     "unlink",
-    "status",
-    "sync",
-    "invite",
-    "transfer",
+    "transfer-data",
 ]
 MEMORY_SUBCOMMANDS = ["ls", "add", "rm", "clear", "on", "off"]
 PROJECT_SUBCOMMANDS = ["ls", "create", "show", "edit", "rm"]
 MCP_SUBCOMMANDS = ["ls", "catalog", "add", "add-path", "connect", "on", "off", "rm"]
-SCHEDULE_SUBCOMMANDS = ["ls", "add", "run", "runs", "clear-runs", "on", "off", "rm"]
+SCHEDULE_SUBCOMMANDS = ["ls", "add", "edit", "run", "runs", "clear-runs", "on", "off", "rm"]
 RAG_SUBCOMMANDS = ["stats", "reindex", "search"]
 DATA_SUBCOMMANDS = ["info", "export", "import", "purge"]
 SSH_SUBCOMMANDS = ["ls", "close"]

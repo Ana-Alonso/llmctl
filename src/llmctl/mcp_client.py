@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections import deque
@@ -716,7 +718,13 @@ def _save_all_mcp_servers(config: AppConfig, servers: Sequence[McpServerConfig])
     atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", mode=0o600)
 
 
-def save_mcp_server(config: AppConfig, server: McpServerConfig) -> McpServerConfig:
+def save_mcp_server(
+    config: AppConfig,
+    server: McpServerConfig,
+    *,
+    replace_env: bool = False,
+    replace_headers: bool = False,
+) -> McpServerConfig:
     """Insert or update an MCP server configuration atomically."""
     if not server.name.strip():
         raise ValueError(tr("El nombre del MCP es obligatorio.", "MCP server name is required."))
@@ -744,10 +752,11 @@ def save_mcp_server(config: AppConfig, server: McpServerConfig) -> McpServerConf
     updated = False
     for idx, existing in enumerate(servers):
         if existing.id == server.id:
-            # Preserve secrets if empty dicts passed during toggle/edit
-            if not server.headers and existing.headers:
+            # Preserve secrets if empty dicts passed during toggle/edit, unless caller explicitly
+            # requested replacing them.
+            if not replace_headers and not server.headers and existing.headers:
                 server.headers = dict(existing.headers)
-            if not server.env and existing.env:
+            if not replace_env and not server.env and existing.env:
                 server.env = dict(existing.env)
             servers[idx] = server
             updated = True
@@ -859,6 +868,178 @@ def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
     )
 
 
+def _http_sse_mcp_session(
+    server: McpServerConfig,
+    actions: list[tuple[str, dict[str, Any]]],
+    *,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Legacy MCP HTTP+SSE transport (2024-11-05), used e.g. by Home Assistant `/mcp_server/sse`.
+
+    1. Open `GET <url>` with `Accept: text/event-stream` and wait for `event: endpoint`.
+    2. POST JSON-RPC messages to the advertised endpoint (resolved against `<url>`).
+    3. Match JSON-RPC replies either from the POST response body or from `event: message` on SSE.
+    """
+    url = validate_http_url(server.url)
+    get_hdrs = default_headers(extra={"Accept": "text/event-stream", **server.headers})
+    get_req = urllib.request.Request(url, headers=get_hdrs, method="GET")
+    try:
+        sse_resp = urllib.request.urlopen(get_req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        body = ""
+        with contextlib.suppress(Exception):
+            body = exc.read().decode("utf-8", errors="replace")
+        raise McpError(f"HTTP {exc.code}: {body or exc.reason}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise McpError(str(exc)) from exc
+
+    endpoint_ready = threading.Event()
+    endpoint_holder: list[str] = []
+    stream_error: list[str] = []
+    msg_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+    stop_evt = threading.Event()
+
+    def _read_sse() -> None:
+        event_type = ""
+        data_lines: list[str] = []
+
+        def _flush() -> None:
+            nonlocal event_type, data_lines
+            if not data_lines:
+                event_type = ""
+                return
+            payload = "\n".join(data_lines).strip()
+            ev = event_type or "message"
+            event_type = ""
+            data_lines = []
+            if not payload:
+                return
+            if ev == "endpoint" and not endpoint_holder:
+                endpoint_holder.append(payload)
+                endpoint_ready.set()
+                return
+            if payload.startswith("{"):
+                with contextlib.suppress(json.JSONDecodeError):
+                    parsed = json.loads(payload)
+                    if isinstance(parsed, dict):
+                        msg_queue.put(parsed)
+
+        try:
+            for raw_line in sse_resp:
+                if stop_evt.is_set():
+                    break
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line:
+                    _flush()
+                elif line.startswith(":"):
+                    continue
+                elif line.startswith("event:"):
+                    event_type = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip(" "))
+            _flush()
+        except Exception as exc:
+            if not stop_evt.is_set():
+                stream_error.append(str(exc))
+        finally:
+            endpoint_ready.set()
+
+    reader = threading.Thread(target=_read_sse, daemon=True)
+    reader.start()
+
+    try:
+        if not endpoint_ready.wait(timeout=timeout) or not endpoint_holder:
+            err = stream_error[0] if stream_error else "No se recibió 'event: endpoint' en SSE."
+            raise McpError(err)
+        post_url = validate_http_url(urllib.parse.urljoin(url, endpoint_holder[0]))
+
+        def _send_and_wait(
+            payload: dict[str, Any], *, expect_id: int | None = None
+        ) -> dict[str, Any]:
+            hdrs = default_headers(
+                extra={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    **server.headers,
+                }
+            )
+            req = urllib.request.Request(
+                post_url, data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST"
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace").strip()
+            except urllib.error.HTTPError as exc:
+                body = ""
+                with contextlib.suppress(Exception):
+                    body = exc.read().decode("utf-8", errors="replace")
+                raise McpError(f"HTTP {exc.code}: {body or exc.reason}") from exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raise McpError(str(exc)) from exc
+
+            if expect_id is None:
+                return {}
+            if raw:
+                with contextlib.suppress(McpError, json.JSONDecodeError):
+                    inline = _parse_jsonrpc_http_body(raw)
+                    if inline.get("id") == expect_id or "result" in inline or "error" in inline:
+                        return inline
+
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise McpError(
+                        tr(
+                            "Tiempo de espera agotado esperando respuesta SSE MCP.",
+                            "Timed out waiting for MCP SSE response.",
+                        )
+                    )
+                try:
+                    msg = msg_queue.get(timeout=min(remaining, 0.25))
+                except queue.Empty:
+                    if not reader.is_alive() and msg_queue.empty():
+                        err = stream_error[0] if stream_error else "Conexión SSE cerrada."
+                        raise McpError(err) from None
+                    continue
+                if msg.get("id") == expect_id:
+                    return msg
+
+        init_resp = _send_and_wait(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "llmctl", "version": __version__},
+                },
+            },
+            expect_id=1,
+        )
+        if "error" in init_resp:
+            raise McpError(str(init_resp["error"]))
+        with contextlib.suppress(McpError):
+            _send_and_wait({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+        results: list[dict[str, Any]] = []
+        for idx, (method, params) in enumerate(actions, start=2):
+            reply = _send_and_wait(
+                {"jsonrpc": "2.0", "id": idx, "method": method, "params": params},
+                expect_id=idx,
+            )
+            if "error" in reply:
+                raise McpError(str(reply["error"]))
+            results.append(reply.get("result", {}) if isinstance(reply.get("result"), dict) else {})
+        return results
+    finally:
+        stop_evt.set()
+        with contextlib.suppress(Exception):
+            sse_resp.close()
+        reader.join(timeout=0.5)
+
+
 def _http_mcp_session(
     server: McpServerConfig,
     actions: list[tuple[str, dict[str, Any]]],
@@ -869,7 +1050,12 @@ def _http_mcp_session(
     session_id = ""
     results: list[dict[str, Any]] = []
 
-    def _post(payload: dict[str, Any], expect_reply: bool = True) -> dict[str, Any]:
+    def _post(
+        payload: dict[str, Any],
+        expect_reply: bool = True,
+        *,
+        allow_405_fallback: bool = False,
+    ) -> dict[str, Any]:
         nonlocal session_id
         hdrs = default_headers(
             extra={
@@ -891,6 +1077,8 @@ def _http_mcp_session(
                 raw = resp.read().decode("utf-8", errors="replace")
                 return _parse_jsonrpc_http_body(raw) if expect_reply else {}
         except urllib.error.HTTPError as exc:
+            if allow_405_fallback and exc.code == 405:
+                raise
             body = ""
             with contextlib.suppress(Exception):
                 body = exc.read().decode("utf-8", errors="replace")
@@ -898,18 +1086,24 @@ def _http_mcp_session(
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             raise McpError(str(exc)) from exc
 
-    init_resp = _post(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "llmctl", "version": __version__},
+    try:
+        init_resp = _post(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "llmctl", "version": __version__},
+                },
             },
-        }
-    )
+            allow_405_fallback=True,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 405:
+            return _http_sse_mcp_session(server, actions, timeout=timeout)
+        raise McpError(f"HTTP {exc.code}: {exc.reason}") from exc
     if "error" in init_resp:
         raise McpError(str(init_resp["error"]))
     with contextlib.suppress(McpError):
@@ -1163,8 +1357,14 @@ def call_mcp_tool(
 
 def _mcp_tool_openai_name(server_id: str, raw_name: str) -> str:
     safe_sid = _SAFE_TOOL_RE.sub("_", server_id)[:18] or "srv"
-    safe_tname = _SAFE_TOOL_RE.sub("_", raw_name)[:36]
-    return f"mcp_{safe_sid}_{safe_tname}"
+    safe_full = _SAFE_TOOL_RE.sub("_", raw_name)
+    if len(safe_full) <= 36 and safe_full == raw_name:
+        return f"mcp_{safe_sid}_{safe_full}"
+    # Truncated or sanitized names could collide silently: disambiguate with a short hash.
+    digest = hashlib.sha1(f"{server_id}\0{raw_name}".encode(), usedforsecurity=False).hexdigest()[
+        :6
+    ]
+    return f"mcp_{safe_sid}_{safe_full[:29]}_{digest}"
 
 
 def _extract_mcp_tool_hints(
