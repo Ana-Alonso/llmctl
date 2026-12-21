@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,3 +40,33 @@ def tmp_config(tmp_path: Path) -> AppConfig:
         color="never",
         hf_token=None,
     )
+
+
+@pytest.fixture
+def make_app_config(tmp_path: Path) -> Callable[..., AppConfig]:
+    """Factory fixture returning isolated `AppConfig` instances rooted inside `tmp_path`."""
+
+    def _factory(name: str = "app", **overrides: Any) -> AppConfig:
+        root = tmp_path / name
+        cfg_dir = root / "cfg"
+        st_dir = root / "state"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        st_dir.mkdir(parents=True, exist_ok=True)
+        defaults: dict[str, Any] = {
+            "config_file": cfg_dir / "config.toml",
+            "models_ini": cfg_dir / "models.ini",
+            "hf_cache": root / "hf",
+            "skills_dir": root / "skills",
+            "log_dir": root / "logs",
+            "state_dir": st_dir,
+        }
+        defaults.update(overrides)
+        return AppConfig(**defaults)
+
+    return _factory
+
+
+@pytest.fixture
+def app_config(make_app_config: Callable[..., AppConfig]) -> AppConfig:
+    """Default isolated `AppConfig` fixture."""
+    return make_app_config("default")
