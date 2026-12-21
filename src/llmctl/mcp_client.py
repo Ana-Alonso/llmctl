@@ -764,6 +764,10 @@ def save_mcp_server(
     if not updated:
         servers.append(server)
     _save_all_mcp_servers(config, servers)
+    with contextlib.suppress(Exception):
+        from llmctl.mcp_pool import get_stdio_mcp_pool
+
+        get_stdio_mcp_pool().invalidate_server(server.id)
     return server
 
 
@@ -773,6 +777,10 @@ def delete_mcp_server(config: AppConfig, server_id: str) -> bool:
     if len(filtered) == len(servers):
         return False
     _save_all_mcp_servers(config, filtered)
+    with contextlib.suppress(Exception):
+        from llmctl.mcp_pool import get_stdio_mcp_pool
+
+        get_stdio_mcp_pool().invalidate_server(server_id)
     return True
 
 
@@ -1289,6 +1297,9 @@ def _stdio_mcp_session(
     return results
 
 
+_REAL_POPEN = subprocess.Popen
+
+
 def _run_mcp_actions(
     server: McpServerConfig,
     actions: list[tuple[str, dict[str, Any]]],
@@ -1297,6 +1308,36 @@ def _run_mcp_actions(
 ) -> list[dict[str, Any]]:
     if server.transport == "http":
         return _http_mcp_session(server, actions, timeout=timeout)
+    if os.environ.get("LLMCTL_MCP_POOL", "1") != "0" and subprocess.Popen is _REAL_POPEN:
+        from llmctl.mcp_pool import get_stdio_mcp_pool
+
+        child_env = dict(os.environ)
+        child_env.update(server.env)
+        child_env["PATH"] = _augment_mcp_path(child_env.get("PATH", ""))
+        resolved_cmd = resolve_mcp_command(server.command, env=child_env) or server.command
+        argv = [resolved_cmd, *server.args]
+
+        def _spawn_err(exc: OSError) -> McpError:
+            base_msg = tr(
+                "No se pudo arrancar el comando MCP '{cmd}': {err}",
+                "Could not start MCP command '{cmd}': {err}",
+                cmd=server.command,
+                err=exc,
+            )
+            hint = suggest_fix_for_missing_command(server.command)
+            return McpError(f"{base_msg}\n\n{hint}")
+
+        return get_stdio_mcp_pool().run_actions(
+            server_id=server.id,
+            argv=argv,
+            env=child_env,
+            env_key=tuple(sorted(server.env.items())),
+            actions=actions,
+            timeout=timeout,
+            protocol_version=MCP_PROTOCOL_VERSION,
+            error_cls=McpError,
+            on_spawn_error=_spawn_err,
+        )
     return _stdio_mcp_session(server, actions, timeout=timeout)
 
 
