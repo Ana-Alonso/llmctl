@@ -1564,6 +1564,8 @@ def synthesize_report(
         content_parts: list[str] = []
         synth_msgs = [dict(m) for m in messages]
         for ctx_retry in range(3):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ResearchCancelledError("Investigación cancelada por el usuario.")
             content_parts = []
             payload = {
                 "model": alias,
@@ -1596,6 +1598,8 @@ def synthesize_report(
                             on_token(c_tok)
                 break
             except HttpError as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ResearchCancelledError("Investigación cancelada por el usuario.") from exc
                 ovf = parse_ctx_overflow_error(str(exc))
                 if ovf is not None and ctx_retry < 2 and not content_parts:
                     _req_t, avail_ctx = ovf
@@ -1936,16 +1940,20 @@ def run_research_cli(
                         items=", ".join(f"[{s.cite_id}] {s.title}" for s in local_sources),
                     )
                 )
-            choice = (
-                input(
-                    tr(
-                        "\n[Enter] Iniciar investigación | [e] Editar plan | [c] Cancelar: ",
-                        "\n[Enter] Start research | [e] Edit plan | [c] Cancel: ",
+            try:
+                choice = (
+                    input(
+                        tr(
+                            "\n[Enter] Iniciar investigación | [e] Editar plan | [c] Cancelar: ",
+                            "\n[Enter] Start research | [e] Edit plan | [c] Cancel: ",
+                        )
                     )
+                    .strip()
+                    .lower()
                 )
-                .strip()
-                .lower()
-            )
+            except (EOFError, KeyboardInterrupt):
+                console.info(tr("Investigación cancelada.", "Research cancelled."))
+                return None
             if choice in {"c", "cancel", "q"}:
                 console.info(tr("Investigación cancelada.", "Research cancelled."))
                 return None
@@ -1954,10 +1962,49 @@ def run_research_cli(
                 continue
             break
 
-    def _on_token(tok: str) -> None:
-        if not console.json_mode:
-            console.stdout.write(tok)
+    in_think = False
+    think_buf = ""
+
+    def _emit_filtered_tokens(tok: str, *, flush_all: bool = False) -> None:
+        nonlocal in_think, think_buf
+        if console.json_mode:
+            return
+        buf = think_buf + tok
+        think_buf = ""
+        out_parts: list[str] = []
+        while buf:
+            if in_think:
+                end_idx = buf.lower().find("</think>")
+                if end_idx != -1:
+                    buf = buf[end_idx + len("</think>") :]
+                    in_think = False
+                    continue
+                if not flush_all and len(buf) > 8:
+                    think_buf = buf[-8:]
+                elif not flush_all:
+                    think_buf = buf
+                break
+            start_idx = buf.lower().find("<think>")
+            if start_idx != -1:
+                if start_idx > 0:
+                    out_parts.append(buf[:start_idx])
+                buf = buf[start_idx + len("<think>") :]
+                in_think = True
+                continue
+            if not flush_all:
+                lt = buf.rfind("<")
+                if lt != -1 and len(buf) - lt < len("<think>"):
+                    out_parts.append(buf[:lt])
+                    think_buf = buf[lt:]
+                    break
+            out_parts.append(buf)
+            break
+        if out_parts:
+            console.stdout.write("".join(out_parts))
             console.stdout.flush()
+
+    def _on_token(tok: str) -> None:
+        _emit_filtered_tokens(tok)
 
     try:
         report = run_deep_research(
@@ -1985,7 +2032,13 @@ def run_research_cli(
         return None
 
     if not console.json_mode:
-        console.stdout.write("\n")
+        _emit_filtered_tokens("", flush_all=True)
+        ref_heading = f"## {tr('Referencias y Fuentes', 'References & Sources')}"
+        ref_pos = report.markdown.find(ref_heading)
+        if ref_pos != -1:
+            console.stdout.write("\n\n" + report.markdown[ref_pos:].rstrip() + "\n")
+        else:
+            console.stdout.write("\n")
         console.stdout.flush()
         console.ok(
             tr(
