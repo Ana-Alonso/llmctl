@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import locale
 import os
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from typing import Any
 
 SUPPORTED_LANGS = ("en", "es")
 
 _ACTIVE_LANG: str = "en"
+_CTX_LANG: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "llmctl_active_lang", default=None
+)
 
 
 def normalize_lang(raw: str | None) -> str | None:
@@ -60,24 +65,36 @@ def resolve_lang(
 
 
 def set_lang(lang: str) -> str:
-    """Set the active UI language ('en' or 'es') and return the normalized value."""
+    """Set the process-default UI language ('en' or 'es') and return the normalized value."""
     global _ACTIVE_LANG
     resolved = normalize_lang(lang) or detect_system_lang()
     _ACTIVE_LANG = resolved
     return resolved
 
 
+@contextlib.contextmanager
+def language_scope(lang: str) -> Generator[str, None, None]:
+    """Temporarily override the active UI language for the current thread/context only."""
+    resolved = normalize_lang(lang) or get_lang()
+    token = _CTX_LANG.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _CTX_LANG.reset(token)
+
+
 def get_lang() -> str:
     """Return the currently active UI language ('en' or 'es')."""
-    return _ACTIVE_LANG
+    ctx_val = _CTX_LANG.get()
+    return ctx_val if ctx_val is not None else _ACTIVE_LANG
 
 
 def is_spanish() -> bool:
     """Return True when the active UI language is Spanish."""
-    return _ACTIVE_LANG == "es"
+    return get_lang() == "es"
 
 
 def tr(es: str, en: str, /, **kwargs: Any) -> str:
     """Return the localized string for the active language, optionally formatted."""
-    template = es if _ACTIVE_LANG == "es" else en
+    template = es if get_lang() == "es" else en
     return template.format(**kwargs) if kwargs else template

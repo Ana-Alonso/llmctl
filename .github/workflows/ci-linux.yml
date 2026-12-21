@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -31,6 +31,7 @@ jobs:
           uv run ty check src/
           node --check src/llmctl/static/app.js
           for f in src/llmctl/static/js/*.js; do node --check "$f"; done
+          node --test tests/js/*.test.mjs
       - run: uv run --python ${{ matrix.python-version }} pytest --cov=llmctl --cov-report=term-missing --cov-fail-under=80
       - name: CLI smoke test
         run: |
