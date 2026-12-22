@@ -2043,6 +2043,12 @@ def register_node_with_central(
         else "",
         "central_models": payload.get("central_models", []) if isinstance(payload, dict) else [],
         "node_sharing": payload.get("node_sharing", {}) if isinstance(payload, dict) else {},
+        "update_requested": bool(payload.get("update_requested"))
+        if isinstance(payload, dict)
+        else False,
+        "target_version": str(payload.get("target_version") or "")
+        if isinstance(payload, dict)
+        else "",
         "heartbeat_at": now_iso,
     }
 

@@ -59,6 +59,21 @@ function Try-BootstrapUv {
     }
 }
 
+function Add-UserPathDir([string]$DirPath) {
+    $env:Path = "$DirPath;$env:Path"
+    try {
+        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        if (-not $userPath) { $userPath = "" }
+        $entries = $userPath -split ";" | Where-Object { $_ -and $_.Trim() -ne "" }
+        if ($entries -notcontains $DirPath) {
+            $newPath = if ($userPath) { "$DirPath;$userPath" } else { $DirPath }
+            [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        }
+    } catch {
+        # Best-effort persistence for restricted shells
+    }
+}
+
 Write-Host "Instalando llmctl desde $Target..."
 
 if (Get-Command uv -ErrorAction SilentlyContinue) {
@@ -70,11 +85,11 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
 } elseif (Get-Command py -ErrorAction SilentlyContinue) {
     py -3 -m venv $VenvDir
     & (Join-Path $VenvDir "Scripts\pip.exe") install --upgrade $Target
-    $env:Path = "$(Join-Path $VenvDir 'Scripts');$env:Path"
+    Add-UserPathDir (Join-Path $VenvDir "Scripts")
 } elseif (Get-Command python -ErrorAction SilentlyContinue) {
     python -m venv $VenvDir
     & (Join-Path $VenvDir "Scripts\pip.exe") install --upgrade $Target
-    $env:Path = "$(Join-Path $VenvDir 'Scripts');$env:Path"
+    Add-UserPathDir (Join-Path $VenvDir "Scripts")
 } else {
     Write-Error "Se requiere 'uv', 'pipx' o Python >= 3.11 instalado. Instala uv con: irm https://astral.sh/uv/install.ps1 | iex"
     exit 1

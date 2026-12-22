@@ -23,10 +23,14 @@ from typing import Any
 from llmctl import __version__
 
 
+class _McpApplicationError(Exception):
+    """JSON-RPC application-level error returned by a healthy MCP server (must not retry)."""
+
+
 def _terminate_proc(proc: subprocess.Popen[bytes]) -> None:
-    """Terminate *proc* and its POSIX process group cleanly."""
+    """Terminate *proc* and its POSIX process group cleanly (leaves stdout/stderr open for join)."""
     if proc.stdin is not None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             proc.stdin.close()
     if (
         os.name != "nt"
@@ -55,10 +59,6 @@ def _terminate_proc(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=1.5)
     except OSError:
         pass
-    for stream in (proc.stdout, proc.stderr):
-        if stream is not None:
-            with contextlib.suppress(OSError):
-                stream.close()
 
 
 class _PooledStdioSession:
@@ -112,7 +112,7 @@ class _PooledStdioSession:
                     parsed = json.loads(line)
                     if isinstance(parsed, dict):
                         self._out_q.put(parsed)
-        except OSError:
+        except (OSError, ValueError):
             pass
         finally:
             self._out_q.put(None)
@@ -126,7 +126,7 @@ class _PooledStdioSession:
                 text = raw_line.decode("utf-8", errors="replace").strip()
                 if text:
                     self._stderr_lines.append(text)
-        except OSError:
+        except (OSError, ValueError):
             pass
 
     def _send(self, payload: dict[str, Any]) -> None:
@@ -136,7 +136,7 @@ class _PooledStdioSession:
         try:
             stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
             stdin.flush()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             err_tail = " ".join(self._stderr_lines)[-200:]
             raise self._error_cls(
                 f"Error escribiendo a MCP stdio: {exc} {err_tail}".strip()
@@ -163,7 +163,7 @@ class _PooledStdioSession:
             if msg.get("id") != expected_id:
                 continue
             if "error" in msg:
-                raise self._error_cls(str(msg["error"]))
+                raise _McpApplicationError(str(msg["error"]))
             res = msg.get("result")
             return res if isinstance(res, dict) else {}
 
@@ -182,26 +182,37 @@ class _PooledStdioSession:
                 },
             }
         )
-        self._wait_id(req_id, timeout)
+        try:
+            self._wait_id(req_id, timeout)
+        except _McpApplicationError as exc:
+            raise self._error_cls(str(exc)) from exc
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.last_used = time.monotonic()
 
     def call_actions(
         self, actions: list[tuple[str, dict[str, Any]]], *, timeout: float
     ) -> list[dict[str, Any]]:
-        results: list[dict[str, Any]] = []
-        for method, params in actions:
-            req_id = self._next_id
-            self._next_id += 1
-            self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
-            results.append(self._wait_id(req_id, timeout))
         self.last_used = time.monotonic()
+        results: list[dict[str, Any]] = []
+        try:
+            for method, params in actions:
+                req_id = self._next_id
+                self._next_id += 1
+                self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+                results.append(self._wait_id(req_id, timeout))
+        finally:
+            self.last_used = time.monotonic()
         return results
 
     def close(self) -> None:
         _terminate_proc(self._proc)
+        # Join reader threads before closing stdout/stderr to avoid ValueError on closed files.
         self._reader.join(timeout=0.5)
         self._err_reader.join(timeout=0.5)
+        for stream in (self._proc.stdout, self._proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
 
 
 PoolKey = tuple[str, tuple[str, ...], tuple[tuple[str, str], ...]]
@@ -214,16 +225,47 @@ class StdioMcpPool:
         self.ttl_seconds = max(5.0, float(ttl_seconds))
         self._lock = threading.Lock()
         self._sessions: dict[PoolKey, _PooledStdioSession] = {}
+        self._key_locks: dict[PoolKey, threading.Lock] = {}
+        self._stop_reaper = threading.Event()
+        self._reaper_thread: threading.Thread | None = None
+
+    def _ensure_reaper_started(self) -> None:
+        """Start a lightweight background reaper once any session is pooled."""
+        if self._reaper_thread is not None and self._reaper_thread.is_alive():
+            return
+        self._stop_reaper.clear()
+        interval = min(30.0, max(5.0, self.ttl_seconds / 2.0))
+
+        def _loop() -> None:
+            while not self._stop_reaper.wait(interval):
+                self.evict_expired()
+                with self._lock:
+                    if not self._sessions:
+                        return
+
+        self._reaper_thread = threading.Thread(target=_loop, daemon=True)
+        self._reaper_thread.start()
+
+    def _get_key_lock(self, key: PoolKey) -> threading.Lock:
+        with self._lock:
+            kl = self._key_locks.get(key)
+            if kl is None:
+                kl = threading.Lock()
+                self._key_locks[key] = kl
+            return kl
 
     def evict_expired(self, *, now: float | None = None) -> int:
-        """Close and remove sessions idle longer than `self.ttl_seconds`."""
+        """Close and remove idle sessions past `self.ttl_seconds` (never evicts in-flight)."""
         ts = time.monotonic() if now is None else now
         stale: list[_PooledStdioSession] = []
         with self._lock:
             for key in list(self._sessions):
                 sess = self._sessions[key]
+                if sess.lock.locked():
+                    continue
                 if not sess.alive or (ts - sess.last_used) >= self.ttl_seconds:
                     stale.append(self._sessions.pop(key))
+                    self._key_locks.pop(key, None)
         for sess in stale:
             sess.close()
         return len(stale)
@@ -234,15 +276,19 @@ class StdioMcpPool:
             removed = [
                 self._sessions.pop(key) for key in list(self._sessions) if key[0] == server_id
             ]
+            for key in [k for k in self._key_locks if k[0] == server_id]:
+                self._key_locks.pop(key, None)
         for sess in removed:
             sess.close()
         return len(removed)
 
     def close_all(self) -> int:
-        """Shut down every pooled session cleanly."""
+        """Shut down every pooled session and stop the background reaper cleanly."""
+        self._stop_reaper.set()
         with self._lock:
             all_sess = list(self._sessions.values())
             self._sessions.clear()
+            self._key_locks.clear()
         for sess in all_sess:
             sess.close()
         return len(all_sess)
@@ -260,39 +306,57 @@ class StdioMcpPool:
         error_cls: type[Exception],
         on_spawn_error: Callable[[OSError], Exception] | None = None,
     ) -> list[dict[str, Any]]:
-        """Execute *actions* against a warm session (spawning/retrying once if needed)."""
+        """Execute *actions* against a warm session (spawning/retrying once on transport crash)."""
         self.evict_expired()
         key: PoolKey = (server_id, tuple(argv), env_key)
+        key_lock = self._get_key_lock(key)
 
         for attempt in range(2):
             with self._lock:
                 sess = self._sessions.get(key)
-                if sess is not None and not sess.alive:
+                if sess is not None and not sess.alive and not sess.lock.locked():
                     self._sessions.pop(key, None)
                     sess.close()
                     sess = None
-                if sess is None:
-                    try:
-                        sess = _PooledStdioSession(
-                            argv,
-                            env,
-                            protocol_version=protocol_version,
-                            error_cls=error_cls,
-                        )
-                    except OSError as exc:
-                        if on_spawn_error is not None:
-                            raise on_spawn_error(exc) from exc
-                        raise error_cls(str(exc)) from exc
-                    try:
-                        sess.initialize(timeout)
-                    except Exception:
-                        sess.close()
-                        raise
-                    self._sessions[key] = sess
+
+            if sess is None:
+                # Serialize cold-start per PoolKey without holding pool-global self._lock.
+                with key_lock:
+                    with self._lock:
+                        sess = self._sessions.get(key)
+                    if sess is None or not sess.alive:
+                        if sess is not None:
+                            with self._lock:
+                                if self._sessions.get(key) is sess:
+                                    self._sessions.pop(key, None)
+                            sess.close()
+                        try:
+                            new_sess = _PooledStdioSession(
+                                argv,
+                                env,
+                                protocol_version=protocol_version,
+                                error_cls=error_cls,
+                            )
+                        except OSError as exc:
+                            if on_spawn_error is not None:
+                                raise on_spawn_error(exc) from exc
+                            raise error_cls(str(exc)) from exc
+                        try:
+                            new_sess.initialize(timeout)
+                        except Exception:
+                            new_sess.close()
+                            raise
+                        with self._lock:
+                            self._sessions[key] = new_sess
+                            self._ensure_reaper_started()
+                        sess = new_sess
 
             with sess.lock:
                 try:
                     return sess.call_actions(actions, timeout=timeout)
+                except _McpApplicationError as app_exc:
+                    # Valid JSON-RPC error from a healthy server: never kill or double-execute.
+                    raise error_cls(str(app_exc)) from None
                 except error_cls:
                     with self._lock:
                         if self._sessions.get(key) is sess:

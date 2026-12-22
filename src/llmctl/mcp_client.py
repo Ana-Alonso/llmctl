@@ -791,6 +791,12 @@ def clear_mcp_servers(config: AppConfig) -> int:
     path = mcp_config_path(config)
     if path.is_file():
         path.unlink(missing_ok=True)
+    with contextlib.suppress(Exception):
+        from llmctl.mcp_pool import get_stdio_mcp_pool
+
+        pool = get_stdio_mcp_pool()
+        for srv in servers:
+            pool.invalidate_server(srv.id)
     return count
 
 
@@ -800,6 +806,10 @@ def toggle_mcp_server(config: AppConfig, server_id: str, enabled: bool) -> McpSe
         if srv.id == server_id:
             srv.enabled = bool(enabled)
             _save_all_mcp_servers(config, servers)
+            with contextlib.suppress(Exception):
+                from llmctl.mcp_pool import get_stdio_mcp_pool
+
+                get_stdio_mcp_pool().invalidate_server(server_id)
             return srv
     return None
 
@@ -840,6 +850,10 @@ def add_mcp_paths(
                     srv.args.append(p)
                     existing.add(p)
             _save_all_mcp_servers(config, servers)
+            with contextlib.suppress(Exception):
+                from llmctl.mcp_pool import get_stdio_mcp_pool
+
+                get_stdio_mcp_pool().invalidate_server(server_id)
             return srv
     return None
 
@@ -874,6 +888,19 @@ def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
             "Invalid JSON-RPC response from HTTP MCP server.",
         )
     )
+
+
+def _same_http_origin(base_url: str, target_url: str) -> bool:
+    """Return True if *base_url* and *target_url* share the exact same scheme, host, and port."""
+    b = urllib.parse.urlparse(base_url)
+    t = urllib.parse.urlparse(target_url)
+    b_scheme = b.scheme.lower()
+    t_scheme = t.scheme.lower()
+    if b_scheme != t_scheme:
+        return False
+    b_port = b.port or (443 if b_scheme == "https" else 80)
+    t_port = t.port or (443 if t_scheme == "https" else 80)
+    return (b.hostname or "").lower() == (t.hostname or "").lower() and b_port == t_port
 
 
 def _http_sse_mcp_session(
@@ -960,6 +987,13 @@ def _http_sse_mcp_session(
             err = stream_error[0] if stream_error else "No se recibió 'event: endpoint' en SSE."
             raise McpError(err)
         post_url = validate_http_url(urllib.parse.urljoin(url, endpoint_holder[0]))
+        if not _same_http_origin(url, post_url):
+            raise McpError(
+                tr(
+                    "El endpoint SSE MCP rechazado: origen distinto al servidor configurado.",
+                    "MCP SSE endpoint rejected: cross-origin URL not allowed.",
+                )
+            )
 
         def _send_and_wait(
             payload: dict[str, Any], *, expect_id: int | None = None
@@ -1286,10 +1320,6 @@ def _stdio_mcp_session(
             pass
         reader_thread.join(timeout=0.5)
         stderr_thread.join(timeout=0.5)
-        with contextlib.suppress(OSError):
-            proc.stdout.close()
-        with contextlib.suppress(OSError):
-            proc.stderr.close()
         with contextlib.suppress(OSError):
             proc.stdout.close()
         with contextlib.suppress(OSError):
