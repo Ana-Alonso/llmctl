@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
-from llmctl.http_client import default_headers
+from llmctl.http_client import default_headers, safe_urlopen
 from llmctl.i18n import tr
 
 _DISCORD_WEBHOOK_PATH_RE = re.compile(r"^/api/webhooks/(\d+)/([A-Za-z0-9._-]+)$")
@@ -382,7 +382,7 @@ def _post_telegram_message(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw) if raw.strip().startswith("{") else {"ok": True}
             if isinstance(data, dict) and data.get("ok") is False:
@@ -540,7 +540,7 @@ def send_discord_notification(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             if 200 <= resp.status < 300:
                 return True, tr("Enviado por Discord", "Sent via Discord")
             return False, f"Discord HTTP {resp.status}"

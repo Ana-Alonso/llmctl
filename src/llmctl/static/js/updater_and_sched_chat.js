@@ -4,11 +4,10 @@ async function checkLlmctlUpdates() {
   const box = $('updateResultBox');
   if (badge) badge.textContent = 'Comprobando...';
   try {
-    const r = await fetch('/api/update/check');
-    const d = await r.json();
-    if (!r.ok) {
+    const { ok, data: d, error } = await apiJson('/api/update/check');
+    if (!ok) {
       if (badge) badge.textContent = 'Error al comprobar';
-      return showToast(d.error || 'No se pudo comprobar actualizaciones', 'err');
+      return showToast(error || 'No se pudo comprobar actualizaciones', 'err');
     }
     if (badge) {
       badge.className = `tag-soft ${d.update_available ? 'warn' : 'ok'}`;
@@ -45,12 +44,10 @@ async function runLlmctlUpdate(scope) {
       : 'Actualizando llmctl en este equipo...';
   }
   try {
-    const r = await fetch('/api/update/apply', {
+    const { data: d } = await apiJson('/api/update/apply', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scope, restart: true }),
+      json: { scope, restart: true },
     });
-    const d = await r.json();
     const lines = [];
     if (d.local) {
       const restartLbl = d.restart_scheduled

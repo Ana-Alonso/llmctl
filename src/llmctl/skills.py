@@ -96,9 +96,16 @@ def list_skills(skills_dir: Path) -> list[SkillEntry]:
     return found
 
 
+MAX_TARBALL_COMPRESSED_BYTES = 25 * 1024 * 1024
+MAX_TARBALL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+
+
 def _safe_extract_tarball(data: bytes, dest: Path) -> None:
-    """Safely extract a gzip/tar archive while blocking path traversal and escaping links."""
+    """Extract a gzip/tar archive while blocking traversal, escaping links, and tar-bombs."""
+    if len(data) > MAX_TARBALL_COMPRESSED_BYTES:
+        raise ValueError("El archivo descargado supera el límite máximo permitido (25 MiB).")
     dest_resolved = dest.resolve()
+    total_size = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
         for member in tf.getmembers():
             member_path = (dest / member.name).resolve()
@@ -110,6 +117,12 @@ def _safe_extract_tarball(data: bytes, dest: Path) -> None:
                     raise ValueError(
                         f"Enlace simbólico inseguro: {member.name!r} -> {member.linkname!r}"
                     )
+            total_size += max(0, int(member.size))
+            if total_size > MAX_TARBALL_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    "Contenido descomprimido de la skill supera el límite de 50 MiB "
+                    "(posible tar-bomb)."
+                )
         tf.extractall(dest, filter="data")
 
 
