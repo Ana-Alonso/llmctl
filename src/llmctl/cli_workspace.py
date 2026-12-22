@@ -35,6 +35,7 @@ from llmctl.mcp_client import (
     test_and_discover_mcp,
     toggle_mcp_server,
 )
+from llmctl.node_sync import transfer_node_data_to_central
 from llmctl.nodes import (
     DEFAULT_BRIDGE_LOCAL_PORT,
     DEFAULT_BRIDGE_REMOTE_PORT,
@@ -59,7 +60,6 @@ from llmctl.nodes import (
     save_node_link,
     test_and_refresh_node,
     toggle_node,
-    transfer_node_data_to_central,
     update_node,
 )
 from llmctl.notifications import (
@@ -1834,7 +1834,8 @@ def run_node_cmd(config: AppConfig, console: Console, args: argparse.Namespace) 
 
 def run_rag_cmd(config: AppConfig, console: Console, args: argparse.Namespace) -> int:
     """Handler for `llmctl rag [stats|reindex|search]`."""
-    from llmctl.rag import get_rag_stats, reindex_workspace_rag, search_rag
+    from llmctl.rag import get_rag_stats, search_rag
+    from llmctl.rag_indexer import reindex_workspace_rag
 
     action = getattr(args, "rag_cmd", None) or "stats"
 

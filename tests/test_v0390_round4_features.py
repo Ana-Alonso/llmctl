@@ -17,10 +17,10 @@ from llmctl.rag import (
     index_document,
     index_shared_spaces,
     load_rag_config,
-    reindex_workspace_rag,
     save_rag_config,
     search_rag,
 )
+from llmctl.rag_indexer import reindex_workspace_rag
 from llmctl.scheduler import create_scheduled_task, execute_scheduled_task
 from llmctl.skills import expand_skill_slash_command
 from llmctl.ui import Console

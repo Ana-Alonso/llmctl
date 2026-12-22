@@ -36,12 +36,12 @@ from llmctl.history import (
 )
 from llmctl.http_client import HttpError
 from llmctl.live_sync import NodeSyncDaemon
+from llmctl.node_sync import sync_node_with_central
 from llmctl.nodes import (
     NodeLinkConfig,
     load_nodes,
     register_node_with_central,
     save_node_link,
-    sync_node_with_central,
 )
 from llmctl.users import config_for_user, create_user
 from llmctl.web_spa import SPA_CSS, SPA_HTML, SPA_JS

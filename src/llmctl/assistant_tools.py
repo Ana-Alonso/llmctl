@@ -15,7 +15,7 @@ from llmctl.mcp_client import (
     test_and_discover_mcp,
 )
 from llmctl.notifications import get_notification_bus
-from llmctl.scheduler import (
+from llmctl.schedules_store import (
     ScheduledTask,
     build_schedule_expr,
     create_scheduled_task,

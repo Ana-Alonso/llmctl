@@ -260,12 +260,12 @@ class NodeSyncDaemon:
 
     def sync_once(self, *, force: bool = False) -> dict[str, Any]:
         """Run one sync/heartbeat tick (safe to invoke directly from tests or API endpoints)."""
+        from llmctl.node_sync import sync_node_with_central
         from llmctl.nodes import (
             ensure_persistent_ssh_bridge,
             load_node_link,
             load_nodes,
             register_node_with_central,
-            sync_node_with_central,
             test_and_refresh_node,
         )
 

@@ -124,6 +124,11 @@ from llmctl.mcp_client import (
     test_and_discover_mcp,
     toggle_mcp_server,
 )
+from llmctl.node_sync import (
+    collect_central_nodes_overview,
+    sync_node_with_central,
+    transfer_node_data_to_central,
+)
 from llmctl.nodes import (
     InferenceNode,
     NodeDuplicateError,
@@ -131,7 +136,6 @@ from llmctl.nodes import (
     build_central_connect_info,
     build_node_hierarchy,
     clear_node_link,
-    collect_central_nodes_overview,
     collect_hybrid_models,
     compute_state_fingerprint,
     delete_node,
@@ -146,10 +150,8 @@ from llmctl.nodes import (
     resolve_reachable_child_api_url,
     save_node,
     save_node_link,
-    sync_node_with_central,
     test_and_refresh_node,
     toggle_node,
-    transfer_node_data_to_central,
     update_node,
     upsert_child_node_heartbeat,
 )
@@ -3394,7 +3396,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/rag/reindex":
-                from llmctl.rag import get_rag_stats, reindex_workspace_rag, save_rag_config
+                from llmctl.rag import get_rag_stats, save_rag_config
+                from llmctl.rag_indexer import reindex_workspace_rag
 
                 use_emb = bool(body.get("embeddings", False))
                 emb_model = str(body.get("embed_model") or "").strip()
@@ -3897,7 +3900,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
                     def _bg_reindex(cfg_ref: AppConfig = target_cfg) -> None:
                         with contextlib.suppress(Exception):
-                            from llmctl.rag import reindex_workspace_rag
+                            from llmctl.rag_indexer import reindex_workspace_rag
 
                             reindex_workspace_rag(cfg_ref, compute_embeddings=False)
 

@@ -48,7 +48,7 @@ from llmctl.mcp_client import (
 )
 from llmctl.notifications import load_notification_settings, notifications_config_path
 from llmctl.rag import clear_rag_index, rag_db_path
-from llmctl.scheduler import (
+from llmctl.schedules_store import (
     clear_all_schedules,
     create_scheduled_task,
     delete_scheduled_task,
@@ -896,7 +896,7 @@ def import_user_data_zip(
         or imported["shared_space_files"]
     ):
         with contextlib.suppress(Exception):
-            from llmctl.rag import reindex_workspace_rag
+            from llmctl.rag_indexer import reindex_workspace_rag
 
             reindex_workspace_rag(config, compute_embeddings=False)
 
