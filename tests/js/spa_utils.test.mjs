@@ -6,8 +6,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const appJsPath = path.resolve(__dirname, '../../src/llmctl/static/app.js');
-const appJsSrc = fs.readFileSync(appJsPath, 'utf8');
+const mdJsPath = path.resolve(__dirname, '../../src/llmctl/static/js/markdown_renderer.js');
+const appJsSrc = fs.readFileSync(mdJsPath, 'utf8');
 
 function extractFunction(src, name) {
   const start = src.indexOf(`function ${name}(`);

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import hmac
 import json
 import os
 import queue
@@ -25,7 +24,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any
 
 from llmctl import __version__
@@ -52,7 +50,6 @@ from llmctl.config import (
     LOOPBACK_HOSTS,
     AppConfig,
     normalize_api_root,
-    parse_rigor_level,
     verify_web_password,
 )
 from llmctl.context_budget import (
@@ -65,11 +62,9 @@ from llmctl.context_budget import (
 from llmctl.context_paths import (
     browse_filesystem_entries,
     build_folder_attachment_from_uploads,
-    default_allowed_roots,
     extract_at_path_tokens,
     load_any_path_spec,
 )
-from llmctl.exporter import build_docx_bytes
 from llmctl.hardware import detect_hardware
 from llmctl.history import (
     CONVERSATION_RETENTION_DAYS,
@@ -100,15 +95,12 @@ from llmctl.http_client import (
     check_json_endpoint,
     request_json,
     stream_sse_json,
-    validate_http_url,
 )
 from llmctl.i18n import tr
 from llmctl.live_sync import NodeSyncDaemon, StateWatcherDaemon
 from llmctl.mcp_client import (
     SEARCH_TOOLS_FN_NAME,
-    McpDuplicateError,
     McpError,
-    McpServerConfig,
     add_mcp_paths,
     build_openai_tools_from_mcps,
     call_mcp_tool,
@@ -118,7 +110,6 @@ from llmctl.mcp_client import (
     load_mcp_servers,
     parse_slash_mcp_command,
     route_mcp_tools,
-    save_mcp_server,
     test_and_discover_mcp,
     toggle_mcp_server,
 )
@@ -172,20 +163,15 @@ from llmctl.privacy import (
     purge_user_data,
 )
 from llmctl.research import (
-    CapabilityGateError,
     ResearchPlan,
     ResearchReport,
     ResearchSource,
-    ensure_deep_research_eligible,
-    generate_research_plan,
-    run_deep_research,
 )
 from llmctl.scheduler import (
     SUGGESTED_TASK_TEMPLATES,
     TaskSchedulerDaemon,
     build_schedule_expr,
     clear_scheduled_runs,
-    create_scheduled_task,
     delete_scheduled_run,
     delete_scheduled_task,
     execute_global_scheduled_task,
@@ -250,7 +236,6 @@ from llmctl.users import (
     VALID_SHARED_SCOPES,
     add_user_shared_space,
     any_user_has_password,
-    authenticate_node_token,
     authenticate_user_credentials,
     config_for_user,
     create_user,
@@ -264,9 +249,12 @@ from llmctl.users import (
     revoke_user_node_token,
     set_user_password,
     update_user_sharing_policy,
-    user_shared_space_roots,
 )
 from llmctl.web_central import build_central_overview_payload
+from llmctl.web_handlers_auth import (
+    WebAuthAndHttpMixin,
+)
+from llmctl.web_handlers_domains import WebDomainHandlersMixin
 from llmctl.web_helpers import (
     clean_visible_reply as _clean_visible_reply,
 )
@@ -278,9 +266,6 @@ from llmctl.web_helpers import (
 )
 from llmctl.web_helpers import (
     resolve_managed_server_argv as resolve_managed_server_argv,
-)
-from llmctl.web_helpers import (
-    safe_download_filename as _safe_download_filename,
 )
 from llmctl.web_helpers import (
     same_listen_endpoint as _same_listen_endpoint,
@@ -312,27 +297,8 @@ from llmctl.web_sessions import (
 )
 from llmctl.web_spa import FAVICON_SVG, SPA_CSS, SPA_HTML, SPA_JS
 
-MAX_HTTP_BODY_BYTES = 26 * 1024 * 1024
 MAX_STORED_ATTACHMENTS = 50
 MAX_STORED_JOBS = 30
-
-_NODE_TOKEN_ALLOWED_ENDPOINTS: dict[str, frozenset[str]] = {
-    "GET": frozenset(
-        {
-            "/api/auth/status",
-            "/api/config",
-            "/api/nodes",
-            "/api/nodes/sync/bundle",
-        }
-    ),
-    "POST": frozenset(
-        {
-            "/api/nodes/register",
-            "/api/nodes/sync/bundle",
-            "/api/privacy/import",
-        }
-    ),
-}
 
 _SW_KILLSWITCH_JS = (
     "self.addEventListener('install', () => self.skipWaiting());\n"
@@ -612,478 +578,13 @@ class WebUIState:
 
 
 def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
-    class LlmctlWebHandler(BaseHTTPRequestHandler):
+    class LlmctlWebHandler(WebAuthAndHttpMixin, WebDomainHandlersMixin, BaseHTTPRequestHandler):  # type: ignore[misc]
         protocol_version = "HTTP/1.1"
         timeout = 60.0
+        ui_state = state
 
         def log_message(self, format: str, *args: object) -> None:
             return
-
-        def _send_bytes(
-            self,
-            status: int,
-            data: bytes,
-            content_type: str,
-            *,
-            extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
-        ) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            if extra_headers:
-                pairs = extra_headers.items() if isinstance(extra_headers, dict) else extra_headers
-                for k, v in pairs:
-                    safe_k = str(k).replace("\r", "").replace("\n", "")
-                    safe_v = str(v).replace("\r", "").replace("\n", "")
-                    self.send_header(safe_k, safe_v)
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _send_json(
-            self,
-            status: int,
-            payload: Any,
-            *,
-            extra_headers: dict[str, str] | list[tuple[str, str]] | None = None,
-        ) -> None:
-            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self._send_bytes(
-                status, raw, "application/json; charset=utf-8", extra_headers=extra_headers
-            )
-
-        def _extract_session_cookie(self) -> str:
-            raw_cookie = self.headers.get("Cookie") or ""
-            for part in raw_cookie.split(";"):
-                st = part.strip()
-                if st.startswith("llmctl_session="):
-                    return st[len("llmctl_session=") :].strip()
-            return ""
-
-        def _extract_user_cookie(self) -> str:
-            raw_cookie = self.headers.get("Cookie") or ""
-            for part in raw_cookie.split(";"):
-                st = part.strip()
-                if st.startswith("llmctl_user="):
-                    return urllib.parse.unquote(st[len("llmctl_user=") :].strip())
-            return ""
-
-        def _authenticated_identity(self) -> tuple[bool, str | None, str]:
-            """Return `(is_authed, bound_user_id, kind)` with per-user & node-token checks."""
-            raw_sess_tok = self._extract_session_cookie()
-            sess_uid = state.session_user_id(raw_sess_tok)
-            if sess_uid is not None:
-                if sess_uid and get_user(state.config, sess_uid) is None:
-                    # Deleted user session: fail closed and purge stale session token.
-                    state.revoke_session(raw_sess_tok)
-                else:
-                    return True, (sess_uid or None), "session"
-            auth = (self.headers.get("Authorization") or "").strip()
-            if auth.lower().startswith("bearer "):
-                candidate = auth[7:].strip()
-                nt_uid = authenticate_node_token(state.config, candidate)
-                if nt_uid is not None and get_user(state.config, nt_uid) is not None:
-                    return True, nt_uid, "node_token"
-                if state.config.api_key and hmac.compare_digest(candidate, state.config.api_key):
-                    return True, None, "api_key"
-            if not state.login_required():
-                return True, None, "none"
-            return False, None, "none"
-
-        def _locked_user_id(self) -> str | None:
-            """Return non-overrideable `user_id` when bound to a node token or non-admin session."""
-            ok, bound_uid, kind = self._authenticated_identity()
-            if not ok or not bound_uid:
-                return None
-            if kind == "node_token":
-                return resolve_active_user_id(state.config, bound_uid)
-            if kind == "session":
-                bound_u = get_user(state.config, bound_uid)
-                if bound_u is None:
-                    return bound_uid
-                if bound_u.role != "admin":
-                    return bound_u.id
-            return None
-
-        def _is_admin(self) -> bool:
-            """Return True if caller has admin (or local secondary-node owner) privileges."""
-            ok, bound_uid, kind = self._authenticated_identity()
-            if not ok or kind == "node_token":
-                return False
-
-            def _user_is_device_admin(u: Any) -> bool:
-                if u is None:
-                    return True
-                if u.role == "admin":
-                    return True
-                # On a linked secondary node, the local `default` account has role="node"
-                # and represents the local device owner.
-                return bool(
-                    u.role == "node" and u.id == "default" and not self._is_central_server()
-                )
-
-            if kind == "session" and bound_uid:
-                bound_u = get_user(state.config, bound_uid)
-                return bound_u is not None and _user_is_device_admin(bound_u)
-            active_u = get_user(state.config, self._active_user_id())
-            return _user_is_device_admin(active_u)
-
-        def _require_admin(self, message: str = "Se requieren permisos de administrador.") -> bool:
-            if self._is_admin():
-                return True
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": message})
-            return False
-
-        def _active_user_id(self) -> str:
-            locked = self._locked_user_id()
-            if locked is not None:
-                return locked
-            hdr_uid = (self.headers.get("X-LLMCTL-User") or "").strip()
-            raw_uid = hdr_uid or self._extract_user_cookie()
-            if not raw_uid:
-                _ok, bound_uid, kind = self._authenticated_identity()
-                if kind == "session" and bound_uid:
-                    raw_uid = bound_uid
-            return resolve_active_user_id(state.config, raw_uid)
-
-        def _user_config(self) -> AppConfig:
-            return config_for_user(state.config, self._active_user_id())
-
-        def _user_allowed_fs_roots(self, ucfg: AppConfig) -> list[Path]:
-            """Return allowed host roots for `/api/fs/browse`, attachments, and `@path` in chat.
-
-            Non-admin users are strictly confined to their own isolated user vault and explicitly
-            configured SharedSpaces rather than the server host's `$HOME` or `cwd`.
-            """
-            shared_roots = user_shared_space_roots(state.config, self._active_user_id())
-            if self._is_admin():
-                mcp_roots = [
-                    Path(a)
-                    for srv in load_mcp_servers(ucfg)
-                    if srv.transport == "stdio"
-                    for a in srv.args
-                    if a.startswith(("/", "~"))
-                ]
-                return default_allowed_roots([*mcp_roots, *shared_roots])
-            raw_roots = [ucfg.state_dir, ucfg.config_file.parent, *shared_roots]
-            seen: set[str] = set()
-            out: list[Path] = []
-            for r in raw_roots:
-                real = str(Path(r).expanduser().resolve())
-                if real not in seen:
-                    seen.add(real)
-                    out.append(Path(real))
-            return out
-
-        def _is_central_server(self) -> bool:
-            cur_link = load_node_link(state.config)
-            return not (cur_link is not None and cur_link.enabled)
-
-        def _resolve_schedule_scope(
-            self,
-            *,
-            body: dict[str, Any] | None = None,
-            qs: dict[str, list[str]] | None = None,
-            allow_explicit_unassigned: bool = False,
-            require_admin_for_cross_scope: bool = True,
-        ) -> tuple[AppConfig, bool, str]:
-            """Resolve `(store_config, is_global, owner_uid)` for schedule endpoints."""
-            is_central = self._is_central_server()
-            active_uid = self._active_user_id()
-            is_admin = self._is_admin()
-            raw_scope = ""
-            if qs and qs.get("scope"):
-                raw_scope = str(qs["scope"][0] or "").strip().lower()
-            elif body and "scope" in body:
-                raw_scope = str(body.get("scope") or "").strip().lower()
-            if raw_scope == "global" and is_central:
-                if require_admin_for_cross_scope and not is_admin:
-                    raise PermissionError(
-                        "Solo un administrador puede gestionar tareas globales del servidor."
-                    )
-                return state.config, True, ""
-
-            if allow_explicit_unassigned and body is not None and "target_user" in body:
-                raw_tu = str(body.get("target_user") or "").strip()
-                if raw_tu.lower() in {"", "all", "__global__", "global"}:
-                    if is_central:
-                        if require_admin_for_cross_scope and not is_admin:
-                            raise PermissionError(
-                                "Solo un administrador puede crear tareas globales."
-                            )
-                        return state.config, True, ""
-                    return config_for_user(state.config, active_uid), False, active_uid
-                uid = resolve_active_user_id(state.config, raw_tu)
-                if uid != active_uid and require_admin_for_cross_scope and not is_admin:
-                    raise PermissionError(
-                        "Solo un administrador puede gestionar tareas de otros usuarios."
-                    )
-                return config_for_user(state.config, uid), False, uid
-
-            req_uid = ""
-            if qs and qs.get("user_id"):
-                req_uid = str(qs["user_id"][0] or "").strip()
-            elif body and body.get("user_id"):
-                req_uid = str(body.get("user_id") or "").strip()
-            if req_uid:
-                if req_uid.lower() in {"__global__", "global", "all"} and is_central:
-                    if require_admin_for_cross_scope and not is_admin:
-                        raise PermissionError(
-                            "Solo un administrador puede gestionar tareas globales del servidor."
-                        )
-                    return state.config, True, ""
-                uid = resolve_active_user_id(state.config, req_uid)
-                if uid != active_uid and not is_admin:
-                    if require_admin_for_cross_scope:
-                        raise PermissionError(
-                            "Solo un administrador puede gestionar tareas de otros usuarios."
-                        )
-                else:
-                    return config_for_user(state.config, uid), False, uid
-
-            return config_for_user(state.config, active_uid), False, active_uid
-
-        def _publish_user_event(self, event_name: str, **fields: Any) -> None:
-            publish_live_event(event_name, user_id=self._active_user_id(), **fields)
-
-        def _is_authenticated(self) -> bool:
-            ok, _uid, _kind = self._authenticated_identity()
-            return ok
-
-        def _require_auth(self, path: str) -> bool:
-            ok, _uid, kind = self._authenticated_identity()
-            if kind == "node_token":
-                allowed = _NODE_TOKEN_ALLOWED_ENDPOINTS.get(self.command.upper(), frozenset())
-                if path not in allowed:
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {
-                            "error": "node_token_scope",
-                            "message": (
-                                "Los tokens de nodo solo tienen acceso a endpoints de "
-                                "sincronización y registro."
-                            ),
-                        },
-                    )
-                    return False
-                return True
-            if not state.login_required():
-                return True
-            if not path.startswith("/api/") or path in {
-                "/api/auth/status",
-                "/api/auth/login",
-                "/api/auth/logout",
-            }:
-                return True
-            if ok:
-                return True
-            self._send_json(
-                HTTPStatus.UNAUTHORIZED,
-                {"error": "auth_required", "message": "Inicia sesión para continuar."},
-            )
-            return False
-
-        def _cookie_secure_suffix(self) -> str:
-            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
-            return "; Secure" if proto == "https" else ""
-
-        def _client_is_loopback(self) -> bool:
-            # Never trust loopback peer IP when forwarded through a local reverse proxy.
-            if self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded"):
-                return False
-            peer = str(self.client_address[0])
-            return peer in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
-
-        def _verify_same_origin_csrf(self) -> bool:
-            """Reject cross-origin browser state-changing requests (CSRF defense)."""
-            raw_origin = (self.headers.get("Origin") or "").strip()
-            raw_referer = (self.headers.get("Referer") or "").strip()
-            source = raw_origin or raw_referer
-            if not source:
-                return True
-            if source.lower() == "null":
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"error": "csrf_rejected", "message": "Origen cross-site rechazado."},
-                )
-                return False
-            host_hdr = (self.headers.get("Host") or "").strip().lower()
-            if not host_hdr:
-                return True
-            parsed_src = urllib.parse.urlparse(source)
-            src_host = (parsed_src.hostname or "").lower()
-            src_port = parsed_src.port or (443 if parsed_src.scheme == "https" else 80)
-            parsed_host = urllib.parse.urlparse(f"{parsed_src.scheme or 'http'}://{host_hdr}")
-            exp_host = (parsed_host.hostname or "").lower()
-            exp_port = parsed_host.port or (443 if parsed_src.scheme == "https" else 80)
-            if src_host != exp_host or src_port != exp_port:
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"error": "csrf_rejected", "message": "Origen cross-site rechazado."},
-                )
-                return False
-            return True
-
-        def _read_json_body(self) -> dict[str, Any] | None:
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
-                return None
-            if length < 0 or length > MAX_HTTP_BODY_BYTES:
-                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload too large"})
-                return None
-            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if length > 0 and ctype in {
-                "text/plain",
-                "application/x-www-form-urlencoded",
-                "multipart/form-data",
-            }:
-                self._send_json(
-                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
-                    {"error": "Expected Content-Type: application/json"},
-                )
-                return None
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            try:
-                parsed = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
-                return None
-            if not isinstance(parsed, dict):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected JSON object"})
-                return None
-            return parsed
-
-        def _send_sse_headers(self) -> None:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "close")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-
-        def _write_sse(self, event_name: str, payload: dict[str, Any]) -> bool:
-            chunk = (
-                f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            ).encode()
-            try:
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                return True
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return False
-
-        def _proxy_to_upstream(self, method: str) -> None:
-            """Transparently forward llama-server OpenAI/router requests (including SSE streams)."""
-            parsed_proxy_path = urllib.parse.urlparse(self.path).path
-            auth_ok, _auth_uid, auth_kind = self._authenticated_identity()
-            if auth_kind == "node_token":
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {
-                        "error": {
-                            "message": "Node tokens cannot access upstream proxy endpoints",
-                            "type": "node_token_scope",
-                        }
-                    },
-                )
-                return
-            if (
-                state.login_required()
-                and parsed_proxy_path != "/health"
-                and method != "OPTIONS"
-                and not auth_ok
-            ):
-                self._send_json(
-                    HTTPStatus.UNAUTHORIZED,
-                    {
-                        "error": {
-                            "message": "Authentication required",
-                            "type": "auth_required",
-                        }
-                    },
-                )
-                return
-            raw_body: bytes | None = None
-            if method in {"POST", "PUT", "PATCH"}:
-                try:
-                    length = int(self.headers.get("Content-Length") or "0")
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
-                    return
-                if length < 0 or length > MAX_HTTP_BODY_BYTES:
-                    self._send_json(
-                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload too large"}
-                    )
-                    return
-                raw_body = self.rfile.read(length) if length > 0 else b""
-
-            target_url = validate_http_url(f"{state.upstream_url}{self.path}")
-            fwd_headers: dict[str, str] = {}
-            for hdr in ("Content-Type", "Accept", "Authorization", "Accept-Language"):
-                val = self.headers.get(hdr)
-                if val:
-                    fwd_headers[hdr] = val
-
-            req = urllib.request.Request(
-                target_url, data=raw_body, headers=fwd_headers, method=method
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=300.0) as resp:
-                    status = getattr(resp, "status", 200)
-                    ctype = (
-                        str(resp.headers.get("Content-Type") or "application/json")
-                        if hasattr(resp, "headers")
-                        else "application/json"
-                    )
-                    if "text/event-stream" in ctype.lower():
-                        self.send_response(status)
-                        self.send_header("Content-Type", ctype)
-                        self.send_header("Cache-Control", "no-cache")
-                        self.send_header("Connection", "close")
-                        self.end_headers()
-                        for line in resp:
-                            try:
-                                self.wfile.write(line)
-                                self.wfile.flush()
-                            except (BrokenPipeError, ConnectionResetError, OSError):
-                                break
-                        return
-                    payload = resp.read()
-                    self._send_bytes(status, payload, ctype)
-            except urllib.error.HTTPError as exc:
-                err_body = b""
-                with contextlib.suppress(Exception):
-                    err_body = exc.read()
-                ctype = (
-                    str(exc.headers.get("Content-Type") or "application/json")
-                    if getattr(exc, "headers", None)
-                    else "application/json"
-                )
-                self._send_bytes(exc.code, err_body, ctype)
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                self._send_json(
-                    HTTPStatus.BAD_GATEWAY,
-                    {
-                        "error": {
-                            "message": (
-                                f"Upstream llama-server ({state.upstream_url}) unreachable: {exc}"
-                            ),
-                            "type": "proxy_error",
-                        }
-                    },
-                )
-
-        def do_OPTIONS(self) -> None:
-            parsed = urllib.parse.urlparse(self.path)
-            if state.proxy_enabled and is_llama_proxy_path(parsed.path):
-                self._proxy_to_upstream("OPTIONS")
-                return
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.end_headers()
 
         def do_PUT(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -4027,33 +3528,6 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-        def _send_report_download(
-            self,
-            markdown_text: str,
-            *,
-            title: str,
-            subtitle: str,
-            fmt: str,
-        ) -> None:
-            if fmt == "docx":
-                payload = build_docx_bytes(markdown_text, title=title, subtitle=subtitle)
-                fname = _safe_download_filename(title, "docx")
-                self._send_bytes(
-                    HTTPStatus.OK,
-                    payload,
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-                )
-                return
-            payload = (markdown_text.rstrip() + "\n").encode("utf-8")
-            fname = _safe_download_filename(title, "md")
-            self._send_bytes(
-                HTTPStatus.OK,
-                payload,
-                "text/markdown; charset=utf-8",
-                extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-            )
-
         def _handle_chat_stream(self, body: dict[str, Any]) -> None:
             ucfg = self._user_config()
             model = str(body.get("model") or state.default_model).strip()
@@ -4840,393 +4314,6 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     threading.Thread(target=_learn_bg, daemon=True).start()
             except HttpError as exc:
                 self._write_sse("error", {"message": simplify_error_message(str(exc))})
-
-        def _handle_schedule_create(self, body: dict[str, Any]) -> None:
-            try:
-                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
-                    body=body, allow_explicit_unassigned=True
-                )
-            except PermissionError as exc:
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
-                return
-            preset = str(body.get("preset") or "daily").strip().lower()
-            time_hhmm = str(body.get("time") or "09:00").strip()
-            custom_cron = str(body.get("custom_cron") or "").strip()
-            run_date = str(body.get("run_date") or "").strip()
-            try:
-                weekday = int(body.get("weekday", 1))
-                expr, label = build_schedule_expr(
-                    preset,
-                    time_hhmm=time_hhmm,
-                    weekday=weekday,
-                    custom_cron=custom_cron,
-                    run_date=run_date,
-                )
-                raw_model = body.get("model")
-                eff_model = str(raw_model).strip() if raw_model is not None else state.default_model
-                task = create_scheduled_task(
-                    sched_cfg,
-                    title=str(body.get("title") or ""),
-                    prompt=str(body.get("prompt") or ""),
-                    schedule_expr=expr,
-                    schedule_label=label,
-                    mode="chat",
-                    model=eff_model,
-                    rigor_level=3,
-                    depth="quick",
-                    max_runs=int(body.get("max_runs") or 50),
-                    offline_policy=str(body.get("offline_policy") or "fallback"),
-                    fallback_model=str(body.get("fallback_model") or ""),
-                    timeout_s=int(body.get("timeout_s") or body.get("timeout") or 0),
-                    scope="global" if sched_is_global else "user",
-                    target_user="" if sched_is_global else sched_uid,
-                    is_global=sched_is_global,
-                )
-            except (ValueError, TypeError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            if sched_is_global:
-                publish_live_event("schedule_updated", task_id=task.id, scope="global")
-            else:
-                publish_live_event("schedule_updated", task_id=task.id, user_id=sched_uid)
-            owner_u = get_user(state.config, sched_uid) if sched_uid else None
-            task_payload = {
-                **task.to_dict(),
-                "owner_user_id": "" if sched_is_global else sched_uid,
-                "owner_display_name": (
-                    "Todos los nodos (Global)"
-                    if sched_is_global
-                    else (owner_u.display_name or owner_u.username if owner_u else sched_uid)
-                ),
-            }
-            self._send_json(HTTPStatus.CREATED, {"task": task_payload})
-
-        def _handle_mcp_save(self, body: dict[str, Any]) -> None:
-            ucfg = self._user_config()
-            raw_args = body.get("args")
-            if isinstance(raw_args, str):
-                try:
-                    parsed_args = shlex.split(raw_args)
-                except ValueError:
-                    parsed_args = raw_args.split()
-            elif isinstance(raw_args, list):
-                parsed_args = [str(a) for a in raw_args]
-            else:
-                parsed_args = []
-
-            raw_env = body.get("env")
-            env_map = (
-                {str(k): str(v) for k, v in raw_env.items() if str(k).strip()}
-                if isinstance(raw_env, dict)
-                else {}
-            )
-            raw_hdrs = body.get("headers")
-            hdr_map = (
-                {str(k): str(v) for k, v in raw_hdrs.items() if str(k).strip()}
-                if isinstance(raw_hdrs, dict)
-                else {}
-            )
-            srv = McpServerConfig.from_dict(
-                {
-                    "id": body.get("id") or uuid.uuid4().hex[:10],
-                    "name": body.get("name") or "",
-                    "transport": body.get("transport") or "stdio",
-                    "command": body.get("command") or "",
-                    "args": parsed_args,
-                    "env": env_map,
-                    "url": body.get("url") or "",
-                    "headers": hdr_map,
-                    "enabled": bool(body.get("enabled", True)),
-                }
-            )
-            if srv.transport == "stdio":
-                if not self._require_admin(
-                    "Solo un administrador puede añadir conectores MCP Stdio."
-                ):
-                    return
-                if (
-                    state.config.homelab_enabled
-                    and not state.config.homelab_allow_remote_stdio_mcp
-                    and not self._client_is_loopback()
-                ):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {
-                            "error": (
-                                "Por seguridad, añadir conectores MCP Stdio desde clientes remotos "
-                                "está desactivado en modo Homelab (usa MCP HTTP o actívalo con "
-                                "llmctl config --set-homelab --allow-remote-stdio)."
-                            )
-                        },
-                    )
-                    return
-            try:
-                saved = save_mcp_server(ucfg, srv)
-                if body.get("auto_connect", True):
-                    saved = test_and_discover_mcp(ucfg, saved.id)
-            except McpDuplicateError as exc:
-                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                return
-            except (ValueError, KeyError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            self._publish_user_event("mcp_updated", server_id=saved.id)
-            self._send_json(HTTPStatus.CREATED, {"server": saved.to_public_dict()})
-
-        def _handle_mcp_update(self, server_id: str, body: dict[str, Any]) -> None:
-            ucfg = self._user_config()
-            servers = load_mcp_servers(ucfg)
-            existing = next((s for s in servers if s.id == server_id), None)
-            if existing is None:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Servidor MCP no encontrado."})
-                return
-
-            transport = str(body.get("transport") or existing.transport).strip().lower()
-            if transport not in {"stdio", "http"}:
-                transport = existing.transport
-
-            if transport == "stdio":
-                if not self._require_admin(
-                    "Solo un administrador puede editar conectores MCP Stdio."
-                ):
-                    return
-                if (
-                    state.config.homelab_enabled
-                    and not state.config.homelab_allow_remote_stdio_mcp
-                    and not self._client_is_loopback()
-                ):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {
-                            "error": (
-                                "Por seguridad, editar conectores MCP Stdio desde clientes remotos "
-                                "está desactivado en modo Homelab."
-                            )
-                        },
-                    )
-                    return
-
-            raw_args = body.get("args", existing.args)
-            if isinstance(raw_args, str):
-                try:
-                    parsed_args = shlex.split(raw_args)
-                except ValueError:
-                    parsed_args = raw_args.split()
-            elif isinstance(raw_args, list):
-                parsed_args = [str(a) for a in raw_args if str(a).strip()]
-            else:
-                parsed_args = list(existing.args)
-
-            new_env = dict(existing.env)
-            raw_env = body.get("env")
-            if isinstance(raw_env, dict):
-                if body.get("replace_env"):
-                    new_env = {str(k): str(v) for k, v in raw_env.items() if str(k).strip()}
-                else:
-                    for k, v in raw_env.items():
-                        ks = str(k).strip()
-                        vs = str(v)
-                        if ks and vs.strip():
-                            new_env[ks] = vs
-
-            new_hdrs = dict(existing.headers)
-            raw_hdrs = body.get("headers")
-            if isinstance(raw_hdrs, dict):
-                if body.get("replace_headers"):
-                    new_hdrs = {str(k): str(v) for k, v in raw_hdrs.items() if str(k).strip()}
-                else:
-                    for k, v in raw_hdrs.items():
-                        ks = str(k).strip()
-                        vs = str(v)
-                        if ks and vs.strip():
-                            new_hdrs[ks] = vs
-
-            updated = McpServerConfig.from_dict(
-                {
-                    "id": existing.id,
-                    "name": str(body.get("name") or existing.name).strip(),
-                    "transport": transport,
-                    "command": str(body.get("command", existing.command)).strip()
-                    if transport == "stdio"
-                    else "",
-                    "args": parsed_args if transport == "stdio" else [],
-                    "env": new_env if transport == "stdio" else {},
-                    "url": str(body.get("url", existing.url)).strip()
-                    if transport == "http"
-                    else "",
-                    "headers": new_hdrs if transport == "http" else {},
-                    "enabled": bool(body.get("enabled", existing.enabled)),
-                    "cached_tools": list(existing.cached_tools),
-                    "last_status": existing.last_status,
-                    "last_error": existing.last_error,
-                }
-            )
-            try:
-                saved = save_mcp_server(
-                    ucfg,
-                    updated,
-                    replace_env=bool(body.get("replace_env")),
-                    replace_headers=bool(body.get("replace_headers")),
-                )
-                if body.get("auto_connect", True):
-                    saved = test_and_discover_mcp(ucfg, saved.id)
-            except McpDuplicateError as exc:
-                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                return
-            except (ValueError, KeyError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            self._publish_user_event("mcp_updated", server_id=saved.id)
-            self._send_json(HTTPStatus.OK, {"server": saved.to_public_dict()})
-
-        def _handle_research_plan(self, body: dict[str, Any]) -> None:
-            ucfg = self._user_config()
-            model = str(body.get("model") or state.default_model).strip()
-            topic = str(body.get("topic") or "").strip()
-            depth = str(body.get("depth") or ucfg.research_depth).strip().lower()
-            rigor = parse_rigor_level(body.get("rigor_level"), default=ucfg.research_rigor)
-            local_only = bool(body.get("local_only", False))
-            att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
-
-            if not model:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
-                return
-            infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, model)
-            if infer_node is None:
-                try:
-                    ensure_deep_research_eligible(
-                        infer_model, infer_cfg, ignore_capabilities=False, check_hf=False
-                    )
-                except CapabilityGateError as exc:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {
-                            "error": "capability_gate",
-                            "message": str(exc),
-                            "capabilities": exc.capabilities.to_dict(),
-                            "eligible_models": exc.eligible_models,
-                        },
-                    )
-                    return
-
-            uid = self._active_user_id()
-            attachments = state.get_attachments(att_ids, user_id=uid)
-            try:
-                plan, local_sources, warnings = generate_research_plan(
-                    infer_model,
-                    topic,
-                    infer_cfg,
-                    attachments=attachments,
-                    depth=depth,
-                    rigor_level=rigor,
-                    local_only=local_only,
-                )
-            except (ValueError, HttpError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": simplify_error_message(str(exc))})
-                return
-
-            plan_id = state.store_plan(plan, local_sources, attachments, user_id=uid)
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "plan_id": plan_id,
-                    "plan": plan.to_dict(),
-                    "local_sources": [s.to_dict() for s in local_sources],
-                    "warnings": warnings,
-                },
-            )
-
-        def _handle_research_start(self, body: dict[str, Any]) -> None:
-            ucfg = self._user_config()
-            model = str(body.get("model") or state.default_model).strip()
-            plan_id = str(body.get("plan_id") or "").strip()
-            plan_raw = body.get("plan")
-            depth = str(body.get("depth") or ucfg.research_depth).strip().lower()
-            rigor = parse_rigor_level(body.get("rigor_level"), default=ucfg.research_rigor)
-            provider_name = str(body.get("provider") or ucfg.search_provider).strip().lower()
-            local_only = bool(body.get("local_only", False))
-            att_ids = [str(x) for x in body.get("attachment_ids", []) if x]
-
-            if not model:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing model"})
-                return
-            infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, model)
-            if infer_node is None:
-                try:
-                    ensure_deep_research_eligible(
-                        infer_model, infer_cfg, ignore_capabilities=False, check_hf=False
-                    )
-                except CapabilityGateError as exc:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {
-                            "error": "capability_gate",
-                            "message": str(exc),
-                            "capabilities": exc.capabilities.to_dict(),
-                            "eligible_models": exc.eligible_models,
-                        },
-                    )
-                    return
-
-            uid = self._active_user_id()
-            stored = state.get_plan(plan_id, user_id=uid) if plan_id else None
-            if isinstance(plan_raw, dict):
-                approved_plan = ResearchPlan.from_dict(plan_raw)
-            elif stored is not None:
-                approved_plan = stored[0]
-            else:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing research plan"})
-                return
-
-            prepared_local = stored[1] if stored is not None else None
-            attachments = (
-                stored[2] if stored is not None else state.get_attachments(att_ids, user_id=uid)
-            )
-            job = state.create_job(user_id=uid)
-
-            def _worker() -> None:
-                try:
-                    report = run_deep_research(
-                        infer_model,
-                        approved_plan.topic,
-                        infer_cfg,
-                        attachments=attachments,
-                        approved_plan=approved_plan,
-                        prepared_local_sources=prepared_local,
-                        depth=depth,
-                        rigor_level=rigor,
-                        provider_name=provider_name,
-                        local_only=local_only,
-                        ignore_capabilities=infer_node is not None,
-                        check_hf=False,
-                        stream=True,
-                        on_event=lambda ev: job.push("progress", ev.to_dict()),
-                        on_token=lambda tok: job.push("token", {"text": tok}),
-                        on_thinking=lambda th: job.push("thinking", {"text": th}),
-                        cancel_event=job.cancel_event,
-                    )
-                    job.report = report
-                    if not job.cancel_event.is_set():
-                        job.push("done", report.to_dict())
-                        publish_live_event(
-                            "history_updated",
-                            user_id=uid,
-                            report_id=getattr(report, "history_id", None),
-                        )
-                except Exception as exc:
-                    clean_err = simplify_error_message(str(exc))
-                    job.error = clean_err
-                    if job.cancel_event.is_set():
-                        job.push(
-                            "cancelled", {"message": "Investigación cancelada por el usuario."}
-                        )
-                    else:
-                        job.push("error", {"message": clean_err})
-                finally:
-                    job.finish()
-
-            threading.Thread(target=_worker, daemon=True).start()
-            self._send_json(HTTPStatus.ACCEPTED, {"job_id": job.job_id})
 
     return LlmctlWebHandler
 

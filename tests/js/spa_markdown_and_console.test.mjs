@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appJsPath = path.resolve(__dirname, '../../src/llmctl/static/app.js');
+const mdJsPath = path.resolve(__dirname, '../../src/llmctl/static/js/markdown_renderer.js');
 const centralJsPath = path.resolve(__dirname, '../../src/llmctl/static/js/central_console.js');
 const appJsSrc = fs.readFileSync(appJsPath, 'utf8');
+const mdJsSrc = fs.readFileSync(mdJsPath, 'utf8');
 const centralJsSrc = fs.readFileSync(centralJsPath, 'utf8');
 
 function extractFunction(src, name) {
@@ -47,10 +49,10 @@ for (const fn of [
   'isMdBlockStart',
   'renderListBlock',
   'renderMarkdown',
-  'capChipsHtml',
 ]) {
-  vm.runInContext(extractFunction(appJsSrc, fn), sandbox);
+  vm.runInContext(extractFunction(mdJsSrc, fn), sandbox);
 }
+vm.runInContext(extractFunction(appJsSrc, 'capChipsHtml'), sandbox);
 vm.runInContext(extractFunction(centralJsSrc, 'fmtBytesShort'), sandbox);
 
 test('renderMarkdown renders headings, blockquotes, hr, and paragraphs', () => {
