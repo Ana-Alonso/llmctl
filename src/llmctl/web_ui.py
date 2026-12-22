@@ -885,6 +885,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             return False
 
         def _client_is_loopback(self) -> bool:
+            # Never trust loopback peer IP when forwarded through a local reverse proxy.
+            if self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded"):
+                return False
             peer = str(self.client_address[0])
             return peer in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
@@ -1085,12 +1088,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_user_put:
                 target_uid = m_user_put.group(1)
                 active_uid = self._active_user_id()
-                active_u = get_user(state.config, active_uid)
-                if target_uid != active_uid and active_u is not None and active_u.role != "admin":
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "Solo un administrador puede renombrar a otros usuarios."},
-                    )
+                if target_uid != active_uid and not self._require_admin(
+                    "Solo un administrador puede renombrar a otros usuarios."
+                ):
                     return
                 new_display = str(body.get("display_name") or body.get("name") or "").strip()
                 raw_uname = body.get("username")
@@ -1116,16 +1116,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if m_user_pw:
                 target_uid = resolve_active_user_id(state.config, m_user_pw.group(1))
                 active_uid = self._active_user_id()
-                active_u = get_user(state.config, active_uid)
-                if target_uid != active_uid and active_u is not None and active_u.role != "admin":
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {
-                            "error": (
-                                "Solo un administrador puede cambiar la contraseña de otro usuario."
-                            )
-                        },
-                    )
+                if target_uid != active_uid and not self._require_admin(
+                    "Solo un administrador puede cambiar la contraseña de otro usuario."
+                ):
                     return
                 try:
                     updated_u = set_user_password(
@@ -1688,12 +1681,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/central/backup":
-                active_u = get_user(state.config, self._active_user_id())
-                if active_u is not None and active_u.role != "admin":
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "Solo un administrador puede descargar el backup completo."},
-                    )
+                if not self._require_admin(
+                    "Solo un administrador puede descargar el backup completo."
+                ):
                     return
                 inc_sec = (qs.get("include_secrets", ["0"])[0] or "0").strip().lower() in {
                     "1",
@@ -2040,12 +2030,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/ssh":
-                active_u = get_user(state.config, self._active_user_id())
-                if active_u is not None and active_u.role != "admin":
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "Solo un administrador puede consultar sesiones SSH."},
-                    )
+                if not self._require_admin("Solo un administrador puede consultar sesiones SSH."):
                     return
                 from llmctl.ssh_sessions import list_ssh_connections
 
@@ -2615,12 +2600,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_ssh = re.match(r"^/api/ssh/(\d+)$", parsed.path)
             if m_ssh:
-                active_u = get_user(state.config, self._active_user_id())
-                if active_u is not None and active_u.role != "admin":
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "Solo un administrador puede cerrar sesiones SSH."},
-                    )
+                if not self._require_admin("Solo un administrador puede cerrar sesiones SSH."):
                     return
                 from llmctl.ssh_sessions import close_ssh_connection
 
@@ -2714,11 +2694,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/update/apply":
-                scope = str(body.get("scope") or "local").strip().lower()
-                if scope in {"local", "all"} and not self._require_admin(
-                    "Solo un administrador puede actualizar el servidor local."
-                ):
+                if not self._require_admin("Solo un administrador puede ejecutar actualizaciones."):
                     return
+                scope = str(body.get("scope") or "local").strip().lower()
                 node_ref = str(body.get("node_ref") or "").strip() or None
                 restart_flag = bool(body.get("restart", False))
                 local_res = None
@@ -3100,12 +3078,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/users":
-                active_u = get_user(state.config, self._active_user_id())
-                if active_u is not None and active_u.role != "admin":
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"error": "Solo un administrador puede crear usuarios."},
-                    )
+                if not self._require_admin("Solo un administrador puede crear usuarios."):
                     return
                 try:
                     acc = create_user(
@@ -3580,6 +3553,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             m_mpaths = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)/paths$", path)
             if m_mpaths:
+                if not self._require_admin(
+                    "Solo un administrador puede modificar rutas de conectores MCP Stdio."
+                ):
+                    return
                 raw_paths = body.get("paths") or body.get("path") or ""
                 try:
                     srv_p = add_mcp_paths(ucfg, m_mpaths.group(1), raw_paths)
@@ -4916,23 +4893,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     "enabled": bool(body.get("enabled", True)),
                 }
             )
-            if (
-                srv.transport == "stdio"
-                and state.config.homelab_enabled
-                and not state.config.homelab_allow_remote_stdio_mcp
-                and not self._client_is_loopback()
-            ):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {
-                        "error": (
-                            "Por seguridad, añadir conectores MCP Stdio desde clientes remotos "
-                            "está desactivado en modo Homelab (usa MCP HTTP o actívalo con "
-                            "llmctl config --set-homelab --allow-remote-stdio)."
-                        )
-                    },
-                )
-                return
+            if srv.transport == "stdio":
+                if not self._require_admin(
+                    "Solo un administrador puede añadir conectores MCP Stdio."
+                ):
+                    return
+                if (
+                    state.config.homelab_enabled
+                    and not state.config.homelab_allow_remote_stdio_mcp
+                    and not self._client_is_loopback()
+                ):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {
+                            "error": (
+                                "Por seguridad, añadir conectores MCP Stdio desde clientes remotos "
+                                "está desactivado en modo Homelab (usa MCP HTTP o actívalo con "
+                                "llmctl config --set-homelab --allow-remote-stdio)."
+                            )
+                        },
+                    )
+                    return
             try:
                 saved = save_mcp_server(ucfg, srv)
                 if body.get("auto_connect", True):
@@ -4958,22 +4939,26 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if transport not in {"stdio", "http"}:
                 transport = existing.transport
 
-            if (
-                transport == "stdio"
-                and state.config.homelab_enabled
-                and not state.config.homelab_allow_remote_stdio_mcp
-                and not self._client_is_loopback()
-            ):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {
-                        "error": (
-                            "Por seguridad, editar conectores MCP Stdio desde clientes remotos "
-                            "está desactivado en modo Homelab."
-                        )
-                    },
-                )
-                return
+            if transport == "stdio":
+                if not self._require_admin(
+                    "Solo un administrador puede editar conectores MCP Stdio."
+                ):
+                    return
+                if (
+                    state.config.homelab_enabled
+                    and not state.config.homelab_allow_remote_stdio_mcp
+                    and not self._client_is_loopback()
+                ):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {
+                            "error": (
+                                "Por seguridad, editar conectores MCP Stdio desde clientes remotos "
+                                "está desactivado en modo Homelab."
+                            )
+                        },
+                    )
+                    return
 
             raw_args = body.get("args", existing.args)
             if isinstance(raw_args, str):
