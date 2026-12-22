@@ -162,8 +162,11 @@ def test_web_update_apply_propagates_before_detached_restart(tmp_path: Path) -> 
                 )
             ]
 
+        sched_ev = threading.Event()
+
         def _fake_sched(*, delay_seconds: float = 1.0) -> bool:
             call_order.append(f"detached_restart({delay_seconds})")
+            sched_ev.set()
             return True
 
         with (
@@ -177,6 +180,7 @@ def test_web_update_apply_propagates_before_detached_restart(tmp_path: Path) -> 
                 method="POST",
                 payload={"scope": "all", "restart": True},
             )
+            assert sched_ev.wait(timeout=3.0)
     finally:
         srv.shutdown()
         srv.server_close()
