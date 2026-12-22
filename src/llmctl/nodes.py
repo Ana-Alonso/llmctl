@@ -1932,6 +1932,10 @@ def register_node_with_central(
         "central_fingerprint": str(payload.get("central_fingerprint") or "")
         if isinstance(payload, dict)
         else "",
+        "central_entity_fingerprints": payload.get("central_entity_fingerprints", {})
+        if isinstance(payload, dict)
+        and isinstance(payload.get("central_entity_fingerprints"), dict)
+        else {},
         "central_models": payload.get("central_models", []) if isinstance(payload, dict) else [],
         "node_sharing": payload.get("node_sharing", {}) if isinstance(payload, dict) else {},
         "update_requested": bool(payload.get("update_requested"))

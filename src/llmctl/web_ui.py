@@ -6,6 +6,7 @@ import base64
 import contextlib
 import hmac
 import json
+import os
 import queue
 import re
 import shlex
@@ -134,6 +135,7 @@ from llmctl.nodes import (
     build_node_hierarchy,
     clear_node_link,
     collect_hybrid_models,
+    compute_entity_fingerprints,
     compute_state_fingerprint,
     delete_node,
     ensure_persistent_ssh_bridge,
@@ -2003,6 +2005,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "ok": True,
                         "user_id": target_uid,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_entity_fingerprints": compute_entity_fingerprints(target_cfg),
                         "zip_bytes": len(raw_zip),
                         "content_b64": base64.b64encode(raw_zip).decode("ascii"),
                     },
@@ -3851,6 +3854,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "owner_user_id": target_uid,
                         "central_version": __version__,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_entity_fingerprints": compute_entity_fingerprints(target_cfg),
                         "central_models": local_models,
                         "update_requested": update_requested,
                         "target_version": pending_ver if update_requested else "",
@@ -3932,6 +3936,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "user_id": target_uid,
                         "imported": imported,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_entity_fingerprints": compute_entity_fingerprints(target_cfg),
                         "synced_at": now_sync_iso,
                     },
                 )
@@ -5226,8 +5231,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
     return LlmctlWebHandler
 
 
+def _resolve_web_max_workers() -> int:
+    raw = os.environ.get("LLMCTL_WEB_MAX_WORKERS", "").strip()
+    try:
+        val = int(raw) if raw else 64
+    except ValueError:
+        val = 64
+    return max(8, min(512, val))
+
+
 class _LlmctlWebServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer that never blocks shutdown on long-lived SSE handler threads."""
+    """Bounded ThreadingHTTPServer that never blocks shutdown on long-lived SSE handler threads."""
 
     daemon_threads = True
     block_on_close = False
@@ -5238,9 +5252,38 @@ class _LlmctlWebServer(ThreadingHTTPServer):
         request_handler_class: type[BaseHTTPRequestHandler],
         *,
         ui_state: WebUIState,
+        max_workers: int | None = None,
     ) -> None:
         self.ui_state = ui_state
+        self.max_workers = (
+            max(1, int(max_workers)) if max_workers is not None else _resolve_web_max_workers()
+        )
+        self._worker_sem = threading.BoundedSemaphore(self.max_workers)
         super().__init__(server_address, request_handler_class)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._worker_sem.acquire(timeout=2.0):
+            with contextlib.suppress(OSError):
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Connection: close\r\n"
+                    b"Content-Length: 39\r\n\r\n"
+                    b'{"error":"Server busy, retry shortly."}'
+                )
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_sem.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_sem.release()
 
     def shutdown(self) -> None:
         self.ui_state.request_shutdown()

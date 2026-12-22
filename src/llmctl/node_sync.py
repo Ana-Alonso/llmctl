@@ -21,7 +21,9 @@ from llmctl.i18n import tr
 from llmctl.nodes import (
     NodeLinkConfig,
     _format_central_http_error,
+    compute_entity_fingerprints,
     compute_state_fingerprint,
+    diff_entity_fingerprints,
     load_node_link,
     load_nodes,
     register_node_with_central,
@@ -208,8 +210,37 @@ def sync_node_with_central(
         if isinstance(raw_sc, list) and raw_sc:
             sync_scopes = [str(s).strip().lower() for s in raw_sc if str(s).strip()]
 
+    local_entity_fps = compute_entity_fingerprints(config)
     local_fp = compute_state_fingerprint(config)
     central_fp = str(reg.get("central_fingerprint") or "")
+    raw_central_efps = reg.get("central_entity_fingerprints")
+    central_entity_fps: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_central_efps.items()}
+        if isinstance(raw_central_efps, dict)
+        else {}
+    )
+    changed_entities = diff_entity_fingerprints(local_entity_fps, central_entity_fps or None)
+    # Narrow automatic sync scopes to only changed entities when tombstones did not change
+    effective_scopes = sync_scopes
+    if not force and central_entity_fps and "tombstones" not in changed_entities:
+        _entity_to_scopes: dict[str, tuple[str, ...]] = {
+            "history": ("projects", "conversations"),
+            "memory": ("memory",),
+            "slash_commands": ("commands",),
+            "mcps": ("mcps",),
+            "schedules": ("schedules",),
+        }
+        inferred: list[str] = []
+        for ent in changed_entities:
+            for sc in _entity_to_scopes.get(ent, ()):
+                if sc not in inferred:
+                    inferred.append(sc)
+        if inferred:
+            if sync_scopes is not None:
+                narrowed = [s for s in sync_scopes if s in inferred]
+                effective_scopes = narrowed or sync_scopes
+            else:
+                effective_scopes = inferred
     pushed = False
     pulled = False
     imported_central: dict[str, Any] = {}
@@ -219,7 +250,7 @@ def sync_node_with_central(
     # Push local changes to central when local state changed or forced
     if force or not last_local_fp or local_fp != last_local_fp:
         try:
-            raw_zip = export_user_data_zip(config, include_secrets=False, scopes=sync_scopes)
+            raw_zip = export_user_data_zip(config, include_secrets=False, scopes=effective_scopes)
             payload_bytes = json.dumps(
                 {
                     "node_name": eff_link.node_name,
@@ -254,8 +285,8 @@ def sync_node_with_central(
                 pull_params["central_user"] = eff_link.central_user.strip()
             if eff_link.node_name and eff_link.node_name.strip():
                 pull_params["node"] = eff_link.node_name.strip()
-            if sync_scopes:
-                pull_params["scopes"] = ",".join(sync_scopes)
+            if effective_scopes:
+                pull_params["scopes"] = ",".join(effective_scopes)
             if pull_params:
                 pull_url += "?" + urllib.parse.urlencode(pull_params)
             req_pull = urllib.request.Request(
@@ -301,6 +332,7 @@ def sync_node_with_central(
         "imported_on_node": imported_local,
         "local_fingerprint": local_fp,
         "central_fingerprint": central_fp,
+        "changed_entities": changed_entities,
         "synced_at": now_iso,
         "error": sync_err,
         "update_requested": bool(reg.get("update_requested")),
