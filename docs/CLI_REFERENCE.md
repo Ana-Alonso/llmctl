@@ -67,7 +67,8 @@
 | `llmctl --set-homelab` | Asistente de modo servidor local (LAN/Tailscale, login PBKDF2 opcional, SSH). |
 | `llmctl tunnel [usuario@servidor]` | Abre un túnel SSH local (`ssh -N -L`) hacia tu servidor Homelab. |
 | `llmctl push <modelo> [usuario@servidor]` | Comprueba el hardware remoto por SSH antes de copiar un `.gguf`, registrarlo y optimizarlo (`--check-only`, `--gpu-only`, `--from ollama\|lmstudio\|jan`). |
-| `llmctl node ls\|add\|edit\|test\|on\|off\|rm\|bridge\|link\|unlink\|status\|transfer-data` | Modo híbrido: enlaza un portátil/PC con GPU al servidor (puente SSH inverso o Tailscale), sincronización incremental y transferencia de datos. |
+| `llmctl node ls\|add\|edit\|test\|on\|off\|rm\|bridge\|invite\|link\|unlink\|status\|transfer-data` | Modo híbrido: enlaza un portátil/PC con GPU al servidor (invitación con token, puente SSH inverso o Tailscale), sincronización incremental y transferencia de datos. |
+| `llmctl help [comando]` | Muestra la ayuda detallada de `llmctl` o de cualquier subcomando específico. |
 | `llmctl user ls\|whoami\|add\|use\|switch\|rename\|edit\|sharing\|space\|rm` | Gestión multiusuario (roles `admin`/`member`, contraseñas por usuario, tokens por nodo y espacios compartidos). |
 | `llmctl slash ls\|add\|rm` | Gestiona comandos `/` personalizados disponibles en Web UI, CLI y Telegram. |
 | `llmctl ssh ls\|close` | Inspecciona y cierra túneles o puentes SSH gestionados. |
