@@ -231,9 +231,14 @@ def _extract_docx_text(data: bytes, filename: str) -> str:
 def _extract_xlsx_text(data: bytes, filename: str) -> str:
     with _open_zip_safely(data, filename) as zf:
         names = set(zf.namelist())
+        remaining = MAX_ZIP_UNCOMPRESSED_BYTES
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(_read_zip_member_safely(zf, "xl/sharedStrings.xml", filename))  # noqa: S314
+            ss_raw = _read_zip_member_safely(
+                zf, "xl/sharedStrings.xml", filename, max_bytes=remaining
+            )
+            remaining -= len(ss_raw)
+            ss_root = ET.fromstring(ss_raw)  # noqa: S314
             for si in ss_root:
                 if _local_tag(si.tag) != "si":
                     continue
@@ -247,7 +252,9 @@ def _extract_xlsx_text(data: bytes, filename: str) -> str:
         )
         sections: list[str] = []
         for idx, sname in enumerate(sheet_names, start=1):
-            s_root = ET.fromstring(_read_zip_member_safely(zf, sname, filename))  # noqa: S314
+            s_raw = _read_zip_member_safely(zf, sname, filename, max_bytes=remaining)
+            remaining -= len(s_raw)
+            s_root = ET.fromstring(s_raw)  # noqa: S314
             rows_md: list[list[str]] = []
             for row in s_root.iter():
                 if _local_tag(row.tag) != "row":
@@ -292,9 +299,12 @@ def _extract_pptx_text(data: bytes, filename: str) -> str:
             [n for n in zf.namelist() if re.match(r"^ppt/slides/slide\d+\.xml$", n)],
             key=lambda s: int(re.findall(r"\d+", s)[-1]),
         )
+        remaining = MAX_ZIP_UNCOMPRESSED_BYTES
         parts: list[str] = []
         for idx, sname in enumerate(slides, start=1):
-            root = ET.fromstring(_read_zip_member_safely(zf, sname, filename))  # noqa: S314
+            s_raw = _read_zip_member_safely(zf, sname, filename, max_bytes=remaining)
+            remaining -= len(s_raw)
+            root = ET.fromstring(s_raw)  # noqa: S314
             texts = [el.text.strip() for el in root.iter() if _local_tag(el.tag) == "t" and el.text]
             body = "\n".join(t for t in texts if t)
             if body:
@@ -321,9 +331,12 @@ def _extract_epub_text(data: bytes, filename: str) -> str:
         html_entries = sorted(
             n for n in zf.namelist() if n.lower().endswith((".xhtml", ".html", ".htm"))
         )
+        remaining = MAX_ZIP_UNCOMPRESSED_BYTES
         parts: list[str] = []
         for entry in html_entries:
-            raw = _read_zip_member_safely(zf, entry, filename).decode("utf-8", errors="replace")
+            raw_bytes = _read_zip_member_safely(zf, entry, filename, max_bytes=remaining)
+            remaining -= len(raw_bytes)
+            raw = raw_bytes.decode("utf-8", errors="replace")
             _, text = extract_readable_html(raw, max_chars=25_000)
             if text:
                 parts.append(text)
@@ -447,18 +460,42 @@ def _scan_pdf_text_block(block: bytes) -> list[str]:
     return pieces
 
 
+_MAX_PDF_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+
+
+def _decompress_pdf_stream_bounded(raw_stream: bytes, max_bytes: int) -> bytes | None:
+    """Decompress a FlateDecode PDF stream without allowing unbounded memory expansion."""
+    if max_bytes <= 0:
+        return b""
+    for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+        try:
+            dobj = zlib.decompressobj(wbits)
+            out = dobj.decompress(raw_stream, max_bytes + 1)
+            if len(out) > max_bytes or dobj.unconsumed_tail:
+                raise AttachmentError(
+                    tr(
+                        "El PDF excede el límite seguro descomprimido ({mb} MB).",
+                        "PDF exceeds safe uncompressed limit ({mb} MB).",
+                        mb=max(1, _MAX_PDF_DECOMPRESSED_BYTES // (1024 * 1024)),
+                    )
+                )
+            return out
+        except zlib.error:
+            continue
+    return None
+
+
 def _extract_pdf_text_stdlib(data: bytes) -> str:
-    """Best-effort pure-Python PDF text extractor (zlib FlateDecode + linear BT..ET scanner)."""
+    """Best-effort pure-Python PDF text extractor (bounded zlib FlateDecode + BT..ET scanner)."""
     streams: list[bytes] = []
+    remaining = _MAX_PDF_DECOMPRESSED_BYTES
     for raw_stream in _iter_pdf_streams(data):
-        decompressed: bytes | None = None
-        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
-            try:
-                decompressed = zlib.decompress(raw_stream, wbits)
-                break
-            except zlib.error:
-                continue
-        streams.append(decompressed if decompressed is not None else raw_stream)
+        decompressed = _decompress_pdf_stream_bounded(raw_stream, remaining)
+        if decompressed is not None:
+            remaining -= len(decompressed)
+            streams.append(decompressed)
+        else:
+            streams.append(raw_stream)
 
     extracted_blocks: list[str] = []
     for stream in streams:
