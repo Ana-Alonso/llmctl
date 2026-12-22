@@ -7,10 +7,22 @@ import os
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 _LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _read_process_umask() -> int:
+    """Read current POSIX umask without mutating process-global state across threads."""
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("Umask:"):
+                return int(line.split(":", 1)[1].strip(), 8)
+    except (OSError, ValueError):
+        pass
+    return 0o022
 
 
 def path_lock(path: Path) -> threading.Lock:
@@ -20,7 +32,9 @@ def path_lock(path: Path) -> threading.Lock:
         lock = _PATH_LOCKS.get(key)
         if lock is None:
             if len(_PATH_LOCKS) > 2048:
-                _PATH_LOCKS.clear()
+                # Only prune idle locks; never evict a lock currently held by another thread.
+                for stale_k in [k for k, lk in _PATH_LOCKS.items() if not lk.locked()]:
+                    _PATH_LOCKS.pop(stale_k, None)
             lock = threading.Lock()
             _PATH_LOCKS[key] = lock
         return lock
@@ -49,9 +63,7 @@ def atomic_write_text(
                 target_mode = stat.S_IMODE(path.stat().st_mode)
             except OSError:
                 # Apply default readable permissions for new non-secret workspace files
-                cur_umask = os.umask(0o022)
-                os.umask(cur_umask)
-                target_mode = 0o666 & ~cur_umask
+                target_mode = 0o666 & ~_read_process_umask()
 
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{path.name}.",
@@ -68,7 +80,17 @@ def atomic_write_text(
                 fh.flush()
                 with contextlib.suppress(OSError):
                     os.fsync(fh.fileno())
-            os.replace(tmp_path, path)
+            if os.name == "nt":
+                for retry in range(5):
+                    try:
+                        os.replace(tmp_path, path)
+                        break
+                    except PermissionError:
+                        if retry == 4:
+                            raise
+                        time.sleep(0.01 * (retry + 1))
+            else:
+                os.replace(tmp_path, path)
             if target_mode is not None and os.name != "nt":
                 with contextlib.suppress(OSError):
                     os.chmod(path, target_mode)
