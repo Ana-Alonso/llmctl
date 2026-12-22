@@ -59,9 +59,6 @@ from llmctl.context_budget import (
     compute_context_budget,
     fit_messages_to_context,
     fit_tools_to_context,
-    max_tool_result_chars,
-    parse_ctx_overflow_error,
-    record_runtime_ctx_size,
     resolve_model_ctx_size,
 )
 from llmctl.context_paths import (
@@ -4444,11 +4441,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             requester=request_json,
                         )
 
+                    from llmctl.turn_engine import ContextOverflowController, clip_tool_result
+
                     round_content_parts: list[str] = []
                     tool_calls_acc: dict[int, dict[str, Any]] = {}
-                    include_tools_this_round = bool(mcp_tools and round_idx < max_rounds - 1)
+                    ctrl = ContextOverflowController(
+                        ctx_size=active_ctx_size,
+                        tools=mcp_tools,
+                        tools_enabled=bool(mcp_tools and round_idx < max_rounds - 1),
+                    )
 
-                    for ctx_retry in range(4):
+                    while True:
                         req_payload: dict[str, Any] = {
                             "model": infer_model,
                             "messages": messages,
@@ -4459,8 +4462,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         if reasoning_effort in VALID_REASONING_EFFORTS:
                             req_payload["reasoning_effort"] = reasoning_effort
                         # On the last round after tool loops, omit tools to force final answer
-                        if include_tools_this_round:
-                            req_payload["tools"] = mcp_tools
+                        if ctrl.tools_enabled and ctrl.tools:
+                            req_payload["tools"] = ctrl.tools
                             req_payload["tool_choice"] = "auto"
 
                         round_content_parts = []
@@ -4525,55 +4528,30 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                             return
                             break
                         except HttpError as ctx_exc:
-                            parsed_ovf = parse_ctx_overflow_error(str(ctx_exc))
-                            if (
-                                parsed_ovf is not None
-                                and ctx_retry < 3
-                                and not round_content_parts
-                                and not client_disconnected
-                            ):
-                                _req_tok, avail_ctx = parsed_ovf
-                                active_ctx_size = avail_ctx
-                                record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
-                                if ctx_retry == 0 and include_tools_this_round:
-                                    mcp_tools = fit_tools_to_context(
-                                        mcp_tools, avail_ctx, aggressive=True
-                                    )
-                                elif ctx_retry == 1 and include_tools_this_round:
-                                    mcp_tools = fit_tools_to_context(
-                                        mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
-                                    )
-                                elif ctx_retry >= 2:
-                                    include_tools_this_round = False
-                                target_ctx = (
-                                    avail_ctx
-                                    if ctx_retry == 0
-                                    else max(
-                                        1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65))
-                                    )
-                                )
-                                messages, _ = fit_messages_to_context(
-                                    infer_cfg,
+                            if not round_content_parts and not client_disconnected:
+                                recovered, messages = ctrl.recover(
+                                    str(ctx_exc),
+                                    config=infer_cfg,
                                     model=infer_model,
                                     messages=messages,
-                                    tools=mcp_tools if include_tools_this_round else None,
-                                    ctx_size=target_ctx,
                                     conv_id="" if ephemeral else conv_id,
-                                    force_compact=True,
-                                    on_progress=None,
                                     cancel_check=_is_client_gone,
                                     requester=request_json,
                                 )
-                                self._write_sse(
-                                    "status",
-                                    {
-                                        "text": (
-                                            f"Ajustando contexto automáticamente a {avail_ctx} "
-                                            "tokens para continuar la conversación..."
-                                        )
-                                    },
-                                )
-                                continue
+                                if recovered:
+                                    active_ctx_size = ctrl.ctx_size
+                                    mcp_tools = ctrl.tools
+                                    self._write_sse(
+                                        "status",
+                                        {
+                                            "text": (
+                                                "Ajustando contexto automáticamente a "
+                                                f"{active_ctx_size} tokens para continuar la "
+                                                "conversación..."
+                                            )
+                                        },
+                                    )
+                                    continue
                             raise
 
                     if client_disconnected:
@@ -4719,7 +4697,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 "role": "tool",
                                 "tool_call_id": tc_id,
                                 "name": fn_name,
-                                "content": tool_out[: max_tool_result_chars(active_ctx_size)],
+                                "content": clip_tool_result(tool_out, ctx_size=active_ctx_size),
                             }
                         )
 

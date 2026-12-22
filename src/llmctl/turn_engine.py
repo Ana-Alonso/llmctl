@@ -42,6 +42,8 @@ class ContextOverflowController:
         model: str,
         messages: list[dict[str, Any]],
         requester: Callable[..., Any],
+        conv_id: str = "",
+        cancel_check: Callable[[], bool] | None = None,
     ) -> tuple[bool, list[dict[str, Any]]]:
         """Attempt to recover from a context-overflow error.
 
@@ -82,7 +84,9 @@ class ContextOverflowController:
             messages=messages,
             tools=self.tools if self.tools_enabled else None,
             ctx_size=target_ctx,
+            conv_id=conv_id,
             force_compact=True,
+            cancel_check=cancel_check,
             requester=requester,
         )
         return True, fitted

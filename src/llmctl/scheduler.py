@@ -188,7 +188,6 @@ def _run_single_prompt_inference(
             from llmctl.context_budget import (
                 fit_messages_to_context,
                 fit_tools_to_context,
-                max_tool_result_chars,
                 resolve_model_ctx_size,
             )
             from llmctl.mcp_client import (
@@ -348,12 +347,13 @@ def _run_single_prompt_inference(
                                     tool_out = call_mcp_tool(srv_obj, real_tool, parsed_args)
                                 except McpError as exc:
                                     tool_out = f"Error MCP ({srv_obj.name}): {exc}"
-                        tool_cap = max_tool_result_chars(sched_ctx)
+                        from llmctl.turn_engine import clip_tool_result
+
                         sched_msgs.append(
                             {
                                 "role": "tool",
                                 "tool_call_id": tc_id,
-                                "content": str(tool_out)[:tool_cap],
+                                "content": clip_tool_result(str(tool_out), ctx_size=sched_ctx),
                             }
                         )
                     continue
