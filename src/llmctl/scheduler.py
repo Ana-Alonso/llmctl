@@ -25,6 +25,7 @@ from llmctl.notifications import dispatch_task_notifications
 from llmctl.presets import list_presets
 from llmctl.research import run_deep_research, strip_thinking_tags
 from llmctl.schedules_store import (
+    _SCHED_SCHEMA,
     DEFAULT_MAX_RUNS_PER_TASK,
     DEFAULT_SCHEDULER_CONCURRENCY,
     DEFAULT_SCHEDULER_DIRECT_LIMIT_CPU,
@@ -87,6 +88,7 @@ __all__ = [
     "SUGGESTED_TASK_TEMPLATES",
     "VALID_OFFLINE_POLICIES",
     "VALID_TASK_SCOPES",
+    "_SCHED_SCHEMA",
     "ScheduledRun",
     "ScheduledTask",
     "TaskSchedulerDaemon",
