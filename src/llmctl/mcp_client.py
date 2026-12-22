@@ -876,6 +876,19 @@ def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
     )
 
 
+def _same_http_origin(base_url: str, target_url: str) -> bool:
+    """Return True if *base_url* and *target_url* share the exact same scheme, host, and port."""
+    b = urllib.parse.urlparse(base_url)
+    t = urllib.parse.urlparse(target_url)
+    b_scheme = b.scheme.lower()
+    t_scheme = t.scheme.lower()
+    if b_scheme != t_scheme:
+        return False
+    b_port = b.port or (443 if b_scheme == "https" else 80)
+    t_port = t.port or (443 if t_scheme == "https" else 80)
+    return (b.hostname or "").lower() == (t.hostname or "").lower() and b_port == t_port
+
+
 def _http_sse_mcp_session(
     server: McpServerConfig,
     actions: list[tuple[str, dict[str, Any]]],
@@ -960,6 +973,13 @@ def _http_sse_mcp_session(
             err = stream_error[0] if stream_error else "No se recibió 'event: endpoint' en SSE."
             raise McpError(err)
         post_url = validate_http_url(urllib.parse.urljoin(url, endpoint_holder[0]))
+        if not _same_http_origin(url, post_url):
+            raise McpError(
+                tr(
+                    "El endpoint SSE MCP rechazado: origen distinto al servidor configurado.",
+                    "MCP SSE endpoint rejected: cross-origin URL not allowed.",
+                )
+            )
 
         def _send_and_wait(
             payload: dict[str, Any], *, expect_id: int | None = None

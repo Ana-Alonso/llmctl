@@ -891,6 +891,36 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             peer = str(self.client_address[0])
             return peer in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
+        def _verify_same_origin_csrf(self) -> bool:
+            """Reject cross-origin browser state-changing requests (CSRF defense)."""
+            raw_origin = (self.headers.get("Origin") or "").strip()
+            raw_referer = (self.headers.get("Referer") or "").strip()
+            source = raw_origin or raw_referer
+            if not source:
+                return True
+            if source.lower() == "null":
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "csrf_rejected", "message": "Origen cross-site rechazado."},
+                )
+                return False
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            if not host_hdr:
+                return True
+            parsed_src = urllib.parse.urlparse(source)
+            src_host = (parsed_src.hostname or "").lower()
+            src_port = parsed_src.port or (443 if parsed_src.scheme == "https" else 80)
+            parsed_host = urllib.parse.urlparse(f"{parsed_src.scheme or 'http'}://{host_hdr}")
+            exp_host = (parsed_host.hostname or "").lower()
+            exp_port = parsed_host.port or (443 if parsed_src.scheme == "https" else 80)
+            if src_host != exp_host or src_port != exp_port:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "csrf_rejected", "message": "Origen cross-site rechazado."},
+                )
+                return False
+            return True
+
         def _read_json_body(self) -> dict[str, Any] | None:
             try:
                 length = int(self.headers.get("Content-Length") or "0")
@@ -899,6 +929,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return None
             if length < 0 or length > MAX_HTTP_BODY_BYTES:
                 self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload too large"})
+                return None
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if length > 0 and ctype in {
+                "text/plain",
+                "application/x-www-form-urlencoded",
+                "multipart/form-data",
+            }:
+                self._send_json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {"error": "Expected Content-Type: application/json"},
+                )
                 return None
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
@@ -1044,6 +1085,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             path = parsed.path
             if state.proxy_enabled and is_llama_proxy_path(path):
                 self._proxy_to_upstream("PUT")
+                return
+            if not self._verify_same_origin_csrf():
                 return
             if not self._require_auth(path):
                 return
@@ -2371,6 +2414,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if state.proxy_enabled and is_llama_proxy_path(parsed.path):
                 self._proxy_to_upstream("DELETE")
                 return
+            if not self._verify_same_origin_csrf():
+                return
             if not self._require_auth(parsed.path):
                 return
             ucfg = self._user_config()
@@ -2615,6 +2660,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             path = parsed.path
             if state.proxy_enabled and is_llama_proxy_path(path):
                 self._proxy_to_upstream("POST")
+                return
+            if not self._verify_same_origin_csrf():
                 return
             body = self._read_json_body()
             if body is None:
