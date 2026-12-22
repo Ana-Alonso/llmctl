@@ -1570,6 +1570,7 @@ def synthesize_report(
                     payload=payload,
                     token=config.api_key,
                     timeout=300.0,
+                    cancel_check=(cancel_event.is_set if cancel_event is not None else None),
                 ):
                     if cancel_event is not None and cancel_event.is_set():
                         raise ResearchCancelledError("Investigación cancelada por el usuario.")
