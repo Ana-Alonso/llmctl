@@ -33,6 +33,10 @@ def unlink_sqlite_sidecars(db_path: Path) -> None:
         Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
 
+_REGISTRY_LOCK = threading.Lock()
+_REGISTERED_CACHES: dict[int, tuple[dict[SqliteCacheKey, Any], threading.Lock]] = {}
+
+
 def invalidate_sqlite_cache(
     cache: dict[SqliteCacheKey, T],
     lock: threading.Lock,
@@ -43,6 +47,20 @@ def invalidate_sqlite_cache(
     with lock:
         for k in [k for k in cache if k[0] == resolved]:
             cache.pop(k, None)
+
+
+def invalidate_all_sqlite_caches(db_path: Path | None = None) -> None:
+    """Invalidate cached init entries across all registered SQLite caches."""
+    with _REGISTRY_LOCK:
+        entries = list(_REGISTERED_CACHES.values())
+    resolved = str(db_path.resolve()) if db_path is not None else None
+    for cache, lock in entries:
+        with lock:
+            if resolved is None:
+                cache.clear()
+            else:
+                for k in [k for k in cache if k[0] == resolved]:
+                    cache.pop(k, None)
 
 
 _CACHE_MISS: Any = object()
@@ -58,6 +76,10 @@ def open_sqlite(
     timeout: float = 10.0,
 ) -> Generator[tuple[sqlite3.Connection, T], None, None]:
     """Open a SQLite DB with WAL, busy_timeout, secure_delete, 0600 perms, and cached init."""
+    cache_id = id(cache)
+    if cache_id not in _REGISTERED_CACHES:
+        with _REGISTRY_LOCK:
+            _REGISTERED_CACHES[cache_id] = (cache, lock)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     existed = db_path.exists()
     cache_key = sqlite_cache_key(db_path) if existed else None
