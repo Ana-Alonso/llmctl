@@ -165,6 +165,28 @@ def _open_zip_safely(data: bytes, filename: str) -> zipfile.ZipFile:
     return zf
 
 
+def _read_zip_member_safely(
+    zf: zipfile.ZipFile,
+    member: str,
+    filename: str,
+    *,
+    max_bytes: int = MAX_ZIP_UNCOMPRESSED_BYTES,
+) -> bytes:
+    """Read a ZIP member with an actual decompressed-byte cap (immune to forged headers)."""
+    with zf.open(member) as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise AttachmentError(
+            tr(
+                "Archivo '{name}' excede el límite seguro descomprimido ({mb} MB).",
+                "Archive '{name}' exceeds safe uncompressed limit ({mb} MB).",
+                name=filename,
+                mb=max_bytes // (1024 * 1024),
+            )
+        )
+    return raw
+
+
 def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
@@ -173,7 +195,7 @@ def _extract_docx_text(data: bytes, filename: str) -> str:
     with _open_zip_safely(data, filename) as zf:
         if "word/document.xml" not in zf.namelist():
             raise AttachmentError(f"word/document.xml no encontrado en {filename}")
-        xml_bytes = zf.read("word/document.xml")
+        xml_bytes = _read_zip_member_safely(zf, "word/document.xml", filename)
 
     root = ET.fromstring(xml_bytes)  # noqa: S314
     body = next((el for el in root.iter() if _local_tag(el.tag) == "body"), root)
@@ -211,7 +233,7 @@ def _extract_xlsx_text(data: bytes, filename: str) -> str:
         names = set(zf.namelist())
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))  # noqa: S314
+            ss_root = ET.fromstring(_read_zip_member_safely(zf, "xl/sharedStrings.xml", filename))  # noqa: S314
             for si in ss_root:
                 if _local_tag(si.tag) != "si":
                     continue
@@ -225,7 +247,7 @@ def _extract_xlsx_text(data: bytes, filename: str) -> str:
         )
         sections: list[str] = []
         for idx, sname in enumerate(sheet_names, start=1):
-            s_root = ET.fromstring(zf.read(sname))  # noqa: S314
+            s_root = ET.fromstring(_read_zip_member_safely(zf, sname, filename))  # noqa: S314
             rows_md: list[list[str]] = []
             for row in s_root.iter():
                 if _local_tag(row.tag) != "row":
@@ -272,7 +294,7 @@ def _extract_pptx_text(data: bytes, filename: str) -> str:
         )
         parts: list[str] = []
         for idx, sname in enumerate(slides, start=1):
-            root = ET.fromstring(zf.read(sname))  # noqa: S314
+            root = ET.fromstring(_read_zip_member_safely(zf, sname, filename))  # noqa: S314
             texts = [el.text.strip() for el in root.iter() if _local_tag(el.tag) == "t" and el.text]
             body = "\n".join(t for t in texts if t)
             if body:
@@ -284,7 +306,7 @@ def _extract_odf_text(data: bytes, filename: str) -> str:
     with _open_zip_safely(data, filename) as zf:
         if "content.xml" not in zf.namelist():
             raise AttachmentError(f"content.xml no encontrado en {filename}")
-        root = ET.fromstring(zf.read("content.xml"))  # noqa: S314
+        root = ET.fromstring(_read_zip_member_safely(zf, "content.xml", filename))  # noqa: S314
     lines: list[str] = []
     for el in root.iter():
         if _local_tag(el.tag) in {"p", "h"}:
@@ -301,7 +323,7 @@ def _extract_epub_text(data: bytes, filename: str) -> str:
         )
         parts: list[str] = []
         for entry in html_entries:
-            raw = zf.read(entry).decode("utf-8", errors="replace")
+            raw = _read_zip_member_safely(zf, entry, filename).decode("utf-8", errors="replace")
             _, text = extract_readable_html(raw, max_chars=25_000)
             if text:
                 parts.append(text)

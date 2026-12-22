@@ -502,18 +502,29 @@ def import_user_data_zip(
         "mcp_servers": 0,
         "shared_space_files": 0,
     }
+    max_uncompressed = MAX_IMPORT_ZIP_BYTES * 2
     total_uncompressed = 0
+    actual_bytes_read = 0
     with zf:
         for info in zf.infolist():
             total_uncompressed += max(0, int(info.file_size))
-            if total_uncompressed > MAX_IMPORT_ZIP_BYTES * 2:
+            if total_uncompressed > max_uncompressed:
                 raise ValueError("Contenido descomprimido demasiado grande (posible zip-bomb).")
 
         def _read_json(name: str) -> Any:
+            nonlocal actual_bytes_read
             if name not in zf.namelist():
                 return None
+            remaining = max_uncompressed - actual_bytes_read
+            if remaining <= 0:
+                raise ValueError("Contenido descomprimido demasiado grande (posible zip-bomb).")
+            with zf.open(name) as member_fh:
+                raw_bytes = member_fh.read(remaining + 1)
+            if len(raw_bytes) > remaining:
+                raise ValueError("Contenido descomprimido demasiado grande (posible zip-bomb).")
+            actual_bytes_read += len(raw_bytes)
             try:
-                return json.loads(zf.read(name).decode("utf-8"))
+                return json.loads(raw_bytes.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 return None
 
