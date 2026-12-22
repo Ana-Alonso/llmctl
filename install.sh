@@ -122,7 +122,7 @@ install_with_isolated_venv() {
     return 1
   fi
   if [[ "$MODE" == "editable" ]]; then
-    "$VENV_DIR/bin/pip" install --upgrade --no-build-isolation --editable "$TARGET"
+    "$VENV_DIR/bin/pip" install --upgrade --editable "$TARGET"
   else
     "$VENV_DIR/bin/pip" install --upgrade "$TARGET"
   fi

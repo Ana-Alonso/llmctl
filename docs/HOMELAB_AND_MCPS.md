@@ -16,11 +16,11 @@ El asistente te preguntará paso a paso:
 1. **IP de escucha** (`0.0.0.0` para tu LAN o la IP de tu interfaz Tailscale).
 2. **Dirección del servidor** (ej. `http://<ip-servidor>:8080` o tu host de Tailscale).
 3. **¿Activar inicio de sesión con contraseña?**
-   - **Sí**: crea un hash seguro `PBKDF2-HMAC-SHA256` en `config.toml` (`0600`), bloquea `/api/*` salvo sesión autenticada (`HttpOnly; SameSite=Strict`) y muestra una pantalla de login en la Web UI.
+   - **Sí**: crea un hash seguro `PBKDF2-HMAC-SHA256` en `config.toml` (`0600`), bloquea `/api/*` salvo sesión autenticada (`HttpOnly; SameSite=Strict`, añadiendo `; Secure` automáticamente tras proxy HTTPS `X-Forwarded-Proto: https`) y muestra una pantalla de login en la Web UI.
    - **No**: acceso directo sin contraseña (cómodo si solo lo expones dentro de una red privada como Tailscale o WireGuard).
 4. **¿Configurar acceso SSH?** Guarda el destino (`usuario@servidor`) para usar `llmctl tunnel`.
 
-> **Seguridad por defecto:** aunque la Web UI escuche en tu LAN/Tailscale, el binario interno `llama-server` permanece siempre protegido en `127.0.0.1` y la creación remota de MCPs `stdio` está bloqueada (`403`) salvo que actives explícitamente `--allow-remote-stdio`.
+> **Seguridad por defecto:** aunque la Web UI escuche en tu LAN/Tailscale, el binario interno `llama-server` permanece siempre protegido en `127.0.0.1` y la creación/importación de MCPs `stdio` exige rol `admin` y está bloqueada en remoto (`403`) salvo que actives explícitamente `--allow-remote-stdio`.
 
 ### Configuración no interactiva (scripts / Ansible)
 ```bash

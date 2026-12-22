@@ -58,6 +58,16 @@ build_deb() {
   sed "s/@VERSION@/${VERSION}/g" "$PKG_DIR/deb/DEBIAN/control" > "$stage/DEBIAN/control"
   cp -r "$REPO_DIR/src/llmctl" "$stage/usr/lib/python3/dist-packages/llmctl"
   find "$stage/usr/lib/python3/dist-packages/llmctl" -name "__pycache__" -type d -exec rm -rf {} +
+  local dist_info="$stage/usr/lib/python3/dist-packages/llmctl_cli-${VERSION}.dist-info"
+  mkdir -p "$dist_info"
+  cat > "$dist_info/METADATA" <<EOF
+Metadata-Version: 2.1
+Name: llmctl-cli
+Version: ${VERSION}
+Summary: Cross-platform CLI for llama-server router and GGUF models
+License: MIT
+Requires-Python: >=3.11
+EOF
 
   write_launcher "$stage/usr/bin/llmctl" "main"
   write_launcher "$stage/usr/bin/llmctl-hf" "main_add_compat"
