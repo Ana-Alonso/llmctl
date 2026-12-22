@@ -306,15 +306,17 @@ class NodeSyncDaemon:
         # Central server mode: refresh registered child nodes across ALL users & notify UI
         from llmctl.users import config_for_user, list_users
 
-        user_cfgs: list[AppConfig] = []
+        user_cfgs: list[tuple[str, AppConfig]] = []
         with contextlib.suppress(Exception):
-            user_cfgs = [config_for_user(self._config, u.id) for u in list_users(self._config)]
+            user_cfgs = [
+                (u.id, config_for_user(self._config, u.id)) for u in list_users(self._config)
+            ]
         if not user_cfgs:
-            user_cfgs = [self._config]
+            user_cfgs = [("default", self._config)]
 
         changed = False
         checked = 0
-        for ucfg in user_cfgs:
+        for uid, ucfg in user_cfgs:
             for node in load_nodes(ucfg):
                 if not node.enabled:
                     continue
@@ -322,8 +324,9 @@ class NodeSyncDaemon:
                 with contextlib.suppress(Exception):
                     refreshed = test_and_refresh_node(ucfg, node.id, timeout=2.0)
                     sig = (refreshed.last_status, tuple(refreshed.cached_models))
-                    if self._last_node_statuses.get(node.id) != sig:
-                        self._last_node_statuses[node.id] = sig
+                    status_key = f"{uid}:{node.id}"
+                    if self._last_node_statuses.get(status_key) != sig:
+                        self._last_node_statuses[status_key] = sig
                         changed = True
         if changed:
             self._bus.publish({"event": "nodes_updated", "source": "central_poll"})
