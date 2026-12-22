@@ -76,6 +76,8 @@ def open_sqlite(
                     meta: T = cur_meta
                 else:
                     conn.execute("PRAGMA journal_mode = WAL")
+                    conn.execute("PRAGMA synchronous = NORMAL")
+                    conn.execute("PRAGMA wal_autocheckpoint = 1000")
                     conn.execute("PRAGMA secure_delete = ON")
                     meta = init_fn(conn)
                     conn.commit()

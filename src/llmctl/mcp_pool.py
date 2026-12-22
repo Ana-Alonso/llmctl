@@ -79,7 +79,7 @@ class _PooledStdioSession:
         self.lock = threading.Lock()
         self.last_used = time.monotonic()
         self._next_id = 1
-        self._out_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._out_q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=256)
         self._stderr_lines: deque[str] = deque(maxlen=64)
         self._proc = subprocess.Popen(
             self._argv,
@@ -111,7 +111,13 @@ class _PooledStdioSession:
                 with contextlib.suppress(json.JSONDecodeError):
                     parsed = json.loads(line)
                     if isinstance(parsed, dict):
-                        self._out_q.put(parsed)
+                        try:
+                            self._out_q.put_nowait(parsed)
+                        except queue.Full:
+                            with contextlib.suppress(queue.Empty):
+                                self._out_q.get_nowait()
+                            with contextlib.suppress(queue.Full):
+                                self._out_q.put_nowait(parsed)
         except (OSError, ValueError):
             pass
         finally:
@@ -221,8 +227,9 @@ PoolKey = tuple[str, tuple[str, ...], tuple[tuple[str, str], ...]]
 class StdioMcpPool:
     """Thread-safe pool of warm Stdio MCP sessions with idle TTL eviction."""
 
-    def __init__(self, *, ttl_seconds: float = 120.0) -> None:
+    def __init__(self, *, ttl_seconds: float = 120.0, max_sessions: int = 16) -> None:
         self.ttl_seconds = max(5.0, float(ttl_seconds))
+        self.max_sessions = max(1, int(max_sessions))
         self._lock = threading.Lock()
         self._sessions: dict[PoolKey, _PooledStdioSession] = {}
         self._key_locks: dict[PoolKey, threading.Lock] = {}
@@ -348,9 +355,24 @@ class StdioMcpPool:
                         except Exception:
                             new_sess.close()
                             raise
+                        evicted_lru: list[_PooledStdioSession] = []
                         with self._lock:
+                            while len(self._sessions) >= self.max_sessions:
+                                idle_keys = [
+                                    (s.last_used, k)
+                                    for k, s in self._sessions.items()
+                                    if not s.lock.locked()
+                                ]
+                                if not idle_keys:
+                                    break
+                                idle_keys.sort(key=lambda item: item[0])
+                                old_key = idle_keys[0][1]
+                                evicted_lru.append(self._sessions.pop(old_key))
+                                self._key_locks.pop(old_key, None)
                             self._sessions[key] = new_sess
                             self._ensure_reaper_started()
+                        for old_s in evicted_lru:
+                            old_s.close()
                         sess = new_sess
 
             with sess.lock:

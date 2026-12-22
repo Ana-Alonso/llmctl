@@ -151,7 +151,7 @@
   aside, main { position: relative; z-index: 1; }
 
   /* Accessible keyboard focus rings */
-  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, [role="button"]:focus-visible, [tabindex]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -1038,7 +1038,8 @@
     white-space: nowrap; transition: color .18s ease, border-color .18s ease, background .18s ease;
   }
   .ctx-pill.warn { color: var(--warn); background: var(--warn-bg); border-color: rgba(251, 191, 36, 0.35); }
-  .chat-opts-pop { right: 24px; width: 320px; padding: 12px 14px; display: none; flex-direction: column; gap: 10px; }
+  .chat-opts-pop { right: 24px; width: 320px; max-width: calc(100vw - 24px); padding: 12px 14px; display: none; flex-direction: column; gap: 10px; }
+  .mem-add-grid { grid-template-columns: 1fr 160px auto; }
   .chat-opts-pop.open { display: flex; }
   .msg-att-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   .msg-att-thumb {
@@ -1852,7 +1853,7 @@
     .view-scroll { padding: 18px 14px 30px; }
     .msg.user { max-width: 90%; }
     .rigor-segmented { grid-template-columns: repeat(3, 1fr); }
-    .tools-popover, .models-popover { left: 12px; right: 12px; width: auto; max-width: none; }
+    .tools-popover, .models-popover, .chat-opts-pop { left: 12px; right: 12px; width: auto; max-width: none; }
     .md table { display: block; overflow-x: auto; white-space: nowrap; }
     .history-del { opacity: 0.75; }
     .msg-actions { opacity: 0.9; pointer-events: auto; transform: none; }
@@ -1864,7 +1865,7 @@
     .model-trigger { max-width: 155px; }
     .tool-pill span { font-size: 11.5px; }
     .view-head h1 { font-size: 22px; }
-    .form-grid, .conv-mgr-grid { grid-template-columns: 1fr; }
+    .form-grid, .conv-mgr-grid, .mem-add-grid { grid-template-columns: 1fr; }
     .toast-stack { left: 12px; right: 12px; bottom: 12px; }
     .central-deck-grid { grid-template-columns: 1fr; }
   }

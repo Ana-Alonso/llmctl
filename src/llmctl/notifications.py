@@ -556,14 +556,27 @@ def send_discord_notification(
 class NotificationBus:
     """Thread-safe in-memory SSE broadcaster for live browser push notifications."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_subscribers: int = 32) -> None:
+        self._max_subscribers = max(1, int(max_subscribers))
         self._lock = threading.Lock()
         self._subscribers: list[queue.Queue[dict[str, Any]]] = []
 
     def subscribe(self) -> queue.Queue[dict[str, Any]]:
         q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=64)
+        evicted: list[queue.Queue[dict[str, Any]]] = []
         with self._lock:
+            while len(self._subscribers) >= self._max_subscribers:
+                evicted.append(self._subscribers.pop(0))
             self._subscribers.append(q)
+        sentinel: dict[str, Any] = {"event": "__shutdown__"}
+        for old_q in evicted:
+            try:
+                old_q.put_nowait(sentinel)
+            except queue.Full:
+                with contextlib.suppress(queue.Empty):
+                    old_q.get_nowait()
+                with contextlib.suppress(queue.Full):
+                    old_q.put_nowait(sentinel)
         return q
 
     def unsubscribe(self, q: queue.Queue[dict[str, Any]]) -> None:

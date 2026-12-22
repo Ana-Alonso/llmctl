@@ -34,6 +34,15 @@ mkdir -p %{buildroot}%{_datadir}/fish/vendor_completions.d
 
 cp -r src/llmctl %{buildroot}%{python3_sitelib}/llmctl
 find %{buildroot}%{python3_sitelib}/llmctl -name "__pycache__" -type d -exec rm -rf {} +
+mkdir -p %{buildroot}%{python3_sitelib}/llmctl_cli-%{version}.dist-info
+cat > %{buildroot}%{python3_sitelib}/llmctl_cli-%{version}.dist-info/METADATA << 'EOF'
+Metadata-Version: 2.1
+Name: llmctl-cli
+Version: @VERSION@
+Summary: Cross-platform CLI for llama-server router and GGUF models
+License: MIT
+Requires-Python: >=3.11
+EOF
 
 cat > %{buildroot}%{_bindir}/llmctl << 'EOF'
 #!/usr/bin/env python3
@@ -75,6 +84,7 @@ install -m 0644 llmctl.fish %{buildroot}%{_datadir}/fish/vendor_completions.d/ll
 %{_bindir}/llmctl-hf
 %{_bindir}/llmctl-rm
 %{python3_sitelib}/llmctl
+%{python3_sitelib}/llmctl_cli-%{version}.dist-info
 %{_datadir}/zsh/site-functions/_llmctl
 %{_datadir}/bash-completion/completions/llmctl
 %{_datadir}/fish/vendor_completions.d/llmctl.fish

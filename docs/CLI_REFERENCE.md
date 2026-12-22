@@ -78,7 +78,7 @@
 | `llmctl rag stats\|reindex\|search` | Inspecciona, reconstruye (`--embed`) o consulta el índice RAG híbrido local (SQLite FTS5 + RRF). |
 | `llmctl project ls\|create\|show\|edit\|rm` | Gestiona proyectos aislados (con `--file` para cargar instrucciones desde archivo). |
 | `llmctl mcp ls\|catalog\|add\|add-path\|connect\|on\|off\|rm` | Gestiona conectores MCP (Stdio, múltiples rutas con `add-path`, HTTP o remoto vía `--ssh usuario@servidor`) e invócalos con `/<mcp>` en el chat. |
-| `llmctl schedule ls\|add\|edit\|run\|runs\|clear-runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas (cola agrupada por modelo y retención configurable `--max-runs`). |
+| `llmctl schedule ls\|add\|edit\|run\|runs\|clear-runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas (ámbito `--global` o `--user`, cola agrupada por modelo y retención configurable `--max-runs`). |
 | `llmctl notify show\|set\|test` | Configura y prueba avisos por Telegram o Discord. |
 | `llmctl service install\|uninstall\|info` | Gestiona el servicio del SO (`systemd`, `launchd` o proceso; `--web-proxy`). |
 | `llmctl profile list\|set\|use\|rm` | Gestiona perfiles locales y remotos (con API key). |
