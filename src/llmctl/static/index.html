@@ -46,7 +46,7 @@
   </div>
 
   <div class="sb-backdrop" id="sbBackdrop"></div>
-  <aside id="sidebar">
+  <aside id="sidebar" aria-label="Barra lateral de navegación">
     <div class="sb-top">
       <div class="brand">
         <span class="brand-mark">
@@ -173,7 +173,7 @@
       </button>
     </nav>
 
-    <nav class="sb-nav node-only-nav" id="nodeNav">
+    <nav class="sb-nav node-only-nav" id="nodeNav" aria-label="Navegación principal">
       <button class="nav-btn nav-btn-new active" id="navChat" data-view="chat">
         <span class="nav-btn-left">
           <span class="new-chat-icon"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
@@ -242,7 +242,7 @@
           <div class="collapsible-filter" id="convFilterWrap">
             <div class="search-wrap" style="margin-bottom:0;">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input class="search-box" id="convFilter" placeholder="Buscar por nombre o contenido (RAG)..." />
+              <input class="search-box" id="convFilter" aria-label="Buscar conversaciones por nombre o contenido" placeholder="Buscar por nombre o contenido (RAG)..." />
             </div>
           </div>
           <div class="history-list" id="convList"></div>
@@ -266,7 +266,7 @@
           <div class="collapsible-filter" id="reportFilterWrap">
             <div class="search-wrap" style="margin-bottom:0;">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input class="search-box" id="historyFilter" placeholder="Filtrar informes..." />
+              <input class="search-box" id="historyFilter" aria-label="Filtrar informes" placeholder="Filtrar informes..." />
             </div>
           </div>
           <div class="history-list" id="historyList"></div>
@@ -500,13 +500,13 @@
         </div>
         <div class="central-scope-bar" data-scope-ribbon></div>
         <div class="card">
-          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 220px auto;align-items:end;">
+          <div class="form-grid conv-mgr-grid" style="margin-top:0;align-items:end;">
             <div class="field">
-              <label>Buscar conversación</label>
+              <label for="convMgrSearch">Buscar conversación</label>
               <input class="clean-input" id="convMgrSearch" placeholder="Buscar por título o contenido..." />
             </div>
             <div class="field">
-              <label>Filtrar por proyecto</label>
+              <label for="convMgrProjectFilter">Filtrar por proyecto</label>
               <select class="clean-select" id="convMgrProjectFilter">
                 <option value="all">Todos los proyectos</option>
                 <option value="none">Sin proyecto</option>
@@ -693,7 +693,7 @@
                 <button type="button" data-depth="standard" class="active">Standard</button>
                 <button type="button" data-depth="deep">Deep</button>
               </div>
-              <select class="clean-select" id="providerSelect" title="Motor de búsqueda">
+              <select class="clean-select" id="providerSelect" title="Motor de búsqueda" aria-label="Motor de búsqueda">
                 <option value="duckduckgo">DuckDuckGo</option>
                 <option value="searxng">SearXNG</option>
                 <option value="brave">Brave Search</option>
@@ -773,12 +773,12 @@
             </div>
           </div>
           <div class="field">
-            <label style="display:flex;justify-content:space-between;"><span>Temperatura</span><span id="chatTempVal" style="font-family:var(--font-mono);">Por defecto</span></label>
+            <label for="chatTempRange" style="display:flex;justify-content:space-between;"><span>Temperatura</span><span id="chatTempVal" style="font-family:var(--font-mono);">Por defecto</span></label>
             <input type="range" id="chatTempRange" min="0" max="1.5" step="0.05" value="0.7" />
             <label class="chk-label" style="margin-top:2px;"><input type="checkbox" id="chatTempCustomChk" /><span>Usar temperatura personalizada</span></label>
           </div>
           <div class="field">
-            <label>Instrucciones rápidas de sesión (System prompt)</label>
+            <label for="chatSysPromptInput">Instrucciones rápidas de sesión (System prompt)</label>
             <textarea class="clean-textarea" id="chatSysPromptInput" rows="3" placeholder="ej: Sé conciso, responde con ejemplos en Python..."></textarea>
           </div>
         </div>
@@ -786,30 +786,30 @@
         <div class="popover slash-popover" id="atMenu"></div>
 
         <div class="composer" id="composer">
-          <input type="file" id="fileInput" multiple style="display:none" />
-          <input type="file" id="folderInput" webkitdirectory directory multiple style="display:none" />
-          <textarea id="promptInput" rows="1" placeholder="Escribe un mensaje... Usa @ para adjuntar archivos/carpetas (locales o servidor) y / para MCPs o /learn"></textarea>
+          <input type="file" id="fileInput" aria-label="Adjuntar archivos" multiple style="display:none" />
+          <input type="file" id="folderInput" aria-label="Adjuntar carpeta" webkitdirectory directory multiple style="display:none" />
+          <textarea id="promptInput" aria-label="Mensaje para el asistente" rows="1" placeholder="Escribe un mensaje... Usa @ para adjuntar archivos/carpetas (locales o servidor) y / para MCPs o /learn"></textarea>
           <div class="composer-toolbar">
             <div class="toolbar-left">
-              <button class="tool-pill icon-only" id="plusBtn" title="Herramientas">
+              <button type="button" class="tool-pill icon-only" id="plusBtn" title="Herramientas" aria-label="Herramientas">
                 <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
               </button>
-              <button class="tool-pill" id="drQuickBtn" title="Activar Deep Research">
+              <button type="button" class="tool-pill" id="drQuickBtn" title="Activar Deep Research">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
                 <span>Deep Research</span>
               </button>
-              <button class="tool-pill" id="drOptsToggleBtn" title="Mostrar u ocultar baremo y opciones" style="display:none;">
+              <button type="button" class="tool-pill" id="drOptsToggleBtn" title="Mostrar u ocultar baremo y opciones" style="display:none;">
                 <span id="drOptsSummary">Rigor 3/5 · Standard</span>
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
               </button>
-              <button class="tool-pill icon-only" id="attachQuickBtn" title="Adjuntar archivos o imágenes">
+              <button type="button" class="tool-pill icon-only" id="attachQuickBtn" title="Adjuntar archivos o imágenes" aria-label="Adjuntar archivos o imágenes">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
               </button>
-              <button class="tool-pill" id="reasoningQuickBtn" title="Nivel de razonamiento (Auto / Bajo / Medio / Alto)">
+              <button type="button" class="tool-pill" id="reasoningQuickBtn" title="Nivel de razonamiento (Auto / Bajo / Medio / Alto)">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.7-3.3 5.9L15 17H9l-.7-2.1A7 7 0 0 1 12 2z"/><path d="M9 21h6"/></svg>
                 <span id="reasoningQuickLabel">Razonamiento: Auto</span>
               </button>
-              <button class="tool-pill icon-only" id="chatOptsBtn" title="Razonamiento, temperatura e instrucciones de sesión">
+              <button type="button" class="tool-pill icon-only" id="chatOptsBtn" title="Razonamiento, temperatura e instrucciones de sesión" aria-label="Opciones de chat">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
               </button>
             </div>
@@ -820,7 +820,7 @@
                 <span class="lbl" id="activeModelLabel">Seleccionar modelo</span>
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
               </button>
-              <button class="send-btn" id="sendBtn" title="Enviar">
+              <button type="button" class="send-btn" id="sendBtn" title="Enviar" aria-label="Enviar mensaje">
                 <svg class="ic" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
               </button>
             </div>
