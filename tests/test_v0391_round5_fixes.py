@@ -157,10 +157,10 @@ def test_deep_research_cancel_event_and_http_cancel_endpoint(tmp_path: Path) -> 
 
         with (
             mock.patch(
-                "llmctl.web_ui.ensure_deep_research_eligible",
+                "llmctl.web_handlers_domains.ensure_deep_research_eligible",
                 return_value=(mock.Mock(ctx_size=32768), []),
             ),
-            mock.patch("llmctl.web_ui.run_deep_research", side_effect=_slow_research),
+            mock.patch("llmctl.web_handlers_domains.run_deep_research", side_effect=_slow_research),
         ):
             st, data = _http_json(
                 f"{base}/api/research/start",

@@ -347,9 +347,9 @@ def test_research_plan_simplifies_context_overflow_error(tmp_path: Path) -> None
     )
     try:
         with (
-            patch("llmctl.web_ui.ensure_deep_research_eligible"),
+            patch("llmctl.web_handlers_domains.ensure_deep_research_eligible"),
             patch(
-                "llmctl.web_ui.generate_research_plan",
+                "llmctl.web_handlers_domains.generate_research_plan",
                 side_effect=HttpError(raw_err, url="http://127.0.0.1:18080/v1/chat/completions"),
             ),
         ):
