@@ -2,6 +2,41 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.43.0] - 2026-12-22
+
+### Security
+- **RBAC, CSRF, SSRF & ZIP Bomb Hardening (#142, #144)**:
+  - Enforced `_require_admin()` on MCP `stdio` creation/update, `/api/update/apply` (all scopes), and all previously fail-open admin endpoints; rejected `X-Forwarded-For` loopback spoofing.
+  - Added same-origin CSRF (`Origin`/`Referer`) and strict `Content-Type: application/json` enforcement on mutating Web UI API endpoints.
+  - Enforced same-origin and SSRF validation on MCP HTTP+SSE `event: endpoint` callbacks and blocked cross-origin redirects carrying secrets.
+  - Bounded actual decompressed bytes read in `privacy.py` and `attachments.py` ZIP/Office/EPUB readers (immune to forged `info.file_size` headers).
+  - Added `; Secure` cookie flag under HTTPS (`X-Forwarded-Proto: https`) and revoked prior sessions on re-login and password changes.
+
+### Added
+- **Acyclic 0-SCC Module Architecture & Shared SQLite Store (#146, #150)**:
+  - Consolidated shared SQLite WAL/PRAGMA/`0600`/init-cache lifecycle into `sqlite_store.py` with stable `(path, inode)` cache keys.
+  - Broke the 14-module deferred-import SCC into **0 SCCs** across all 74 Python modules by extracting `rag_indexer.py`, `node_sync.py`, and `schedules_store.py` (with automated Tarjan 0-SCC regression test).
+  - Extracted `WebAuthAndHttpMixin` (`web_handlers_auth.py`), `WebDomainHandlersMixin` (`web_handlers_domains.py`), `static/js/markdown_renderer.js`, and `static/js/a11y_helpers.js`.
+- **CI/CD Hardening, Python 3.14 Full Parity & Expanded JS Tests (#148)**:
+  - Pinned all GitHub Actions across `.github/workflows/*.yml` to immutable 40-char commit SHAs and pinned RPM container builds to `fedora:42`.
+  - Added Python `3.14` to macOS and Windows CI matrices (full 3.11–3.14 parity across Linux, macOS, and Windows).
+  - Expanded zero-dependency Node.js SPA test suite (`tests/js/spa_markdown_and_console.test.mjs`) to 11 tests covering `renderMarkdown`, `capChipsHtml`, and `central_console.js`.
+
+### Changed
+- **Scalability & Full `turn_engine.py` Adoption (#146)**:
+  - Migrated all remaining context-overflow recovery loops and tool-output clipping sites (`web_ui.py`, `telegram_bot.py`, `chat.py`, `scheduler.py`, `research.py`) to `ContextOverflowController` and `clip_tool_result`.
+  - Wired `compute_entity_fingerprints()` / `diff_entity_fingerprints()` into `/api/nodes/register` and `sync_node_with_central()` for incremental entity-scoped sync.
+  - Skipped `StateWatcherDaemon` disk/`rglob` polling when no SSE subscribers are connected, and bounded `_LlmctlWebServer` concurrency with a worker semaphore (`503` under saturation).
+- **Documentation Sync (#148)**: Synced `README.md`, `README.es.md`, `docs/GETTING_STARTED.md`, `docs/CLI_REFERENCE.md`, and `docs/PRIVACY_AND_DATA.md`.
+
+### Fixed
+- **Concurrency, Auto-Update, Runtime & Installer Parity (#142, #144)**:
+  - Preserved `update_requested` / `target_version` in `register_node_with_central()` so child-node auto-updates trigger reliably.
+  - Hardened `StdioMcpPool` (skip evicting in-flight sessions, release pool lock during `Popen`/`initialize`, no double-retry on JSON-RPC application errors, `join()` reader threads before closing pipes, background idle reaper, pool invalidation on `clear`/`toggle`/`add_mcp_paths`).
+  - Hardened `fs_atomic.py` (never clear held path locks, avoid mutating process `umask`, retry transient Windows `PermissionError` on `os.replace()`).
+  - Fixed `turn_engine.py` low-`avail_ctx` cap, `live_sync.py` schedule `-wal` watching, `service/process.py` atomic `0600` PID / `DYLD_LIBRARY_PATH` / orphan cleanup, `service/launchd.py` error status, `updater.py` `pip uninstall` detection, `tombstones.py` dedicated lock, `install.ps1` venv `PATH` persistence, and eliminated SQLite `ResourceWarning`s in tests.
+- **WCAG 2.2 Accessibility (#144)**: Added `aria-label` / `<label for>` on static and dynamic controls/icon buttons, keyboard activation on interactive cards/links, `Escape` dismissal for popovers and mobile drawer, improved `--muted` contrast (`>5.4:1`), `prefers-reduced-motion`, and responsive `#conversationsView` reflow.
+
 ## [0.42.0] - 2026-12-21
 
 ### Security
