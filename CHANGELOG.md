@@ -2,6 +2,25 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.43.1] - 2026-12-22
+
+### Security
+- **Stdio MCP Import RBAC, PDF/ZIP Decompression Bounds, CSRF & Redirect Hardening (#154)**:
+  - Required admin role, non-`node_token` auth, and loopback (or explicit `homelab_allow_remote_stdio_mcp`) before importing `stdio` MCP servers in `/api/privacy/import` and `/api/nodes/sync/bundle`.
+  - Required `_require_admin()` on `POST /api/skills` (`action="import"`), enforced `_verify_same_origin_csrf()` before upstream proxy mutations (`PUT`/`DELETE`/`POST`), and caught malformed port `ValueError` cleanly as `403`.
+  - Bounded PDF `zlib` stream decompression (`_decompress_pdf_stream_bounded`, 16 MB cumulative cap) and enforced cumulative ZIP byte limits across `.xlsx`, `.pptx`, and `.epub` in `attachments.py`.
+  - Added `_StripCrossOriginAuthRedirectHandler` and `safe_urlopen()` in `http_client.py` to strip `Authorization`, `Cookie`, `Proxy-Authorization`, and `X-Api-Key` on cross-origin 3xx redirects.
+
+### Fixed
+- **Concurrency, Runtime & Packaging (#154, #156)**:
+  - Fixed lock-free `KeyError` race in `sqlite_store.py`, released `StdioMcpPool._lock` before blocking `sess.close()`, and prevented double-retrying timed-out MCP tool calls.
+  - Fixed `LaunchdBackend.start()` (`kickstart` when `web_proxy=False`), `restart()` (install/start newly enabled `llmctl-web`), and `build_plist_dict()` (`DYLD_LIBRARY_PATH` for `.dylib` libs).
+  - Scoped `NodeSyncDaemon._last_node_statuses` by `user_id:node.id`, recorded source deletion tombstones in `reassign_scheduled_task()`, and fixed timing flakiness in `test_v039_round7_fixes.py`.
+  - Emitted `llmctl_cli-<version>.dist-info/METADATA` in `.deb` (`packaging/build.sh`) and `.rpm` (`packaging/rpm/llmctl.spec`), fixed `install.sh --link` in fresh venvs, and removed the duplicate Python 3.14 classifier in `pyproject.toml`.
+- **Scalability & WCAG 2.2 Polish (#156)**:
+  - Bounded `_ResearchJob.history_events` (with cursor `dropped_events`), `WebUIState._sessions` (LRU `1024`), `NotificationBus` (`max_subscribers=32`), `LoginRateLimiter` (`max_keys=2048`), `StdioMcpPool` (`max_sessions=16`, `_out_q(maxsize=256)`), and enabled `PRAGMA synchronous = NORMAL` + `wal_autocheckpoint = 1000` in `sqlite_store.py`.
+  - Added `aria-label` on remaining inputs, toggle switches, and icon buttons, `role="listbox"` on `#slashMenu`/`#atMenu`, keyboard-activatable `toast-rich` with hover/focus pause, `[role="button"]:focus-visible`, `<h2>` on `#uiModalTitle`, 320px reflow fixes, and expanded Node.js tests (`tests/js/spa_a11y_and_dates.test.mjs`, 13/13 passing).
+
 ## [0.43.0] - 2026-12-22
 
 ### Security
