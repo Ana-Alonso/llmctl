@@ -21,6 +21,9 @@ Puedes ver las rutas exactas y el tamaño real en disco en cualquier momento des
 | `mcps.json` | Servidores MCP configurados (Stdio, Streamable HTTP y HTTP+SSE) y caché de sus herramientas. | `0600` |
 | `users.json` | Perfiles multiusuario, roles (`admin`/`member`), hashes de contraseña PBKDF2-SHA256 y tokens revocables por nodo. | `0600` |
 | `notifications.json` | Configuración de avisos de navegador, Telegram y Discord. | `0600` |
+| `clock.json` | Zona horaria y ajuste opcional del reloj usado por el scheduler y el contexto temporal. | `0600` |
+| `rag_config.json` | Preferencias del índice RAG local (modelo de embeddings opcional y activación). | `0600` |
+| `central_global_schedules.json` | Instantánea de tareas globales sincronizadas desde el servidor central hacia nodos hijos. | `0600` |
 | `config.toml` y `models.ini` | Configuración de `llmctl`, modo Homelab y presets de modelos. | `0600` |
 
 ---
