@@ -791,6 +791,12 @@ def clear_mcp_servers(config: AppConfig) -> int:
     path = mcp_config_path(config)
     if path.is_file():
         path.unlink(missing_ok=True)
+    with contextlib.suppress(Exception):
+        from llmctl.mcp_pool import get_stdio_mcp_pool
+
+        pool = get_stdio_mcp_pool()
+        for srv in servers:
+            pool.invalidate_server(srv.id)
     return count
 
 
@@ -800,6 +806,10 @@ def toggle_mcp_server(config: AppConfig, server_id: str, enabled: bool) -> McpSe
         if srv.id == server_id:
             srv.enabled = bool(enabled)
             _save_all_mcp_servers(config, servers)
+            with contextlib.suppress(Exception):
+                from llmctl.mcp_pool import get_stdio_mcp_pool
+
+                get_stdio_mcp_pool().invalidate_server(server_id)
             return srv
     return None
 
@@ -840,6 +850,10 @@ def add_mcp_paths(
                     srv.args.append(p)
                     existing.add(p)
             _save_all_mcp_servers(config, servers)
+            with contextlib.suppress(Exception):
+                from llmctl.mcp_pool import get_stdio_mcp_pool
+
+                get_stdio_mcp_pool().invalidate_server(server_id)
             return srv
     return None
 
@@ -1306,10 +1320,6 @@ def _stdio_mcp_session(
             pass
         reader_thread.join(timeout=0.5)
         stderr_thread.join(timeout=0.5)
-        with contextlib.suppress(OSError):
-            proc.stdout.close()
-        with contextlib.suppress(OSError):
-            proc.stderr.close()
         with contextlib.suppress(OSError):
             proc.stdout.close()
         with contextlib.suppress(OSError):
