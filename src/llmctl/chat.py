@@ -32,9 +32,6 @@ from llmctl.config import AppConfig, parse_rigor_level
 from llmctl.context_budget import (
     fit_messages_to_context,
     fit_tools_to_context,
-    max_tool_result_chars,
-    parse_ctx_overflow_error,
-    record_runtime_ctx_size,
 )
 from llmctl.context_paths import (
     extract_at_path_tokens,
@@ -846,16 +843,20 @@ def _send_turn(
                         tool_out = call_mcp_tool(srv_obj, real_name, parsed_args)
                     except McpError as mexc:
                         tool_out = json.dumps({"error": str(mexc)})
+            from llmctl.turn_engine import clip_tool_result
+
             fitted_messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": tc_id,
                     "name": fn_name,
-                    "content": tool_out[: max_tool_result_chars(chat_ctx)],
+                    "content": clip_tool_result(tool_out, ctx_size=chat_ctx),
                 }
             )
 
     if not use_stream:
+        from llmctl.turn_engine import ContextOverflowController
+
         for round_idx in range(max_rounds):
             payload: dict[str, Any] = {
                 "model": infer_alias,
@@ -864,8 +865,12 @@ def _send_turn(
                 "stream": False,
             }
             data: Any = None
-            include_tools_ns = bool(mcp_tools and round_idx < max_rounds - 1)
-            for ctx_retry in range(4):
+            ctrl_ns = ContextOverflowController(
+                ctx_size=chat_ctx,
+                tools=mcp_tools,
+                tools_enabled=bool(mcp_tools and round_idx < max_rounds - 1),
+            )
+            while True:
                 payload = {
                     "model": infer_alias,
                     "messages": fitted_messages,
@@ -876,8 +881,8 @@ def _send_turn(
                     payload["max_tokens"] = max_tokens
                 if reasoning_effort in VALID_REASONING_EFFORTS:
                     payload["reasoning_effort"] = reasoning_effort
-                if include_tools_ns and mcp_tools:
-                    payload["tools"] = mcp_tools
+                if ctrl_ns.tools_enabled and ctrl_ns.tools:
+                    payload["tools"] = ctrl_ns.tools
                     payload["tool_choice"] = "auto"
                 try:
                     data = request_json(
@@ -889,33 +894,16 @@ def _send_turn(
                     )
                     break
                 except HttpError as exc:
-                    ovf = parse_ctx_overflow_error(str(exc))
-                    if ovf is not None and ctx_retry < 3:
-                        _req_t, avail_ctx = ovf
-                        chat_ctx = avail_ctx
-                        record_runtime_ctx_size(infer_cfg.api_root, infer_alias, avail_ctx)
-                        if ctx_retry == 0 and include_tools_ns:
-                            mcp_tools = fit_tools_to_context(mcp_tools, avail_ctx, aggressive=True)
-                        elif ctx_retry == 1 and include_tools_ns:
-                            mcp_tools = fit_tools_to_context(
-                                mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
-                            )
-                        elif ctx_retry >= 2:
-                            include_tools_ns = False
-                        target_ctx = (
-                            avail_ctx
-                            if ctx_retry == 0
-                            else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
-                        )
-                        fitted_messages, _ = fit_messages_to_context(
-                            infer_cfg,
-                            model=infer_alias,
-                            messages=fitted_messages,
-                            tools=mcp_tools if include_tools_ns else None,
-                            ctx_size=target_ctx,
-                            force_compact=True,
-                            requester=request_json,
-                        )
+                    recovered, fitted_messages = ctrl_ns.recover(
+                        str(exc),
+                        config=infer_cfg,
+                        model=infer_alias,
+                        messages=fitted_messages,
+                        requester=request_json,
+                    )
+                    if recovered:
+                        chat_ctx = ctrl_ns.ctx_size
+                        mcp_tools = ctrl_ns.tools
                         continue
                     console.error(simplify_error_message(str(exc)))
                     hint = diagnose_error(str(exc))

@@ -7,8 +7,8 @@ from typing import Any
 
 from llmctl import __version__
 from llmctl.config import AppConfig
+from llmctl.node_sync import collect_central_nodes_overview
 from llmctl.nodes import (
-    collect_central_nodes_overview,
     is_heartbeat_fresh,
     load_node_link,
     load_nodes,

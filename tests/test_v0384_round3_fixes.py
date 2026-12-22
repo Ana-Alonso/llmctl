@@ -24,12 +24,12 @@ from llmctl.history import (
     list_project_files,
     list_web_conversations,
 )
+from llmctl.node_sync import transfer_node_data_to_central
 from llmctl.nodes import (
     InferenceNode,
     NodeLinkConfig,
     save_node,
     save_node_link,
-    transfer_node_data_to_central,
 )
 from llmctl.skills import install_skill_from_github, list_skills
 from llmctl.ui import Console

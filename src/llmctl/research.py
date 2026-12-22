@@ -352,15 +352,16 @@ def _chat_completion(
     tools: list[dict[str, Any]] | None = None,
     timeout: float = 300.0,
 ) -> dict[str, Any]:
-    from llmctl.context_budget import (
-        fit_messages_to_context,
-        parse_ctx_overflow_error,
-        record_runtime_ctx_size,
-    )
+    from llmctl.turn_engine import ContextOverflowController
 
     work_msgs = [dict(m) for m in messages]
-    include_tools = bool(tools)
-    for ctx_retry in range(3):
+    ctrl = ContextOverflowController(
+        ctx_size=0,
+        tools=list(tools or []),
+        tools_enabled=bool(tools),
+        max_retries=2,
+    )
+    while True:
         payload: dict[str, Any] = {
             "model": alias,
             "messages": work_msgs,
@@ -369,8 +370,8 @@ def _chat_completion(
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        if include_tools and tools:
-            payload["tools"] = tools
+        if ctrl.tools_enabled and ctrl.tools:
+            payload["tools"] = ctrl.tools
             payload["tool_choice"] = "auto"
         try:
             data = request_json(
@@ -382,25 +383,16 @@ def _chat_completion(
             )
             return data if isinstance(data, dict) else {}
         except HttpError as exc:
-            ovf = parse_ctx_overflow_error(str(exc))
-            if ovf is not None and ctx_retry < 2:
-                _req_t, avail_ctx = ovf
-                record_runtime_ctx_size(config.api_root, alias, avail_ctx)
-                if ctx_retry >= 1:
-                    include_tools = False
-                target_ctx = avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
-                work_msgs, _ = fit_messages_to_context(
-                    config,
-                    model=alias,
-                    messages=work_msgs,
-                    tools=tools if include_tools else None,
-                    ctx_size=target_ctx,
-                    force_compact=True,
-                    requester=request_json,
-                )
+            recovered, work_msgs = ctrl.recover(
+                str(exc),
+                config=config,
+                model=alias,
+                messages=work_msgs,
+                requester=request_json,
+            )
+            if recovered:
                 continue
             raise
-    return {}
 
 
 def _extract_choice_message(data: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
@@ -1555,15 +1547,14 @@ def synthesize_report(
             on_token(content)
         draft = content
     else:
-        from llmctl.context_budget import (
-            fit_messages_to_context,
-            parse_ctx_overflow_error,
-            record_runtime_ctx_size,
-        )
+        from llmctl.turn_engine import ContextOverflowController
 
         content_parts: list[str] = []
         synth_msgs = [dict(m) for m in messages]
-        for ctx_retry in range(3):
+        synth_ctrl = ContextOverflowController(
+            ctx_size=0, tools=[], tools_enabled=False, max_retries=2
+        )
+        while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise ResearchCancelledError("Investigación cancelada por el usuario.")
             content_parts = []
@@ -1600,20 +1591,16 @@ def synthesize_report(
             except HttpError as exc:
                 if cancel_event is not None and cancel_event.is_set():
                     raise ResearchCancelledError("Investigación cancelada por el usuario.") from exc
-                ovf = parse_ctx_overflow_error(str(exc))
-                if ovf is not None and ctx_retry < 2 and not content_parts:
-                    _req_t, avail_ctx = ovf
-                    record_runtime_ctx_size(config.api_root, alias, avail_ctx)
-                    target_ctx = avail_ctx if ctx_retry == 0 else max(1024, int(avail_ctx * 0.75))
-                    synth_msgs, _ = fit_messages_to_context(
-                        config,
+                if not content_parts:
+                    recovered, synth_msgs = synth_ctrl.recover(
+                        str(exc),
+                        config=config,
                         model=alias,
                         messages=synth_msgs,
-                        ctx_size=target_ctx,
-                        force_compact=True,
                         requester=request_json,
                     )
-                    continue
+                    if recovered:
+                        continue
                 raise
         draft = "".join(content_parts)
 

@@ -16,6 +16,7 @@ from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.i18n import tr
+from llmctl.sqlite_store import invalidate_sqlite_cache, open_sqlite, unlink_sqlite_sidecars
 from llmctl.ui import Console
 
 _SCHEMA = """
@@ -242,68 +243,30 @@ def history_enabled() -> bool:
 
 
 _INIT_HISTORY_LOCK = threading.Lock()
-_INIT_HISTORY_DBS: set[tuple[str, int, int]] = set()
-
-
-def _sqlite_cache_key(db_path: Path) -> tuple[str, int, int] | None:
-    try:
-        st = db_path.stat()
-    except OSError:
-        return None
-    if st.st_size <= 0:
-        return None
-    return (str(db_path.resolve()), int(st.st_ino), int(st.st_ctime_ns))
+_INIT_HISTORY_DBS: dict[tuple[str, int], None] = {}
 
 
 def _unlink_sqlite_sidecars(db_path: Path) -> None:
-    for suffix in ("-wal", "-shm"):
-        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+    unlink_sqlite_sidecars(db_path)
+
+
+def _init_history_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
+    # Idempotent migration for existing history.db files missing project_id
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(web_conversations)").fetchall()}
+    if "project_id" not in cols:
+        conn.execute("ALTER TABLE web_conversations ADD COLUMN project_id TEXT NOT NULL DEFAULT ''")
 
 
 @contextlib.contextmanager
 def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    existed = db_path.exists()
-    cache_key = _sqlite_cache_key(db_path) if existed else None
-    needs_init = cache_key is None or cache_key not in _INIT_HISTORY_DBS
-    conn = sqlite3.connect(str(db_path), timeout=10.0)
-    try:
-        conn.execute("PRAGMA busy_timeout = 10000")
-        if needs_init:
-            with _INIT_HISTORY_LOCK:
-                cur_key = _sqlite_cache_key(db_path) if db_path.exists() else None
-                if cur_key is None or cur_key not in _INIT_HISTORY_DBS:
-                    conn.execute("PRAGMA journal_mode = WAL")
-                    conn.execute("PRAGMA secure_delete = ON")
-                    conn.executescript(_SCHEMA)
-                    # Idempotent migration for existing history.db files missing project_id
-                    cols = {
-                        str(r[1])
-                        for r in conn.execute("PRAGMA table_info(web_conversations)").fetchall()
-                    }
-                    if "project_id" not in cols:
-                        conn.execute(
-                            "ALTER TABLE web_conversations "
-                            "ADD COLUMN project_id TEXT NOT NULL DEFAULT ''"
-                        )
-                    conn.commit()
-                    if not existed and os.name != "nt":
-                        with contextlib.suppress(OSError):
-                            os.chmod(db_path, 0o600)
-                    new_key = _sqlite_cache_key(db_path)
-                    if new_key is not None:
-                        _INIT_HISTORY_DBS.add(new_key)
-        else:
-            conn.execute("PRAGMA secure_delete = ON")
+    with open_sqlite(
+        db_path,
+        init_fn=_init_history_db,
+        cache=_INIT_HISTORY_DBS,
+        lock=_INIT_HISTORY_LOCK,
+    ) as (conn, _meta):
         yield conn
-        if conn.in_transaction:
-            conn.commit()
-    except Exception:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def _utc_now() -> str:
@@ -1720,9 +1683,7 @@ def clear_history(config: AppConfig) -> bool:
     if db_path.is_file():
         db_path.unlink(missing_ok=True)
         _unlink_sqlite_sidecars(db_path)
-        resolved = str(db_path.resolve())
-        with _INIT_HISTORY_LOCK:
-            _INIT_HISTORY_DBS.difference_update({k for k in _INIT_HISTORY_DBS if k[0] == resolved})
+        invalidate_sqlite_cache(_INIT_HISTORY_DBS, _INIT_HISTORY_LOCK, db_path)
         return True
     return False
 

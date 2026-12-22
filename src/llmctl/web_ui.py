@@ -6,6 +6,7 @@ import base64
 import contextlib
 import hmac
 import json
+import os
 import queue
 import re
 import shlex
@@ -59,9 +60,6 @@ from llmctl.context_budget import (
     compute_context_budget,
     fit_messages_to_context,
     fit_tools_to_context,
-    max_tool_result_chars,
-    parse_ctx_overflow_error,
-    record_runtime_ctx_size,
     resolve_model_ctx_size,
 )
 from llmctl.context_paths import (
@@ -124,6 +122,11 @@ from llmctl.mcp_client import (
     test_and_discover_mcp,
     toggle_mcp_server,
 )
+from llmctl.node_sync import (
+    collect_central_nodes_overview,
+    sync_node_with_central,
+    transfer_node_data_to_central,
+)
 from llmctl.nodes import (
     InferenceNode,
     NodeDuplicateError,
@@ -131,8 +134,8 @@ from llmctl.nodes import (
     build_central_connect_info,
     build_node_hierarchy,
     clear_node_link,
-    collect_central_nodes_overview,
     collect_hybrid_models,
+    compute_entity_fingerprints,
     compute_state_fingerprint,
     delete_node,
     ensure_persistent_ssh_bridge,
@@ -146,10 +149,8 @@ from llmctl.nodes import (
     resolve_reachable_child_api_url,
     save_node,
     save_node_link,
-    sync_node_with_central,
     test_and_refresh_node,
     toggle_node,
-    transfer_node_data_to_central,
     update_node,
     upsert_child_node_heartbeat,
 )
@@ -2004,6 +2005,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "ok": True,
                         "user_id": target_uid,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_entity_fingerprints": compute_entity_fingerprints(target_cfg),
                         "zip_bytes": len(raw_zip),
                         "content_b64": base64.b64encode(raw_zip).decode("ascii"),
                     },
@@ -3394,7 +3396,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/rag/reindex":
-                from llmctl.rag import get_rag_stats, reindex_workspace_rag, save_rag_config
+                from llmctl.rag import get_rag_stats, save_rag_config
+                from llmctl.rag_indexer import reindex_workspace_rag
 
                 use_emb = bool(body.get("embeddings", False))
                 emb_model = str(body.get("embed_model") or "").strip()
@@ -3851,6 +3854,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "owner_user_id": target_uid,
                         "central_version": __version__,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_entity_fingerprints": compute_entity_fingerprints(target_cfg),
                         "central_models": local_models,
                         "update_requested": update_requested,
                         "target_version": pending_ver if update_requested else "",
@@ -3897,7 +3901,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
                     def _bg_reindex(cfg_ref: AppConfig = target_cfg) -> None:
                         with contextlib.suppress(Exception):
-                            from llmctl.rag import reindex_workspace_rag
+                            from llmctl.rag_indexer import reindex_workspace_rag
 
                             reindex_workspace_rag(cfg_ref, compute_embeddings=False)
 
@@ -3932,6 +3936,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         "user_id": target_uid,
                         "imported": imported,
                         "central_fingerprint": compute_state_fingerprint(target_cfg),
+                        "central_entity_fingerprints": compute_entity_fingerprints(target_cfg),
                         "synced_at": now_sync_iso,
                     },
                 )
@@ -4441,11 +4446,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             requester=request_json,
                         )
 
+                    from llmctl.turn_engine import ContextOverflowController, clip_tool_result
+
                     round_content_parts: list[str] = []
                     tool_calls_acc: dict[int, dict[str, Any]] = {}
-                    include_tools_this_round = bool(mcp_tools and round_idx < max_rounds - 1)
+                    ctrl = ContextOverflowController(
+                        ctx_size=active_ctx_size,
+                        tools=mcp_tools,
+                        tools_enabled=bool(mcp_tools and round_idx < max_rounds - 1),
+                    )
 
-                    for ctx_retry in range(4):
+                    while True:
                         req_payload: dict[str, Any] = {
                             "model": infer_model,
                             "messages": messages,
@@ -4456,8 +4467,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         if reasoning_effort in VALID_REASONING_EFFORTS:
                             req_payload["reasoning_effort"] = reasoning_effort
                         # On the last round after tool loops, omit tools to force final answer
-                        if include_tools_this_round:
-                            req_payload["tools"] = mcp_tools
+                        if ctrl.tools_enabled and ctrl.tools:
+                            req_payload["tools"] = ctrl.tools
                             req_payload["tool_choice"] = "auto"
 
                         round_content_parts = []
@@ -4522,55 +4533,30 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                             return
                             break
                         except HttpError as ctx_exc:
-                            parsed_ovf = parse_ctx_overflow_error(str(ctx_exc))
-                            if (
-                                parsed_ovf is not None
-                                and ctx_retry < 3
-                                and not round_content_parts
-                                and not client_disconnected
-                            ):
-                                _req_tok, avail_ctx = parsed_ovf
-                                active_ctx_size = avail_ctx
-                                record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
-                                if ctx_retry == 0 and include_tools_this_round:
-                                    mcp_tools = fit_tools_to_context(
-                                        mcp_tools, avail_ctx, aggressive=True
-                                    )
-                                elif ctx_retry == 1 and include_tools_this_round:
-                                    mcp_tools = fit_tools_to_context(
-                                        mcp_tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
-                                    )
-                                elif ctx_retry >= 2:
-                                    include_tools_this_round = False
-                                target_ctx = (
-                                    avail_ctx
-                                    if ctx_retry == 0
-                                    else max(
-                                        1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65))
-                                    )
-                                )
-                                messages, _ = fit_messages_to_context(
-                                    infer_cfg,
+                            if not round_content_parts and not client_disconnected:
+                                recovered, messages = ctrl.recover(
+                                    str(ctx_exc),
+                                    config=infer_cfg,
                                     model=infer_model,
                                     messages=messages,
-                                    tools=mcp_tools if include_tools_this_round else None,
-                                    ctx_size=target_ctx,
                                     conv_id="" if ephemeral else conv_id,
-                                    force_compact=True,
-                                    on_progress=None,
                                     cancel_check=_is_client_gone,
                                     requester=request_json,
                                 )
-                                self._write_sse(
-                                    "status",
-                                    {
-                                        "text": (
-                                            f"Ajustando contexto automáticamente a {avail_ctx} "
-                                            "tokens para continuar la conversación..."
-                                        )
-                                    },
-                                )
-                                continue
+                                if recovered:
+                                    active_ctx_size = ctrl.ctx_size
+                                    mcp_tools = ctrl.tools
+                                    self._write_sse(
+                                        "status",
+                                        {
+                                            "text": (
+                                                "Ajustando contexto automáticamente a "
+                                                f"{active_ctx_size} tokens para continuar la "
+                                                "conversación..."
+                                            )
+                                        },
+                                    )
+                                    continue
                             raise
 
                     if client_disconnected:
@@ -4716,7 +4702,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 "role": "tool",
                                 "tool_call_id": tc_id,
                                 "name": fn_name,
-                                "content": tool_out[: max_tool_result_chars(active_ctx_size)],
+                                "content": clip_tool_result(tool_out, ctx_size=active_ctx_size),
                             }
                         )
 
@@ -5245,8 +5231,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
     return LlmctlWebHandler
 
 
+def _resolve_web_max_workers() -> int:
+    raw = os.environ.get("LLMCTL_WEB_MAX_WORKERS", "").strip()
+    try:
+        val = int(raw) if raw else 64
+    except ValueError:
+        val = 64
+    return max(8, min(512, val))
+
+
 class _LlmctlWebServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer that never blocks shutdown on long-lived SSE handler threads."""
+    """Bounded ThreadingHTTPServer that never blocks shutdown on long-lived SSE handler threads."""
 
     daemon_threads = True
     block_on_close = False
@@ -5257,9 +5252,38 @@ class _LlmctlWebServer(ThreadingHTTPServer):
         request_handler_class: type[BaseHTTPRequestHandler],
         *,
         ui_state: WebUIState,
+        max_workers: int | None = None,
     ) -> None:
         self.ui_state = ui_state
+        self.max_workers = (
+            max(1, int(max_workers)) if max_workers is not None else _resolve_web_max_workers()
+        )
+        self._worker_sem = threading.BoundedSemaphore(self.max_workers)
         super().__init__(server_address, request_handler_class)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._worker_sem.acquire(timeout=2.0):
+            with contextlib.suppress(OSError):
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Connection: close\r\n"
+                    b"Content-Length: 39\r\n\r\n"
+                    b'{"error":"Server busy, retry shortly."}'
+                )
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_sem.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_sem.release()
 
     def shutdown(self) -> None:
         self.ui_state.request_shutdown()

@@ -37,8 +37,6 @@ from llmctl.assistant_tools import (
 from llmctl.config import AppConfig
 from llmctl.context_budget import (
     fit_messages_to_context,
-    parse_ctx_overflow_error,
-    record_runtime_ctx_size,
     resolve_model_ctx_size,
 )
 from llmctl.history import (
@@ -596,7 +594,7 @@ def handle_telegram_command(
 
     infer_cfg, infer_model, _infer_node = resolve_inference_target(config, model_alias)
     tg_ctx = resolve_model_ctx_size(infer_cfg, infer_model)
-    from llmctl.context_budget import fit_tools_to_context, max_tool_result_chars
+    from llmctl.context_budget import fit_tools_to_context
     from llmctl.troubleshoot import simplify_error_message
 
     if tools:
@@ -611,18 +609,20 @@ def handle_telegram_command(
     )
 
     final_answer = ""
+    from llmctl.turn_engine import ContextOverflowController, clip_tool_result
+
     for _round in range(4):
         resp: Any = None
-        include_tg_tools = bool(tools)
-        for ctx_retry in range(4):
+        ctrl = ContextOverflowController(ctx_size=tg_ctx, tools=tools, tools_enabled=bool(tools))
+        while True:
             payload: dict[str, Any] = {
                 "model": infer_model,
                 "messages": chat_messages,
                 "temperature": 0.4,
                 "stream": False,
             }
-            if include_tg_tools and tools:
-                payload["tools"] = tools
+            if ctrl.tools_enabled and ctrl.tools:
+                payload["tools"] = ctrl.tools
                 payload["tool_choice"] = "auto"
             try:
                 resp = requester(
@@ -634,33 +634,16 @@ def handle_telegram_command(
                 )
                 break
             except (HttpError, OSError, ValueError) as exc:
-                ovf = parse_ctx_overflow_error(str(exc))
-                if ovf is not None and ctx_retry < 3:
-                    _req_t, avail_ctx = ovf
-                    tg_ctx = avail_ctx
-                    record_runtime_ctx_size(infer_cfg.api_root, infer_model, avail_ctx)
-                    if ctx_retry == 0 and include_tg_tools:
-                        tools = fit_tools_to_context(tools, avail_ctx, aggressive=True)
-                    elif ctx_retry == 1 and include_tg_tools:
-                        tools = fit_tools_to_context(
-                            tools[:3], avail_ctx, max_fraction=0.18, aggressive=True
-                        )
-                    elif ctx_retry >= 2:
-                        include_tg_tools = False
-                    target_ctx = (
-                        avail_ctx
-                        if ctx_retry == 0
-                        else max(1024, int(avail_ctx * (0.78 if ctx_retry == 1 else 0.65)))
-                    )
-                    chat_messages, _ = fit_messages_to_context(
-                        infer_cfg,
-                        model=infer_model,
-                        messages=chat_messages,
-                        tools=tools if include_tg_tools else None,
-                        ctx_size=target_ctx,
-                        force_compact=True,
-                        requester=requester,
-                    )
+                recovered, chat_messages = ctrl.recover(
+                    str(exc),
+                    config=infer_cfg,
+                    model=infer_model,
+                    messages=chat_messages,
+                    requester=requester,
+                )
+                if recovered:
+                    tg_ctx = ctrl.ctx_size
+                    tools = ctrl.tools
                     continue
                 return (
                     f"{_status_header(info)}\n\n"
@@ -727,7 +710,7 @@ def handle_telegram_command(
                 {
                     "role": "tool",
                     "tool_call_id": tc_id,
-                    "content": result_str[: max_tool_result_chars(tg_ctx)],
+                    "content": clip_tool_result(result_str, ctx_size=tg_ctx),
                 }
             )
     if not final_answer:

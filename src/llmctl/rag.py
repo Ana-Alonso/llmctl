@@ -126,59 +126,25 @@ def _fts5_supported(conn: sqlite3.Connection) -> bool:
 
 
 _INIT_RAG_LOCK = threading.Lock()
-_INIT_RAG_DBS: dict[tuple[str, int, int], bool] = {}
+_INIT_RAG_DBS: dict[tuple[str, int], bool] = {}
 
 
-def _rag_cache_key(db_path: Path) -> tuple[str, int, int] | None:
-    try:
-        st = db_path.stat()
-    except OSError:
-        return None
-    if st.st_size <= 0:
-        return None
-    return (str(db_path.resolve()), int(st.st_ino), int(st.st_ctime_ns))
+def _init_rag_db(conn: sqlite3.Connection) -> bool:
+    conn.executescript(_RAG_BASE_SCHEMA)
+    return _fts5_supported(conn)
 
 
 @contextlib.contextmanager
 def _connect(db_path: Path) -> Generator[tuple[sqlite3.Connection, bool], None, None]:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    existed = db_path.exists()
-    cache_key = _rag_cache_key(db_path) if existed else None
-    cached_fts = _INIT_RAG_DBS.get(cache_key) if cache_key is not None else None
-    conn = sqlite3.connect(str(db_path), timeout=10.0)
-    try:
-        conn.execute("PRAGMA busy_timeout = 10000")
-        if cached_fts is None:
-            with _INIT_RAG_LOCK:
-                cur_key = _rag_cache_key(db_path) if db_path.exists() else None
-                cached_fts = _INIT_RAG_DBS.get(cur_key) if cur_key is not None else None
-                if cached_fts is None:
-                    conn.execute("PRAGMA journal_mode = WAL")
-                    conn.execute("PRAGMA secure_delete = ON")
-                    conn.executescript(_RAG_BASE_SCHEMA)
-                    has_fts = _fts5_supported(conn)
-                    conn.commit()
-                    if not existed and os.name != "nt":
-                        with contextlib.suppress(OSError):
-                            os.chmod(db_path, 0o600)
-                    new_key = _rag_cache_key(db_path)
-                    if new_key is not None:
-                        _INIT_RAG_DBS[new_key] = has_fts
-                else:
-                    conn.execute("PRAGMA secure_delete = ON")
-                    has_fts = cached_fts
-        else:
-            conn.execute("PRAGMA secure_delete = ON")
-            has_fts = cached_fts
-        yield conn, has_fts
-        if conn.in_transaction:
-            conn.commit()
-    except Exception:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
-    finally:
-        conn.close()
+    from llmctl.sqlite_store import open_sqlite
+
+    with open_sqlite(
+        db_path,
+        init_fn=_init_rag_db,
+        cache=_INIT_RAG_DBS,
+        lock=_INIT_RAG_LOCK,
+    ) as conn_and_fts:
+        yield conn_and_fts
 
 
 def chunk_text_for_rag(
@@ -827,115 +793,3 @@ def index_shared_spaces(
             delete_source_chunks(config, source_type="shared_space", source_id=old_sid)
 
     return total_chunks
-
-
-def reindex_workspace_rag(
-    config: AppConfig,
-    *,
-    compute_embeddings: bool = False,
-    embed_model_override: str = "",
-    requester: Callable[..., Any] = request_json,
-) -> dict[str, int]:
-    """Rebuild the local RAG index from all projects, files, project conversations, and memory."""
-    from llmctl.history import list_project_files, list_projects, list_web_conversations
-    from llmctl.user_context import load_user_memory
-
-    embed_model: str | None = None
-    if compute_embeddings:
-        embed_model = embed_model_override.strip() or detect_embedding_model(config)
-    clear_rag_index(config)
-
-    proj_chunks = 0
-    file_chunks = 0
-    conv_chunks = 0
-    mem_chunks = 0
-
-    for proj in list_projects(config):
-        body_parts = [p for p in (proj.description, proj.instructions) if p.strip()]
-        if body_parts:
-            proj_chunks += index_document(
-                config,
-                project_id=proj.id,
-                source_type="project_instructions",
-                source_id=proj.id,
-                title=f"Instrucciones · {proj.name}",
-                text="\n\n".join(body_parts),
-                embed_model=embed_model,
-                requester=requester,
-            )
-        for pfile in list_project_files(config, proj.id, include_content=True):
-            if pfile.content.strip():
-                file_chunks += index_document(
-                    config,
-                    project_id=proj.id,
-                    source_type="project_file",
-                    source_id=pfile.id,
-                    title=pfile.filename,
-                    text=pfile.content,
-                    embed_model=embed_model,
-                    requester=requester,
-                )
-        for conv in list_web_conversations(config, limit=2000, project_id=proj.id):
-            conv_text = "\n\n".join(
-                f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
-                for m in conv.messages
-                if str(m.get("content") or "").strip()
-            )
-            if conv_text:
-                conv_chunks += index_document(
-                    config,
-                    project_id=proj.id,
-                    source_type="conversation",
-                    source_id=conv.id,
-                    title=conv.title,
-                    text=conv_text,
-                    embed_model=embed_model,
-                    requester=requester,
-                )
-
-    for conv in list_web_conversations(config, limit=2000, project_id=""):
-        conv_text = "\n\n".join(
-            f"{str(m.get('role') or 'user').upper()}: {str(m.get('content') or '').strip()}"
-            for m in conv.messages
-            if str(m.get("content") or "").strip()
-        )
-        if conv_text:
-            conv_chunks += index_document(
-                config,
-                project_id="",
-                source_type="conversation",
-                source_id=conv.id,
-                title=conv.title,
-                text=conv_text,
-                embed_model=embed_model,
-                requester=requester,
-            )
-
-    mem = load_user_memory(config)
-    for fact in mem.facts:
-        mem_chunks += index_document(
-            config,
-            project_id="",
-            source_type="memory",
-            source_id=fact.id,
-            title=f"Memoria · {fact.category}",
-            text=f"[{fact.category}] {fact.text}",
-            embed_model=embed_model,
-            auto_embed=False,
-            requester=requester,
-        )
-
-    shared_chunks = index_shared_spaces(
-        config,
-        embed_model=embed_model,
-        requester=requester,
-    )
-
-    return {
-        "project_chunks": proj_chunks,
-        "file_chunks": file_chunks,
-        "conversation_chunks": conv_chunks,
-        "memory_chunks": mem_chunks,
-        "shared_space_chunks": shared_chunks,
-        "total_chunks": proj_chunks + file_chunks + conv_chunks + mem_chunks + shared_chunks,
-    }

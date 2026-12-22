@@ -58,7 +58,9 @@ def test_project_files_crud_rag_index_and_cascade_delete(tmp_path: Path) -> None
     assert any(h.source_type == "project_file" and h.source_id == pf.id for h in hits)
 
     # Reindex preserves project_file chunks
-    summary = rag.reindex_workspace_rag(cfg)
+    from llmctl.rag_indexer import reindex_workspace_rag
+
+    summary = reindex_workspace_rag(cfg)
     assert summary["file_chunks"] >= 1
 
     # Deleting individual file removes its RAG chunks
