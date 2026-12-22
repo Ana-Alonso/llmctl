@@ -13,15 +13,18 @@ from typing import TypeVar
 T = TypeVar("T")
 
 
-def sqlite_cache_key(db_path: Path) -> tuple[str, int, int] | None:
-    """Return a stable (resolved_path, inode, ctime_ns) key for a non-empty SQLite file."""
+SqliteCacheKey = tuple[str, int]
+
+
+def sqlite_cache_key(db_path: Path) -> SqliteCacheKey | None:
+    """Return a stable (resolved_path, inode) key for a non-empty SQLite file."""
     try:
         st = db_path.stat()
     except OSError:
         return None
     if st.st_size <= 0:
         return None
-    return (str(db_path.resolve()), int(st.st_ino), int(st.st_ctime_ns))
+    return (str(db_path.resolve()), int(st.st_ino))
 
 
 def unlink_sqlite_sidecars(db_path: Path) -> None:
@@ -31,7 +34,7 @@ def unlink_sqlite_sidecars(db_path: Path) -> None:
 
 
 def invalidate_sqlite_cache(
-    cache: dict[tuple[str, int, int], T],
+    cache: dict[SqliteCacheKey, T],
     lock: threading.Lock,
     db_path: Path,
 ) -> None:
@@ -47,7 +50,7 @@ def open_sqlite(
     db_path: Path,
     *,
     init_fn: Callable[[sqlite3.Connection], T],
-    cache: dict[tuple[str, int, int], T],
+    cache: dict[SqliteCacheKey, T],
     lock: threading.Lock,
     timeout: float = 10.0,
 ) -> Generator[tuple[sqlite3.Connection, T], None, None]:

@@ -126,7 +126,7 @@ def _fts5_supported(conn: sqlite3.Connection) -> bool:
 
 
 _INIT_RAG_LOCK = threading.Lock()
-_INIT_RAG_DBS: dict[tuple[str, int, int], bool] = {}
+_INIT_RAG_DBS: dict[tuple[str, int], bool] = {}
 
 
 def _init_rag_db(conn: sqlite3.Connection) -> bool:

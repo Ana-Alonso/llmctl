@@ -35,7 +35,7 @@ def _hash_token(token: str) -> str:
 
 
 _INIT_SESS_LOCK = threading.Lock()
-_INIT_SESS_DBS: dict[tuple[str, int, int], None] = {}
+_INIT_SESS_DBS: dict[tuple[str, int], None] = {}
 
 
 def _init_sessions_db(conn: sqlite3.Connection) -> None:

@@ -243,7 +243,7 @@ def history_enabled() -> bool:
 
 
 _INIT_HISTORY_LOCK = threading.Lock()
-_INIT_HISTORY_DBS: dict[tuple[str, int, int], None] = {}
+_INIT_HISTORY_DBS: dict[tuple[str, int], None] = {}
 
 
 def _unlink_sqlite_sidecars(db_path: Path) -> None:

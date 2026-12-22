@@ -237,7 +237,7 @@ def _ensure_schedules_db(config: AppConfig, *, is_global: bool = False) -> Path:
 
 
 _INIT_SCHED_LOCK = threading.Lock()
-_INIT_SCHED_DBS: dict[tuple[str, int, int], None] = {}
+_INIT_SCHED_DBS: dict[tuple[str, int], None] = {}
 
 
 def _init_schedules_db(conn: sqlite3.Connection) -> None:
