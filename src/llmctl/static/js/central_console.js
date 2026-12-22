@@ -82,7 +82,7 @@ function renderCentralScopeRibbons() {
       </div>
       <div class="central-scope-bar-right">
         <label style="font-size:11.5px;color:var(--text-soft);">Cambiar usuario:</label>
-        <select class="clean-select scope-ribbon-select">${usersOpts}</select>
+        <select class="clean-select scope-ribbon-select" aria-label="Cambiar usuario activo">${usersOpts}</select>
       </div>`;
     const rSel = bar.querySelector('.scope-ribbon-select');
     if (rSel) {
@@ -427,7 +427,7 @@ function renderConversationsManager() {
         </div>
         <div class="item-actions">
           <button type="button" class="btn btn-sm btn-primary cm-open-btn">Abrir en chat</button>
-          <button type="button" class="btn btn-sm btn-danger cm-del-btn">${ICONS.trash}</button>
+          <button type="button" class="btn btn-sm btn-danger cm-del-btn" title="Eliminar conversación" aria-label="Eliminar conversación">${ICONS.trash}</button>
         </div>
       </div>`;
     row.querySelector('.cm-open-btn').onclick = () => openConversation(c.id);

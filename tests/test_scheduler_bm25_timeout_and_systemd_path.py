@@ -409,7 +409,9 @@ def test_scheduler_timeout_cli_web_api_and_db_migration(
     # Legacy DB without timeout_s column must migrate seamlessly
     db_path = scheduler.schedules_db_path(cfg)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(str(db_path)) as conn:
+    import contextlib
+
+    with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         conn.execute(
             """
             CREATE TABLE scheduled_tasks (

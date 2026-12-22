@@ -71,9 +71,9 @@ class ContextOverflowController:
         if attempt == 0:
             target_ctx = avail_ctx
         elif attempt == 1:
-            target_ctx = max(1024, int(avail_ctx * 0.78))
+            target_ctx = min(avail_ctx, max(512, int(avail_ctx * 0.78)))
         else:
-            target_ctx = max(1024, int(avail_ctx * 0.65))
+            target_ctx = min(avail_ctx, max(512, int(avail_ctx * 0.65)))
 
         self.retries_used += 1
         fitted, _ = fit_messages_to_context(

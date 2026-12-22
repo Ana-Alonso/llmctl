@@ -1254,10 +1254,10 @@ function updateTopModeIndicator() {
     el.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Chat temporal · No se guarda</span>`;
   } else if (activeProj) {
     el.className = 'mode-indicator dr-on';
-    el.innerHTML = `<span class="proj-dot" style="background:${escHtml(activeProj.color)}"></span><span id="topProjLink" style="cursor:pointer;" title="Abrir configuración del proyecto">Proyecto · ${escHtml(activeProj.name)}</span><button type="button" id="exitProjBtn" title="Salir del proyecto" style="background:none;border:none;color:inherit;cursor:pointer;display:grid;place-items:center;padding:0;margin-left:2px;">${ICONS.x}</button>`;
+    el.innerHTML = `<span class="proj-dot" style="background:${escHtml(activeProj.color)}"></span><span id="topProjLink" style="cursor:pointer;" title="Abrir configuración del proyecto">Proyecto · ${escHtml(activeProj.name)}</span><button type="button" id="exitProjBtn" title="Salir del proyecto" aria-label="Salir del proyecto" style="background:none;border:none;color:inherit;cursor:pointer;display:grid;place-items:center;padding:0;margin-left:2px;">${ICONS.x}</button>`;
     const link = el.querySelector('#topProjLink');
     const exitB = el.querySelector('#exitProjBtn');
-    if (link) link.onclick = () => openProjectWorkspace(activeProj.id);
+    if (link) makeKeyboardActivatable(link, () => openProjectWorkspace(activeProj.id));
     if (exitB) exitB.onclick = (e) => { e.stopPropagation(); resetToEmptyState({ keepProject: false }); };
   } else {
     el.className = 'mode-indicator';
@@ -2724,7 +2724,7 @@ function renderSchedules() {
           <button type="button" class="btn btn-sm sched-edit-btn">${ICONS.edit}<span>Editar</span></button>
           <button class="btn btn-sm run-btn">${ICONS.play}<span>Ejecutar ahora</span></button>
           <button class="btn btn-sm runs-btn ${isOpen ? 'btn-primary' : ''}"><span>Historial</span></button>
-          <button class="btn btn-sm btn-danger del-btn">${ICONS.trash}</button>`}
+          <button type="button" class="btn btn-sm btn-danger del-btn" title="Eliminar tarea" aria-label="Eliminar tarea">${ICONS.trash}</button>`}
         </div>
       </div>
       <div class="mcp-edit-panel sched-edit-panel" style="display:none;margin-top:10px;">
@@ -3653,7 +3653,7 @@ function renderMcps() {
           ${addPathBtnHtml}
           <button type="button" class="btn btn-sm mcp-edit" title="Editar configuración">${ICONS.edit}<span>Editar</span></button>
           ${testBtnHtml}
-          <button class="btn btn-sm btn-danger mcp-del">${ICONS.trash}</button>
+          <button type="button" class="btn btn-sm btn-danger mcp-del" title="Eliminar conector MCP" aria-label="Eliminar conector MCP">${ICONS.trash}</button>
         </div>
       </div>
       <div class="mcp-edit-panel" style="display:none;">
@@ -4118,9 +4118,9 @@ async function openProjectWorkspace(projectId) {
           <div style="font-size:14px;font-weight:500;">${escHtml(c.title)}</div>
           <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${escHtml(c.model || 'chat')} · ${c.message_count || 0} msgs · ${escHtml(formatConvFullDate(c.updated_at || c.created_at) || c.updated_at || '')}</div>
         </div>
-        <button type="button" class="btn btn-sm btn-danger pconv-del">${ICONS.trash}</button>
+        <button type="button" class="btn btn-sm btn-danger pconv-del" title="Eliminar conversación" aria-label="Eliminar conversación">${ICONS.trash}</button>
       </div>`;
-    card.onclick = () => openConversation(c.id);
+    makeKeyboardActivatable(card, () => openConversation(c.id));
     card.querySelector('.pconv-del').onclick = async (e) => {
       e.stopPropagation();
       await fetch(`/api/conversations/${c.id}`, { method: 'DELETE' });
@@ -4686,7 +4686,7 @@ function renderMemoryView() {
         <span class="tag-soft on">${escHtml(f.category || 'contexto')}</span>
         <span class="fact-text">${escHtml(f.text)}</span>
       </div>
-      <button type="button" class="btn btn-sm btn-danger mem-del">${ICONS.trash}</button>`;
+      <button type="button" class="btn btn-sm btn-danger mem-del" title="Eliminar recuerdo" aria-label="Eliminar recuerdo">${ICONS.trash}</button>`;
     row.querySelector('.mem-del').onclick = async () => {
       await fetch(`/api/memory/facts/${f.id}`, { method: 'DELETE' });
       loadMemory();
@@ -5033,7 +5033,7 @@ function renderNodeLinkStatus() {
     }
     if (linkedBox) linkedBox.style.display = 'block';
     if (unlinkedBox) unlinkedBox.style.display = 'none';
-    if (openLink) openLink.href = safeUrl(link.central_url);
+    if (openLink) openLink.href = safeRawUrl(link.central_url);
     if (summaryEl) {
       const regNote = st.registered_on_central === true
         ? ' · <span style="color:var(--ok,#10b981);">Registrado en el servidor central</span>'
@@ -6876,7 +6876,20 @@ document.addEventListener('click', (e) => {
   if (!$('atMenu').contains(e.target) && e.target !== $('promptInput')) closeAtMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.isGenerating && !state.atOpen && !state.slashOpen) {
+  if (e.key !== 'Escape') return;
+  let closedPopover = false;
+  for (const id of ['toolsMenu', 'modelsMenu', 'chatOptsMenu', 'notifInboxPop']) {
+    const pop = $(id);
+    if (pop && pop.classList.contains('open')) {
+      pop.classList.remove('open');
+      closedPopover = true;
+    }
+  }
+  if (isMobileViewport() && $('sidebar') && !$('sidebar').classList.contains('collapsed')) {
+    setSidebarOpen(false);
+    closedPopover = true;
+  }
+  if (!closedPopover && state.isGenerating && !state.atOpen && !state.slashOpen) {
     cancelActiveGeneration();
   }
 });
@@ -6967,7 +6980,7 @@ async function loadProjectFiles(projectId) {
           <div style="font-size:13px;font-weight:500;display:flex;align-items:center;gap:6px;">${ICONS.file}<span>${escHtml(f.filename)}</span></div>
           <div style="font-size:11px;color:var(--muted);margin-top:2px;">${[kb, chars].filter(Boolean).join(' · ')}</div>
         </div>
-        <button type="button" class="btn btn-sm btn-danger pf-del">${ICONS.trash}</button>`;
+        <button type="button" class="btn btn-sm btn-danger pf-del" title="Eliminar archivo" aria-label="Eliminar archivo">${ICONS.trash}</button>`;
       row.querySelector('.pf-del').onclick = async () => {
         await fetch(`/api/projects/${projectId}/files/${f.id}`, { method: 'DELETE' });
         showToast(`Documento «${f.filename}» eliminado`);
@@ -7354,7 +7367,7 @@ function renderManagedModels() {
           <button type="button" class="${vramBtnCls}" title="${escHtml(vramBtnTitle)}" ${loadDisabled ? 'disabled' : ''}>${vramBtnLabel}</button>
           <button type="button" class="${tuneBtnCls}" title="${escHtml(tuneBtnTitle)}" ${isTuned ? 'disabled' : ''}>${tuneBtnLabel}</button>
           <button type="button" class="btn btn-sm mod-edit">${ICONS.edit}<span>Editar</span></button>
-          <button type="button" class="btn btn-sm btn-danger mod-del">${ICONS.trash}</button>
+          <button type="button" class="btn btn-sm btn-danger mod-del" title="Eliminar modelo" aria-label="Eliminar modelo">${ICONS.trash}</button>
         </div>
       </div>
       <div class="mcp-edit-panel mod-edit-panel" style="display:none;">

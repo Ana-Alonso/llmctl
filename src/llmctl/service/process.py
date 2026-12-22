@@ -172,7 +172,9 @@ class ProcessBackend(ServiceBackend):
         }
         if web_pid is not None:
             payload["web_pid"] = web_pid
-        self.pid_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        from llmctl.fs_atomic import atomic_write_text
+
+        atomic_write_text(self.pid_file, json.dumps(payload, indent=2) + "\n", mode=0o600)
 
     def _spawn_detached(self, argv: list[str], log_fh: TextIO) -> subprocess.Popen[bytes]:
         if self.config.sys_platform == "win32":
@@ -190,12 +192,17 @@ class ProcessBackend(ServiceBackend):
         if argv:
             try:
                 bin_dir = Path(argv[0]).resolve().parent
-                if bin_dir.is_dir() and any(bin_dir.glob("*.so*")):
+                if bin_dir.is_dir() and (
+                    any(bin_dir.glob("*.so*")) or any(bin_dir.glob("*.dylib"))
+                ):
                     spawn_env = dict(os.environ)
-                    prev_ld = spawn_env.get("LD_LIBRARY_PATH", "")
-                    spawn_env["LD_LIBRARY_PATH"] = (
-                        f"{bin_dir}:{prev_ld}" if prev_ld else str(bin_dir)
+                    env_var = (
+                        "DYLD_LIBRARY_PATH"
+                        if self.config.sys_platform == "darwin"
+                        else "LD_LIBRARY_PATH"
                     )
+                    prev_ld = spawn_env.get(env_var, "")
+                    spawn_env[env_var] = f"{bin_dir}:{prev_ld}" if prev_ld else str(bin_dir)
             except OSError:
                 pass
         return subprocess.Popen(
@@ -242,6 +249,7 @@ class ProcessBackend(ServiceBackend):
             return ServiceActionResult(ok=False, message=str(exc), backend=self.name)
 
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        proc: subprocess.Popen[bytes] | None = None
         web_pid: int | None = None
         try:
             with self.log_path.open("a", encoding="utf-8") as log_fh:
@@ -250,6 +258,8 @@ class ProcessBackend(ServiceBackend):
                     web_proc = self._spawn_detached(build_web_proxy_argv(self.config), log_fh)
                     web_pid = web_proc.pid
         except OSError as exc:
+            if proc is not None and proc.pid > 0:
+                terminate_pid(proc.pid, sys_platform=self.config.sys_platform)
             return ServiceActionResult(
                 ok=False,
                 message=f"No se pudo lanzar llama-server: {exc}",

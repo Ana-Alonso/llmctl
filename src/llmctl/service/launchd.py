@@ -191,7 +191,17 @@ class LaunchdBackend(ServiceBackend):
         if self.config.web_proxy:
             wproc = self._run_launchctl("bootstrap", self.domain_target, str(self.web_plist_path))
             if wproc.returncode != 0:
-                self._run_launchctl("kickstart", "-k", self.web_service_target)
+                wkick = self._run_launchctl("kickstart", "-k", self.web_service_target)
+                if wkick.returncode != 0:
+                    return ServiceActionResult(
+                        ok=False,
+                        message=(
+                            wkick.stderr.strip()
+                            or wproc.stderr.strip()
+                            or "Falló launchctl start para llmctl-web."
+                        ),
+                        backend=self.name,
+                    )
             return ServiceActionResult(
                 ok=True,
                 message=f"Web UI + proxy activo en {self.config.api_root} (launchd).",

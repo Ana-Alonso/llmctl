@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.fs_atomic import atomic_write_text
+
+_TOMBSTONES_LOCK = threading.Lock()
 
 TOMBSTONE_CATEGORIES: tuple[str, ...] = (
     "conversations",
@@ -74,35 +77,37 @@ def record_tombstone(config: AppConfig, category: str, key: str) -> None:
         return
     if clean_cat in {"memory_facts", "schedules"}:
         clean_key = clean_key.lower()
-    data = load_tombstones(config)
-    data[clean_cat][clean_key] = datetime.now(UTC).isoformat(timespec="seconds")
-    with contextlib.suppress(OSError):
-        _save_tombstones(config, data)
+    with _TOMBSTONES_LOCK:
+        data = load_tombstones(config)
+        data[clean_cat][clean_key] = datetime.now(UTC).isoformat(timespec="seconds")
+        with contextlib.suppress(OSError):
+            _save_tombstones(config, data)
 
 
 def merge_tombstones(
     config: AppConfig, incoming: dict[str, Any] | None
 ) -> dict[str, dict[str, str]]:
     """Merge incoming sync tombstones with local tombstones and persist the union."""
-    merged = load_tombstones(config)
-    changed = False
-    if isinstance(incoming, dict):
-        for cat in TOMBSTONE_CATEGORIES:
-            inc_bucket = incoming.get(cat)
-            if not isinstance(inc_bucket, dict):
-                continue
-            for raw_k, raw_ts in inc_bucket.items():
-                k = str(raw_k).strip()
-                ts = str(raw_ts).strip()
-                if not k or not ts:
+    with _TOMBSTONES_LOCK:
+        merged = load_tombstones(config)
+        changed = False
+        if isinstance(incoming, dict):
+            for cat in TOMBSTONE_CATEGORIES:
+                inc_bucket = incoming.get(cat)
+                if not isinstance(inc_bucket, dict):
                     continue
-                if cat in {"memory_facts", "schedules"}:
-                    k = k.lower()
-                cur_ts = merged[cat].get(k, "")
-                if ts > cur_ts:
-                    merged[cat][k] = ts
-                    changed = True
-    if changed:
-        with contextlib.suppress(OSError):
-            _save_tombstones(config, merged)
-    return merged
+                for raw_k, raw_ts in inc_bucket.items():
+                    k = str(raw_k).strip()
+                    ts = str(raw_ts).strip()
+                    if not k or not ts:
+                        continue
+                    if cat in {"memory_facts", "schedules"}:
+                        k = k.lower()
+                    cur_ts = merged[cat].get(k, "")
+                    if ts > cur_ts:
+                        merged[cat][k] = ts
+                        changed = True
+        if changed:
+            with contextlib.suppress(OSError):
+                _save_tombstones(config, merged)
+        return merged

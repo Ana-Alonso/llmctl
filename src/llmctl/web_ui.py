@@ -884,6 +884,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             )
             return False
 
+        def _cookie_secure_suffix(self) -> str:
+            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+            return "; Secure" if proto == "https" else ""
+
         def _client_is_loopback(self) -> bool:
             # Never trust loopback peer IP when forwarded through a local reverse proxy.
             if self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded"):
@@ -1170,6 +1174,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
                     return
+                keep_tok = self._extract_session_cookie() if target_uid == active_uid else ""
+                state.revoke_other_sessions(keep_tok, user_id=target_uid)
                 publish_live_event("users_updated", user_id=updated_u.id)
                 self._send_json(HTTPStatus.OK, {"ok": True, "user": updated_u.to_dict()})
                 return
@@ -2705,8 +2711,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
                 state.login_limiter.reset(client_ip)
+                prev_tok = self._extract_session_cookie()
+                if prev_tok:
+                    state.revoke_session(prev_tok)
                 tok = state.create_session(user_id=authed_acc.id)
-                cookie = f"llmctl_session={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"
+                sec = self._cookie_secure_suffix()
+                cookie = (
+                    f"llmctl_session={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{sec}"
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -2720,7 +2732,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/auth/logout":
                 state.revoke_session(self._extract_session_cookie())
-                cookie = "llmctl_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+                sec = self._cookie_secure_suffix()
+                cookie = f"llmctl_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{sec}"
                 self._send_json(
                     HTTPStatus.OK,
                     {"ok": True, "authenticated": False},
