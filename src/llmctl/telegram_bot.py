@@ -46,7 +46,13 @@ from llmctl.history import (
     list_projects,
     save_web_conversation,
 )
-from llmctl.http_client import HttpError, check_json_endpoint, default_headers, request_json
+from llmctl.http_client import (
+    HttpError,
+    check_json_endpoint,
+    default_headers,
+    request_json,
+    safe_urlopen,
+)
 from llmctl.mcp_client import (
     SEARCH_TOOLS_FN_NAME,
     McpError,
@@ -751,7 +757,7 @@ def _telegram_api_call(
         )
     else:
         req = urllib.request.Request(url, headers=default_headers(), method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with safe_urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8", errors="replace"))
     return data if isinstance(data, dict) else {}
 
@@ -873,7 +879,7 @@ def transcribe_telegram_voice(
             return "", "Token de Telegram inválido."
         dl_url = f"https://api.telegram.org/file/bot{tok}/{urllib.parse.quote(file_path, safe='/')}"
         req = urllib.request.Request(dl_url, headers=default_headers(), method="GET")
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
+        with safe_urlopen(req, timeout=15.0) as resp:
             audio_bytes = resp.read(20 * 1024 * 1024)
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
         return "", f"No se pudo descargar la nota de voz: {exc}"
@@ -1055,7 +1061,7 @@ def _send_typing_action(bot_token: str, chat_id: str, *, timeout: float = 4.0) -
         headers=default_headers(extra={"Content-Type": "application/json"}),
         method="POST",
     )
-    with contextlib.suppress(Exception), urllib.request.urlopen(req, timeout=timeout):
+    with contextlib.suppress(Exception), safe_urlopen(req, timeout=timeout):
         pass
 
 
@@ -1076,7 +1082,7 @@ def fetch_telegram_updates(
     )
     url = f"{base}/getUpdates?{query}"
     req = urllib.request.Request(url, headers=default_headers(), method="GET")
-    with urllib.request.urlopen(req, timeout=float(poll_timeout) + 10.0) as resp:
+    with safe_urlopen(req, timeout=float(poll_timeout) + 10.0) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     data = json.loads(raw)
     if not isinstance(data, dict) or not data.get("ok"):

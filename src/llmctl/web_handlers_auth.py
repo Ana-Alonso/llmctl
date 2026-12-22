@@ -19,6 +19,7 @@ from llmctl.context_paths import (
     default_allowed_roots,
 )
 from llmctl.http_client import (
+    safe_urlopen,
     validate_http_url,
 )
 from llmctl.mcp_client import (
@@ -495,7 +496,7 @@ class WebAuthAndHttpMixin:
 
         req = urllib.request.Request(target_url, data=raw_body, headers=fwd_headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=300.0) as resp:
+            with safe_urlopen(req, timeout=300.0) as resp:
                 status = getattr(resp, "status", 200)
                 ctype = (
                     str(resp.headers.get("Content-Type") or "application/json")

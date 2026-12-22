@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from llmctl.config import AppConfig, is_port_free
-from llmctl.http_client import default_headers, validate_http_url
+from llmctl.http_client import default_headers, safe_urlopen, validate_http_url
 from llmctl.i18n import tr
 from llmctl.ssh_sessions import SshConnection, classify_ssh_command, list_ssh_connections
 
@@ -403,7 +403,7 @@ def probe_node_models(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             data = json.loads(raw) if raw.strip() else {}
             return True, _extract_model_ids(data), ""
@@ -1561,7 +1561,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
         req = urllib.request.Request(
             f"{base}/api/auth/status", headers=default_headers(), method="GET"
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             if 200 <= resp.status < 300:
                 online = True
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -1601,7 +1601,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
                     req_p = urllib.request.Request(
                         f"{base}{probe_path}", headers=default_headers(), method="GET"
                     )
-                    with urllib.request.urlopen(req_p, timeout=min(timeout, 1.5)) as resp_p:
+                    with safe_urlopen(req_p, timeout=min(timeout, 1.5)) as resp_p:
                         if 200 <= resp_p.status < 300:
                             raw_body = resp_p.read().decode("utf-8", errors="replace").strip()
                             if raw_body.startswith("{"):
@@ -1630,7 +1630,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
             req_n = urllib.request.Request(
                 f"{base}/api/nodes", headers=default_headers(), method="GET"
             )
-            with urllib.request.urlopen(req_n, timeout=timeout) as resp:
+            with safe_urlopen(req_n, timeout=timeout) as resp:
                 if 200 <= resp.status < 300:
                     ndata = json.loads(resp.read().decode("utf-8", errors="replace"))
                     items = ndata.get("nodes", []) if isinstance(ndata, dict) else []
@@ -1652,7 +1652,7 @@ def probe_central_server(link: NodeLinkConfig, *, timeout: float = 2.5) -> dict[
             req_c = urllib.request.Request(
                 f"{base}/api/config", headers=default_headers(), method="GET"
             )
-            with urllib.request.urlopen(req_c, timeout=timeout) as resp:
+            with safe_urlopen(req_c, timeout=timeout) as resp:
                 if 200 <= resp.status < 300:
                     cdata = json.loads(resp.read().decode("utf-8", errors="replace"))
                     if isinstance(cdata, dict):
@@ -1910,7 +1910,7 @@ def register_node_with_central(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as err:
         raw_body = err.read().decode("utf-8", errors="replace")[:400]

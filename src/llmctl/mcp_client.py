@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from llmctl import __version__
 from llmctl.config import AppConfig
-from llmctl.http_client import default_headers, validate_http_url
+from llmctl.http_client import default_headers, safe_urlopen, validate_http_url
 from llmctl.i18n import tr
 from llmctl.troubleshoot import format_error_with_hint, suggest_fix_for_missing_command
 
@@ -919,7 +919,7 @@ def _http_sse_mcp_session(
     get_hdrs = default_headers(extra={"Accept": "text/event-stream", **server.headers})
     get_req = urllib.request.Request(url, headers=get_hdrs, method="GET")
     try:
-        sse_resp = urllib.request.urlopen(get_req, timeout=timeout)
+        sse_resp = safe_urlopen(get_req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         body = ""
         with contextlib.suppress(Exception):
@@ -1009,7 +1009,7 @@ def _http_sse_mcp_session(
                 post_url, data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST"
             )
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with safe_urlopen(req, timeout=timeout) as resp:
                     raw = resp.read().decode("utf-8", errors="replace").strip()
             except urllib.error.HTTPError as exc:
                 body = ""
@@ -1112,7 +1112,7 @@ def _http_mcp_session(
             url, data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with safe_urlopen(req, timeout=timeout) as resp:
                 sid = resp.headers.get("Mcp-Session-Id") if hasattr(resp, "headers") else None
                 if sid:
                     session_id = str(sid).strip()

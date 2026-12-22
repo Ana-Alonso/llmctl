@@ -787,12 +787,13 @@ def is_llmctl_listening_on(port: int, *, timeout: float = 0.6) -> bool:
     """Return True if an existing llmctl Web UI or llama-server instance answers on *port*."""
     import contextlib
     import json
-    import urllib.request
+
+    from llmctl.http_client import safe_urlopen
 
     def _get_json(path: str) -> dict[str, Any] | None:
         with (
             contextlib.suppress(Exception),
-            urllib.request.urlopen(f"http://127.0.0.1:{int(port)}{path}", timeout=timeout) as r,
+            safe_urlopen(f"http://127.0.0.1:{int(port)}{path}", timeout=timeout) as r,
         ):
             raw = r.read().decode("utf-8", errors="replace").strip()
             if raw.startswith("{"):

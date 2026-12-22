@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from llmctl.config import AppConfig
-from llmctl.http_client import default_headers, validate_http_url
+from llmctl.http_client import default_headers, safe_urlopen, validate_http_url
 from llmctl.i18n import tr
 from llmctl.nodes import (
     NodeLinkConfig,
@@ -69,7 +69,7 @@ def transfer_node_data_to_central(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(login_req, timeout=15.0) as lresp:
+            with safe_urlopen(login_req, timeout=15.0) as lresp:
                 raw_cookie = lresp.headers.get("Set-Cookie") or ""
                 if raw_cookie:
                     cookie_header = raw_cookie.split(";", 1)[0].strip()
@@ -107,7 +107,7 @@ def transfer_node_data_to_central(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as err:
         detail = err.read().decode("utf-8", errors="replace")
@@ -264,7 +264,7 @@ def sync_node_with_central(
                 headers={**headers_base, "Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req_push, timeout=timeout) as resp:
+            with safe_urlopen(req_push, timeout=timeout) as resp:
                 pdata = json.loads(resp.read().decode("utf-8", errors="replace"))
             if isinstance(pdata, dict) and pdata.get("ok"):
                 pushed = True
@@ -294,7 +294,7 @@ def sync_node_with_central(
                 headers=headers_base,
                 method="GET",
             )
-            with urllib.request.urlopen(req_pull, timeout=timeout) as resp:
+            with safe_urlopen(req_pull, timeout=timeout) as resp:
                 gdata = json.loads(resp.read().decode("utf-8", errors="replace"))
             b64_zip = str(gdata.get("content_b64") or "") if isinstance(gdata, dict) else ""
             if b64_zip:

@@ -18,7 +18,7 @@ from llmctl.hardware import (
     recommended_cpu_ctx_size,
     recommended_cpu_threads,
 )
-from llmctl.http_client import default_headers, validate_http_url
+from llmctl.http_client import default_headers, safe_urlopen, validate_http_url
 from llmctl.presets import Preset, repo_cache_dirname
 
 GIB = 1024**3
@@ -270,7 +270,7 @@ class _RemoteRangeReader:
         headers = default_headers(token=self.token, extra={"Range": f"bytes={start}-{end}"})
         req = urllib.request.Request(self.url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with safe_urlopen(req, timeout=self.timeout) as resp:
                 cr = resp.headers.get("Content-Range", "")
                 if "/" in cr:
                     total_s = cr.rsplit("/", 1)[-1].strip()
