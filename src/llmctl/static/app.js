@@ -2816,19 +2816,28 @@ function pushAppNotification({ title, body = '', level = 'ok', view = '' }) {
   el.className = `toast toast-rich ${level}`;
   const icon = level === 'err' ? ICONS.x : (level === 'warn' ? ICONS.warn : ICONS.check);
   el.innerHTML = `${icon}<div class="toast-rich-body"><div class="toast-rich-title">${escHtml(cleanTitle)}</div>${cleanBody ? `<div class="toast-rich-sub">${escHtml(cleanBody)}</div>` : ''}</div>`;
-  el.onclick = () => {
+  makeKeyboardActivatable(el, () => {
     entry.read = true;
     renderInAppNotifInbox();
     if (view) switchView(view);
     el.remove();
-  };
+  });
   $('toastStack')?.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transform = 'translateX(14px) scale(0.96)';
-    el.style.transition = 'opacity .22s ease, transform .22s ease';
-    setTimeout(() => el.remove(), 230);
-  }, 4200);
+  let hideTimer = null;
+  const scheduleHide = () => {
+    hideTimer = setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateX(14px) scale(0.96)';
+      el.style.transition = 'opacity .22s ease, transform .22s ease';
+      setTimeout(() => el.remove(), 230);
+    }, 4200);
+  };
+  const cancelHide = () => { if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; } };
+  el.addEventListener('mouseenter', cancelHide);
+  el.addEventListener('focus', cancelHide);
+  el.addEventListener('mouseleave', scheduleHide);
+  el.addEventListener('blur', scheduleHide);
+  scheduleHide();
 }
 
 function renderNotificationBadges() {

@@ -54,7 +54,7 @@
         </span>
         <span class="brand-wordmark">llm<span class="brand-ctl">ctl</span></span>
       </div>
-      <button class="icon-btn" id="collapseBtn" title="Ocultar panel">
+      <button class="icon-btn" id="collapseBtn" title="Ocultar panel" aria-label="Ocultar panel">
         <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
       </button>
     </div>
@@ -69,7 +69,7 @@
       <div class="central-user-select-row">
         <label class="sr-only" for="centralGlobalUserSelect">Usuario activo</label>
         <select class="clean-select central-user-select" id="centralGlobalUserSelect" title="Cambiar el espacio de usuario gestionado"></select>
-        <button type="button" class="sb-mini-btn central-add-user-btn" id="centralQuickAddUserBtn" title="Gestionar o crear usuarios">
+        <button type="button" class="sb-mini-btn central-add-user-btn" id="centralQuickAddUserBtn" title="Gestionar o crear usuarios" aria-label="Gestionar o crear usuarios">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
@@ -214,7 +214,7 @@
             <span>Proyectos</span>
           </button>
           <div class="sb-section-actions">
-            <button type="button" class="sb-mini-btn" id="newProjectBtn" title="Crear proyecto">
+            <button type="button" class="sb-mini-btn" id="newProjectBtn" title="Crear proyecto" aria-label="Crear proyecto">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
             </button>
             <span class="count-pill" id="projCount">0</span>
@@ -232,7 +232,7 @@
             <span>Conversaciones</span>
           </button>
           <div class="sb-section-actions">
-            <button type="button" class="sb-mini-btn" id="convFilterToggle" title="Filtrar conversaciones">
+            <button type="button" class="sb-mini-btn" id="convFilterToggle" title="Filtrar conversaciones" aria-label="Filtrar conversaciones">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             </button>
             <span class="count-pill" id="convCount">0</span>
@@ -256,7 +256,7 @@
             <span>Informes Deep Research</span>
           </button>
           <div class="sb-section-actions">
-            <button type="button" class="sb-mini-btn" id="reportFilterToggle" title="Filtrar informes">
+            <button type="button" class="sb-mini-btn" id="reportFilterToggle" title="Filtrar informes" aria-label="Filtrar informes">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             </button>
             <span class="count-pill" id="reportCount">0</span>
@@ -280,7 +280,7 @@
   <main id="mainEl" class="empty-state">
     <header class="topbar">
       <div class="topbar-left">
-        <button class="icon-btn" id="openSidebarBtn" title="Mostrar panel" style="display:none">
+        <button class="icon-btn" id="openSidebarBtn" title="Mostrar panel" aria-label="Mostrar panel" style="display:none">
           <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
         <div class="mode-indicator" id="modeIndicator">
@@ -293,7 +293,7 @@
           <span class="status-dot" id="vramLiveDot"></span>
           <span id="vramLiveText">VRAM</span>
         </button>
-        <button type="button" class="icon-btn" id="exportChatBtn" title="Exportar conversación a Markdown (.md)" style="display:none">
+        <button type="button" class="icon-btn" id="exportChatBtn" title="Exportar conversación a Markdown (.md)" aria-label="Exportar conversación a Markdown" style="display:none">
           <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>
         </button>
         <button class="temp-btn" id="tempChatBtn" title="Chat temporal: no se guarda en el historial">
@@ -319,10 +319,10 @@
         <button class="icon-btn" id="themeToggleBtn" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
           <svg class="ic" id="themeToggleIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>
-        <button class="icon-btn" id="refreshBtn" title="Actualizar estado">
+        <button class="icon-btn" id="refreshBtn" title="Actualizar estado" aria-label="Actualizar estado">
           <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
-        <button class="icon-btn" id="logoutBtn" title="Cerrar sesión" style="display:none">
+        <button class="icon-btn" id="logoutBtn" title="Cerrar sesión" aria-label="Cerrar sesión" style="display:none">
           <svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         </button>
       </div>
@@ -666,7 +666,7 @@
         <div class="dr-controls" id="drControls">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div class="dr-cap-bar" id="capBanner" style="flex:1;"></div>
-            <button type="button" class="icon-btn" id="closeDrPanelBtn" title="Ocultar opciones de Deep Research" style="flex-shrink:0;">
+            <button type="button" class="icon-btn" id="closeDrPanelBtn" title="Ocultar opciones de Deep Research" aria-label="Ocultar opciones de Deep Research" style="flex-shrink:0;">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
             </button>
           </div>
@@ -782,8 +782,8 @@
             <textarea class="clean-textarea" id="chatSysPromptInput" rows="3" placeholder="ej: Sé conciso, responde con ejemplos en Python..."></textarea>
           </div>
         </div>
-        <div class="popover slash-popover" id="slashMenu"></div>
-        <div class="popover slash-popover" id="atMenu"></div>
+        <div class="popover slash-popover" id="slashMenu" role="listbox" aria-label="Comandos rápidos"></div>
+        <div class="popover slash-popover" id="atMenu" role="listbox" aria-label="Adjuntar archivos o rutas"></div>
 
         <div class="composer" id="composer">
           <input type="file" id="fileInput" aria-label="Adjuntar archivos" multiple style="display:none" />
@@ -884,7 +884,7 @@
           </p>
           <div id="schedChatLog" style="display:none;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:10px;"></div>
           <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
-            <textarea class="clean-textarea" id="schedChatInput" rows="2" style="flex:1;min-width:220px;" placeholder="ej: Cada lunes a las 8:30 resume mis eventos de la semana con Nextcloud usando el modelo del nodo secundario (y si está apagado usa el servidor)"></textarea>
+            <textarea class="clean-textarea" id="schedChatInput" aria-label="Describe la tarea programada en lenguaje natural" rows="2" style="flex:1;min-width:220px;" placeholder="ej: Cada lunes a las 8:30 resume mis eventos de la semana con Nextcloud usando el modelo del nodo secundario (y si está apagado usa el servidor)"></textarea>
             <div style="display:flex;gap:6px;">
               <button type="button" class="btn btn-sm" id="schedChatResetBtn" title="Limpiar texto">Limpiar</button>
               <button type="button" class="btn btn-primary" id="schedChatSendBtn">Crear en conversación</button>
@@ -894,8 +894,8 @@
 
         <div class="card">
           <div class="card-title"><span>Nueva tarea programada (manual)</span></div>
-          <input class="clean-input" id="schedTitle" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
-          <textarea class="clean-textarea" id="schedPrompt" rows="2" placeholder="Describe una tarea... (también puedes crearla hablando en el chat o por Telegram)" style="width:100%;"></textarea>
+          <input class="clean-input" id="schedTitle" aria-label="Título de la tarea programada" placeholder="Título corto (ej: Resumen diario de IA)" style="width:100%;margin-bottom:8px;" />
+          <textarea class="clean-textarea" id="schedPrompt" aria-label="Instrucciones de la tarea programada" rows="2" placeholder="Describe una tarea... (también puedes crearla hablando en el chat o por Telegram)" style="width:100%;"></textarea>
           <div class="form-grid">
             <div class="field" id="schedTargetUserField">
               <label for="schedTargetUser">Usuario asignado / alcance</label>
@@ -989,7 +989,7 @@
                 <div style="font-size:12px;color:var(--muted);">Notificaciones integradas dentro de llmctl (centro de avisos + tarjetas en vivo) cuando finaliza una tarea programada o cambia un estado importante. Nunca usa ventanas del navegador.</div>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
-                <label class="switch"><input type="checkbox" id="notifPushChk" checked /><span class="slider"></span></label>
+                <label class="switch"><input type="checkbox" id="notifPushChk" aria-label="Activar avisos dentro de la aplicación" checked /><span class="slider"></span></label>
                 <button type="button" class="btn btn-sm" id="testPushBtn">Probar aviso</button>
               </div>
             </div>
@@ -1002,7 +1002,7 @@
                   <a id="notifTgBotLink" class="btn btn-sm" href="#" target="_blank" rel="noopener" style="display:none;text-decoration:none;">Abrir bot en Telegram</a>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <label class="switch"><input type="checkbox" id="notifTgChk" /><span class="slider"></span></label>
+                  <label class="switch"><input type="checkbox" id="notifTgChk" aria-label="Activar notificaciones por Telegram" /><span class="slider"></span></label>
                   <button type="button" class="btn btn-sm" id="detectTgBtn" title="Verifica el token, registra el menú / y detecta tu Chat ID automáticamente">Detectar Chat ID</button>
                   <button type="button" class="btn btn-sm" id="testTgBtn">Probar Telegram</button>
                 </div>
@@ -1030,7 +1030,7 @@
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
                 <span style="font-size:13.5px;font-weight:500;">Discord Webhook</span>
                 <div style="display:flex;align-items:center;gap:8px;">
-                  <label class="switch"><input type="checkbox" id="notifDcChk" /><span class="slider"></span></label>
+                  <label class="switch"><input type="checkbox" id="notifDcChk" aria-label="Activar notificaciones por Discord" /><span class="slider"></span></label>
                   <button type="button" class="btn btn-sm" id="testDcBtn">Probar Discord</button>
                 </div>
               </div>
@@ -1069,7 +1069,7 @@
 
         <div class="mcp-cat-toolbar">
           <div class="sb-section-title" style="padding:0;margin:0;"><span>Conexiones directas (MCPs populares)</span></div>
-          <input class="clean-input mcp-cat-search" id="mcpCatalogSearch" type="search" placeholder="Filtrar conectores (ej: docker, wikipedia, zotero, n8n)..." />
+          <input class="clean-input mcp-cat-search" id="mcpCatalogSearch" aria-label="Filtrar catálogo de conectores MCP" type="search" placeholder="Filtrar conectores (ej: docker, wikipedia, zotero, n8n)..." />
         </div>
         <div class="mcp-catalog-grid" id="mcpCatalogGrid"></div>
 
@@ -1115,7 +1115,7 @@
           </div>
           <div class="search-wrap">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            <input class="search-box" id="mcpSearchInput" placeholder="Buscar servidor, /comando o herramienta..." />
+            <input class="search-box" id="mcpSearchInput" aria-label="Buscar servidor MCP o herramienta" placeholder="Buscar servidor, /comando o herramienta..." />
           </div>
         </div>
         <div id="mcpList"></div>
@@ -1256,7 +1256,7 @@
 
         <div class="card">
           <div class="card-title"><span>Añadir recuerdo manualmente</span></div>
-          <div class="form-grid" style="margin-top:0;grid-template-columns:1fr 160px auto;align-items:end;">
+          <div class="form-grid mem-add-grid" style="margin-top:0;align-items:end;">
             <div class="field">
               <label>Qué quieres que recuerde sobre ti</label>
               <input class="clean-input" id="memFactInput" placeholder="ej: Prefiero respuestas concisas, sistema métrico y ejemplos prácticos" />
@@ -1324,13 +1324,13 @@
                   <input type="checkbox" id="memRagUseEmbChk" />
                   <span>Embeddings Nivel 2</span>
                 </label>
-                <input class="clean-input" id="memRagEmbedInput" placeholder="Alias de embeddings (auto si vacío, ej: nomic-embed)" style="flex:1;min-width:190px;max-width:340px;font-size:12px;padding:5px 9px;" />
+                <input class="clean-input" id="memRagEmbedInput" aria-label="Alias del modelo de embeddings RAG" placeholder="Alias de embeddings (auto si vacío, ej: nomic-embed)" style="flex:1;min-width:190px;max-width:340px;font-size:12px;padding:5px 9px;" />
               </div>
             </div>
             <div>
               <div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:6px;">Skills de este usuario</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-                <input class="clean-input" id="skillSourceInput" placeholder="owner/repo o URL de GitHub (ej: user/mi-skill)" style="flex:1;min-width:200px;font-size:12px;padding:6px 10px;" />
+                <input class="clean-input" id="skillSourceInput" aria-label="Repositorio GitHub de skill" placeholder="owner/repo o URL de GitHub (ej: user/mi-skill)" style="flex:1;min-width:200px;font-size:12px;padding:6px 10px;" />
                 <button type="button" class="btn btn-sm btn-primary" id="skillInstallBtn">Instalar skill</button>
                 <button type="button" class="btn btn-sm" id="skillImportLocalBtn" title="Importar skills detectadas en ~/.agents/skills, ~/.claude/skills, etc.">Importar locales</button>
               </div>
@@ -1718,7 +1718,7 @@
         <div class="card">
           <div class="card-title"><span>Buscar en Hugging Face o añadir preset</span></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-            <input class="clean-input" id="hfSearchInput" style="flex:1;min-width:200px;" placeholder="Buscar GGUF en Hugging Face (ej: qwen3, gemma, llama)..." />
+            <input class="clean-input" id="hfSearchInput" aria-label="Buscar modelos GGUF en Hugging Face" style="flex:1;min-width:200px;" placeholder="Buscar GGUF en Hugging Face (ej: qwen3, gemma, llama)..." />
             <label class="chk-label"><input type="checkbox" id="hfTrustedChk" checked /><span>Solo verificados</span></label>
             <button type="button" class="btn btn-primary" id="hfSearchBtn">Buscar</button>
             <button type="button" class="btn" id="hfResetSearchBtn" title="Limpiar o cancelar búsqueda" style="display:none;">Limpiar</button>
@@ -1809,7 +1809,7 @@
 
   <div class="ui-modal-overlay" id="uiModalOverlay" role="dialog" aria-modal="true" aria-labelledby="uiModalTitle">
     <div class="ui-modal-card">
-      <h3 id="uiModalTitle">Confirmar</h3>
+      <h2 id="uiModalTitle">Confirmar</h2>
       <p id="uiModalBody"></p>
       <input class="clean-input" id="uiModalInput" aria-label="Valor" style="display:none;" />
       <div class="ui-modal-actions">
