@@ -8,7 +8,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
@@ -45,6 +45,9 @@ def invalidate_sqlite_cache(
             cache.pop(k, None)
 
 
+_CACHE_MISS: Any = object()
+
+
 @contextlib.contextmanager
 def open_sqlite(
     db_path: Path,
@@ -58,16 +61,19 @@ def open_sqlite(
     db_path.parent.mkdir(parents=True, exist_ok=True)
     existed = db_path.exists()
     cache_key = sqlite_cache_key(db_path) if existed else None
-    has_cached = cache_key is not None and cache_key in cache
+    cached_meta: Any = cache.get(cache_key, _CACHE_MISS) if cache_key is not None else _CACHE_MISS
     conn = sqlite3.connect(str(db_path), timeout=timeout)
     try:
         conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
-        if not has_cached:
+        if cached_meta is _CACHE_MISS:
             with lock:
                 cur_key = sqlite_cache_key(db_path) if db_path.exists() else None
-                if cur_key is not None and cur_key in cache:
+                cur_meta: Any = (
+                    cache.get(cur_key, _CACHE_MISS) if cur_key is not None else _CACHE_MISS
+                )
+                if cur_meta is not _CACHE_MISS:
                     conn.execute("PRAGMA secure_delete = ON")
-                    meta = cache[cur_key]
+                    meta: T = cur_meta
                 else:
                     conn.execute("PRAGMA journal_mode = WAL")
                     conn.execute("PRAGMA secure_delete = ON")
@@ -81,8 +87,7 @@ def open_sqlite(
                         cache[new_key] = meta
         else:
             conn.execute("PRAGMA secure_delete = ON")
-            assert cache_key is not None
-            meta = cache[cache_key]
+            meta = cached_meta
         yield conn, meta
         if conn.in_transaction:
             conn.commit()

@@ -77,7 +77,7 @@ class LaunchdBackend(ServiceBackend):
             if self.config.web_proxy
             else build_server_argv(self.config)
         )
-        return {
+        plist: dict[str, object] = {
             "Label": LAUNCHD_LABEL,
             "ProgramArguments": argv,
             "RunAtLoad": self.config.web_proxy,
@@ -86,6 +86,11 @@ class LaunchdBackend(ServiceBackend):
             "StandardErrorPath": str(self.log_path),
             "WorkingDirectory": str(Path.home()),
         }
+        if argv:
+            bin_dir = Path(argv[0]).parent
+            if bin_dir.is_dir() and any(bin_dir.glob("*.dylib")):
+                plist["EnvironmentVariables"] = {"DYLD_LIBRARY_PATH": str(bin_dir)}
+        return plist
 
     def build_web_plist_dict(self) -> dict[str, object]:
         user_home = Path.home()
@@ -188,6 +193,15 @@ class LaunchdBackend(ServiceBackend):
                     message=kick.stderr.strip() or proc.stderr.strip() or "Falló launchctl start.",
                     backend=self.name,
                 )
+        elif not self.config.web_proxy:
+            # With RunAtLoad=False, bootstrap registers the job without launching it immediately.
+            kick = self._run_launchctl("kickstart", "-k", self.service_target)
+            if kick.returncode != 0:
+                return ServiceActionResult(
+                    ok=False,
+                    message=kick.stderr.strip() or "Falló launchctl kickstart.",
+                    backend=self.name,
+                )
         if self.config.web_proxy:
             wproc = self._run_launchctl("bootstrap", self.domain_target, str(self.web_plist_path))
             if wproc.returncode != 0:
@@ -230,7 +244,9 @@ class LaunchdBackend(ServiceBackend):
         )
 
     def restart(self) -> ServiceActionResult:
-        if not self.plist_path.exists():
+        if not self.plist_path.exists() or (
+            self.config.web_proxy and not self.web_plist_path.exists()
+        ):
             return self.start()
         proc = self._run_launchctl("kickstart", "-k", self.service_target)
         if proc.returncode != 0:

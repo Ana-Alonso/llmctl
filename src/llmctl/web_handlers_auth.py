@@ -372,12 +372,19 @@ class WebAuthAndHttpMixin:
         host_hdr = (self.headers.get("Host") or "").strip().lower()
         if not host_hdr:
             return True
-        parsed_src = urllib.parse.urlparse(source)
-        src_host = (parsed_src.hostname or "").lower()
-        src_port = parsed_src.port or (443 if parsed_src.scheme == "https" else 80)
-        parsed_host = urllib.parse.urlparse(f"{parsed_src.scheme or 'http'}://{host_hdr}")
-        exp_host = (parsed_host.hostname or "").lower()
-        exp_port = parsed_host.port or (443 if parsed_src.scheme == "https" else 80)
+        try:
+            parsed_src = urllib.parse.urlparse(source)
+            src_host = (parsed_src.hostname or "").lower()
+            src_port = parsed_src.port or (443 if parsed_src.scheme == "https" else 80)
+            parsed_host = urllib.parse.urlparse(f"{parsed_src.scheme or 'http'}://{host_hdr}")
+            exp_host = (parsed_host.hostname or "").lower()
+            exp_port = parsed_host.port or (443 if parsed_src.scheme == "https" else 80)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "csrf_rejected", "message": "Origen cross-site rechazado."},
+            )
+            return False
         if src_host != exp_host or src_port != exp_port:
             self._send_json(
                 HTTPStatus.FORBIDDEN,

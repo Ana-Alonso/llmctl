@@ -49,6 +49,58 @@ def default_headers(
     return headers
 
 
+_SENSITIVE_REDIRECT_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization", "x-api-key"}
+)
+
+
+def _url_origin(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
+class _StripCrossOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip credentials when following HTTP 3xx redirects to a different origin."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        if _url_origin(req.full_url) != _url_origin(new_req.full_url):
+            for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
+                for key in list(hdr_dict):
+                    if key.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        hdr_dict.pop(key, None)
+        return new_req
+
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_SAFE_OPENER = urllib.request.build_opener(_StripCrossOriginAuthRedirectHandler())
+
+
+def safe_urlopen(req: urllib.request.Request | str, *, timeout: float | None = 30.0) -> Any:
+    """Open an HTTP(S) request while stripping auth headers on cross-origin 3xx redirects."""
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _SAFE_OPENER.open(req, timeout=timeout)
+
+
 def request_json(
     url: str,
     *,
@@ -68,7 +120,7 @@ def request_json(
 
     req = urllib.request.Request(safe_url, data=data, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             if raw.lstrip().lower().startswith(("<!doctype html", "<html")):
                 raise HttpError(
@@ -119,7 +171,7 @@ def download_bytes(
     safe_url = validate_http_url(url)
     req = urllib.request.Request(safe_url, headers=default_headers(token=token, extra=headers))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             if on_progress is None:
                 return resp.read()
             total_hdr = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
@@ -170,7 +222,7 @@ def stream_sse_json(
     req = urllib.request.Request(safe_url, data=data, headers=req_headers, method="POST")
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with safe_urlopen(req, timeout=timeout) as resp:
             ctype = ""
             if hasattr(resp, "headers") and resp.headers is not None:
                 ctype = str(resp.headers.get("Content-Type") or "").lower()

@@ -962,6 +962,11 @@ def reassign_scheduled_task(
     with _connect(_ensure_schedules_db(src_cfg, is_global=from_global)) as conn:
         conn.execute("DELETE FROM scheduled_runs WHERE task_id = ?", (int(task_id),))
         conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (int(task_id),))
+    if not from_global:
+        with contextlib.suppress(Exception):
+            from llmctl.tombstones import record_tombstone
+
+            record_tombstone(src_cfg, "schedules", existing.title)
     return get_scheduled_task(dst_cfg, moved.id, is_global=to_global)
 
 

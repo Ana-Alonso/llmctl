@@ -589,10 +589,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
         def do_PUT(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            if not self._verify_same_origin_csrf():
+                return
             if state.proxy_enabled and is_llama_proxy_path(path):
                 self._proxy_to_upstream("PUT")
-                return
-            if not self._verify_same_origin_csrf():
                 return
             if not self._require_auth(path):
                 return
@@ -1920,10 +1920,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
         def do_DELETE(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
+            if not self._verify_same_origin_csrf():
+                return
             if state.proxy_enabled and is_llama_proxy_path(parsed.path):
                 self._proxy_to_upstream("DELETE")
-                return
-            if not self._verify_same_origin_csrf():
                 return
             if not self._require_auth(parsed.path):
                 return
@@ -2167,10 +2167,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            if not self._verify_same_origin_csrf():
+                return
             if state.proxy_enabled and is_llama_proxy_path(path):
                 self._proxy_to_upstream("POST")
-                return
-            if not self._verify_same_origin_csrf():
                 return
             body = self._read_json_body()
             if body is None:
@@ -2836,6 +2836,10 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/skills":
                 action = str(body.get("action") or "add").strip().lower()
                 if action == "import":
+                    if not self._require_admin(
+                        "Solo un administrador puede importar skills locales del servidor."
+                    ):
+                        return
                     imported = import_local_skills(ucfg.skills_dir)
                     publish_live_event("commands_updated", user_id=self._active_user_id())
                     self._send_json(
@@ -2983,9 +2987,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 target_cfg = config_for_user(state.config, target_uid)
                 try:
                     raw_zip = base64.b64decode(content_b64, validate=True)
-                    allow_stdio = not (
-                        state.config.homelab_enabled
-                        and not state.config.homelab_allow_remote_stdio_mcp
+                    _, _, auth_kind = self._authenticated_identity()
+                    allow_stdio = (
+                        self._is_admin()
+                        and auth_kind != "node_token"
+                        and (
+                            self._client_is_loopback()
+                            or bool(state.config.homelab_allow_remote_stdio_mcp)
+                        )
                     )
                     imported = import_user_data_zip(
                         target_cfg, raw_zip, allow_stdio_mcp=allow_stdio
@@ -3379,9 +3388,14 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     raw_zip = base64.b64decode(b64, validate=True)
-                    allow_stdio = not (
-                        state.config.homelab_enabled
-                        and not state.config.homelab_allow_remote_stdio_mcp
+                    _, _, auth_kind = self._authenticated_identity()
+                    allow_stdio = (
+                        self._is_admin()
+                        and auth_kind != "node_token"
+                        and (
+                            self._client_is_loopback()
+                            or bool(state.config.homelab_allow_remote_stdio_mcp)
+                        )
                     )
                     imported = import_user_data_zip(
                         target_cfg,

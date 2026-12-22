@@ -312,12 +312,14 @@ class StdioMcpPool:
         key_lock = self._get_key_lock(key)
 
         for attempt in range(2):
+            dead_sess: _PooledStdioSession | None = None
             with self._lock:
                 sess = self._sessions.get(key)
                 if sess is not None and not sess.alive and not sess.lock.locked():
-                    self._sessions.pop(key, None)
-                    sess.close()
+                    dead_sess = self._sessions.pop(key, None)
                     sess = None
+            if dead_sess is not None:
+                dead_sess.close()
 
             if sess is None:
                 # Serialize cold-start per PoolKey without holding pool-global self._lock.
@@ -357,12 +359,14 @@ class StdioMcpPool:
                 except _McpApplicationError as app_exc:
                     # Valid JSON-RPC error from a healthy server: never kill or double-execute.
                     raise error_cls(str(app_exc)) from None
-                except error_cls:
+                except error_cls as exc:
                     with self._lock:
                         if self._sessions.get(key) is sess:
                             self._sessions.pop(key, None)
                     sess.close()
-                    if attempt == 0:
+                    err_low = str(exc).lower()
+                    is_timeout = "timeout" in err_low or "timed out" in err_low
+                    if attempt == 0 and not is_timeout:
                         continue
                     raise
         raise error_cls("No se pudo ejecutar la sesión MCP stdio.")
