@@ -601,7 +601,7 @@ def uninstall_local_llmctl(
         uninstall_cmds.append(["uv", "tool", "uninstall", PACKAGE_NAME])
     if shutil.which("pipx"):
         uninstall_cmds.append(["pipx", "uninstall", PACKAGE_NAME])
-    if not uninstall_cmds:
+    if method in {"pip", "venv"} or not uninstall_cmds:
         uninstall_cmds.append([sys.executable, "-m", "pip", "uninstall", "-y", PACKAGE_NAME])
     for cmd in uninstall_cmds:
         actions.append(" ".join(cmd))

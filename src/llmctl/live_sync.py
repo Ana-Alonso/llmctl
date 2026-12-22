@@ -67,6 +67,12 @@ class StateWatcherDaemon:
             ("node_link", cfg_dir / "node_link.json", "nodes_updated", ""),
             ("users", cfg_dir / "users.json", "users_updated", ""),
             ("global_schedules_db", cfg_dir / "global_schedules.db", "schedule_updated", ""),
+            (
+                "global_schedules_wal",
+                cfg_dir / "global_schedules.db-wal",
+                "schedule_updated",
+                "",
+            ),
         ]
         user_pairs: list[tuple[str, AppConfig]] = []
         with contextlib.suppress(Exception):
@@ -84,6 +90,12 @@ class StateWatcherDaemon:
                     (f"{uid}:mcp_servers", u_cfg_dir / "mcp_servers.json", "mcp_updated", uid),
                     (f"{uid}:nodes", u_cfg_dir / "nodes.json", "nodes_updated", uid),
                     (f"{uid}:schedules_db", u_cfg_dir / "schedules.db", "schedule_updated", uid),
+                    (
+                        f"{uid}:schedules_wal",
+                        u_cfg_dir / "schedules.db-wal",
+                        "schedule_updated",
+                        uid,
+                    ),
                     (f"{uid}:clock_json", u_st_dir / "clock.json", "schedule_updated", uid),
                     (f"{uid}:user_memory", u_cfg_dir / "user_memory.json", "memory_updated", uid),
                     (
