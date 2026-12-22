@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import re
 import sqlite3
 import threading
@@ -248,87 +247,44 @@ def _ensure_schedules_db(config: AppConfig, *, is_global: bool = False) -> Path:
 
 
 _INIT_SCHED_LOCK = threading.Lock()
-_INIT_SCHED_DBS: set[tuple[str, int, int]] = set()
+_INIT_SCHED_DBS: dict[tuple[str, int, int], None] = {}
 
 
-def _sched_cache_key(db_path: Path) -> tuple[str, int, int] | None:
-    try:
-        st = db_path.stat()
-    except OSError:
-        return None
-    if st.st_size <= 0:
-        return None
-    return (str(db_path.resolve()), int(st.st_ino), int(st.st_ctime_ns))
+def _init_schedules_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHED_SCHEMA)
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(scheduled_tasks)").fetchall()}
+    if "max_runs" not in cols:
+        conn.execute(
+            f"ALTER TABLE scheduled_tasks ADD COLUMN max_runs INTEGER NOT NULL "
+            f"DEFAULT {DEFAULT_MAX_RUNS_PER_TASK}"
+        )
+    if "offline_policy" not in cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN offline_policy TEXT NOT NULL DEFAULT 'fallback'"
+        )
+    if "fallback_model" not in cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN fallback_model TEXT NOT NULL DEFAULT ''"
+        )
+    if "timeout_s" not in cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN timeout_s INTEGER NOT NULL DEFAULT 0")
+    if "scope" not in cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'")
+    if "target_user" not in cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN target_user TEXT NOT NULL DEFAULT ''")
 
 
 @contextlib.contextmanager
 def _connect(db_path: Path) -> Generator[sqlite3.Connection, None, None]:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    existed = db_path.exists()
-    cache_key = _sched_cache_key(db_path) if existed else None
-    needs_init = cache_key is None or cache_key not in _INIT_SCHED_DBS
-    conn = sqlite3.connect(str(db_path), timeout=10.0)
-    try:
-        conn.execute("PRAGMA busy_timeout = 10000")
-        if needs_init:
-            with _INIT_SCHED_LOCK:
-                cur_key = _sched_cache_key(db_path) if db_path.exists() else None
-                if cur_key is None or cur_key not in _INIT_SCHED_DBS:
-                    conn.execute("PRAGMA journal_mode = WAL")
-                    conn.execute("PRAGMA secure_delete = ON")
-                    conn.executescript(_SCHED_SCHEMA)
-                    cols = {
-                        str(r[1])
-                        for r in conn.execute("PRAGMA table_info(scheduled_tasks)").fetchall()
-                    }
-                    if "max_runs" not in cols:
-                        conn.execute(
-                            f"ALTER TABLE scheduled_tasks ADD COLUMN max_runs INTEGER NOT NULL "
-                            f"DEFAULT {DEFAULT_MAX_RUNS_PER_TASK}"
-                        )
-                    if "offline_policy" not in cols:
-                        conn.execute(
-                            "ALTER TABLE scheduled_tasks ADD COLUMN offline_policy TEXT NOT NULL "
-                            "DEFAULT 'fallback'"
-                        )
-                    if "fallback_model" not in cols:
-                        conn.execute(
-                            "ALTER TABLE scheduled_tasks ADD COLUMN fallback_model TEXT NOT NULL "
-                            "DEFAULT ''"
-                        )
-                    if "timeout_s" not in cols:
-                        conn.execute(
-                            "ALTER TABLE scheduled_tasks ADD COLUMN timeout_s INTEGER NOT NULL "
-                            "DEFAULT 0"
-                        )
-                    if "scope" not in cols:
-                        conn.execute(
-                            "ALTER TABLE scheduled_tasks ADD COLUMN scope TEXT NOT NULL "
-                            "DEFAULT 'user'"
-                        )
-                    if "target_user" not in cols:
-                        conn.execute(
-                            "ALTER TABLE scheduled_tasks ADD COLUMN target_user TEXT NOT NULL "
-                            "DEFAULT ''"
-                        )
-                    conn.commit()
-                    if not existed and os.name != "nt":
-                        with contextlib.suppress(OSError):
-                            os.chmod(db_path, 0o600)
-                    new_key = _sched_cache_key(db_path)
-                    if new_key is not None:
-                        _INIT_SCHED_DBS.add(new_key)
-        else:
-            conn.execute("PRAGMA secure_delete = ON")
+    from llmctl.sqlite_store import open_sqlite
+
+    with open_sqlite(
+        db_path,
+        init_fn=_init_schedules_db,
+        cache=_INIT_SCHED_DBS,
+        lock=_INIT_SCHED_LOCK,
+    ) as (conn, _meta):
         yield conn
-        if conn.in_transaction:
-            conn.commit()
-    except Exception:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def _parse_cron_field(expr: str, min_val: int, max_val: int, *, dow: bool = False) -> set[int]:
