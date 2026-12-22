@@ -327,11 +327,16 @@ _CHAT_QUALITY_SYSTEM_PROMPT = (
 )
 
 
+MAX_JOB_HISTORY_EVENTS = 2000
+MAX_CACHED_SESSIONS = 1024
+
+
 @dataclass
 class _ResearchJob:
     job_id: str
     owner_user_id: str = "default"
     history_events: list[dict[str, Any]] = field(default_factory=list)
+    dropped_events: int = 0
     done: bool = False
     report: ResearchReport | None = None
     error: str = ""
@@ -344,6 +349,9 @@ class _ResearchJob:
     def push(self, event_name: str, payload: dict[str, Any]) -> None:
         item = {"event": event_name, "data": payload}
         with self.cond:
+            if len(self.history_events) >= MAX_JOB_HISTORY_EVENTS:
+                self.history_events.pop(0)
+                self.dropped_events += 1
             self.history_events.append(item)
             self.cond.notify_all()
 
@@ -382,7 +390,7 @@ class WebUIState:
             str, tuple[str, ResearchPlan, list[ResearchSource], list[Attachment]]
         ] = OrderedDict()
         self._jobs: OrderedDict[str, _ResearchJob] = OrderedDict()
-        self._sessions: dict[str, tuple[float, str]] = {}
+        self._sessions: OrderedDict[str, tuple[float, str]] = OrderedDict()
         self._model_vram_gb: dict[str, float] = {}
         self.login_limiter = LoginRateLimiter()
         self.shutdown_event = threading.Event()
@@ -444,6 +452,9 @@ class WebUIState:
             for k in expired:
                 self._sessions.pop(k, None)
             self._sessions[tok] = (now + ttl_seconds, uid)
+            self._sessions.move_to_end(tok)
+            while len(self._sessions) > MAX_CACHED_SESSIONS:
+                self._sessions.popitem(last=False)
         return tok
 
     def session_user_id(self, tok: str) -> str | None:
@@ -459,12 +470,16 @@ class WebUIState:
                 if exp <= now:
                     self._sessions.pop(clean, None)
                     return None
+                self._sessions.move_to_end(clean)
                 return uid
         info = get_persistent_session_info(self.config, clean)
         if info is not None:
             persisted_uid, persisted_exp = info
             with self._lock:
                 self._sessions[clean] = (persisted_exp, persisted_uid)
+                self._sessions.move_to_end(clean)
+                while len(self._sessions) > MAX_CACHED_SESSIONS:
+                    self._sessions.popitem(last=False)
             return persisted_uid
         return None
 
@@ -485,7 +500,9 @@ class WebUIState:
         if not clean_uid:
             return 0
         with self._lock:
-            self._sessions = {k: v for k, v in self._sessions.items() if v[1] != clean_uid}
+            self._sessions = OrderedDict(
+                (k, v) for k, v in self._sessions.items() if v[1] != clean_uid
+            )
         return revoke_user_persistent_sessions(self.config, clean_uid)
 
     def revoke_other_sessions(self, keep_tok: str, *, user_id: str | None = None) -> int:
@@ -493,13 +510,13 @@ class WebUIState:
         filter_uid = user_id.strip() if isinstance(user_id, str) else None
         with self._lock:
             if filter_uid is not None:
-                self._sessions = {
-                    k: v
+                self._sessions = OrderedDict(
+                    (k, v)
                     for k, v in self._sessions.items()
                     if v[1] != filter_uid or (clean and k == clean)
-                }
+                )
             elif clean and clean in self._sessions:
-                self._sessions = {clean: self._sessions[clean]}
+                self._sessions = OrderedDict([(clean, self._sessions[clean])])
             else:
                 self._sessions.clear()
         return revoke_other_persistent_sessions(self.config, keep_token=clean, user_id=filter_uid)
@@ -1894,13 +1911,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 idx = 0
                 while not state.shutdown_event.is_set():
                     with job.cond:
-                        if (
-                            idx >= len(job.history_events)
-                            and not job.done
-                            and not state.shutdown_event.is_set()
-                        ):
+                        total_seen = job.dropped_events + len(job.history_events)
+                        if idx >= total_seen and not job.done and not state.shutdown_event.is_set():
                             job.cond.wait(timeout=15.0)
-                        batch = list(job.history_events[idx:])
+                        rel_idx = max(0, idx - job.dropped_events)
+                        batch = list(job.history_events[rel_idx:])
+                        idx = job.dropped_events + len(job.history_events)
                         is_done = job.done
                     if state.shutdown_event.is_set():
                         return
@@ -1908,7 +1924,6 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         for item in batch:
                             if not self._write_sse(item["event"], item["data"]):
                                 return
-                            idx += 1
                         continue
                     if is_done:
                         break

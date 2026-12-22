@@ -238,9 +238,16 @@ def clear_persistent_sessions(config: AppConfig) -> int:
 class LoginRateLimiter:
     """Thread-safe sliding-window rate limiter for Homelab Web UI login attempts."""
 
-    def __init__(self, *, max_attempts: int = 8, window_seconds: float = 300.0) -> None:
+    def __init__(
+        self,
+        *,
+        max_attempts: int = 8,
+        window_seconds: float = 300.0,
+        max_keys: int = 2048,
+    ) -> None:
         self._max_attempts = max(1, int(max_attempts))
         self._window = max(10.0, float(window_seconds))
+        self._max_keys = max(16, int(max_keys))
         self._lock = threading.Lock()
         self._failures: dict[str, list[float]] = {}
 
@@ -252,6 +259,20 @@ class LoginRateLimiter:
         else:
             self._failures.pop(key, None)
         return recent
+
+    def _prune_all_if_full(self, now: float) -> None:
+        if len(self._failures) < self._max_keys:
+            return
+        cutoff = now - self._window
+        for k in list(self._failures):
+            recent = [ts for ts in self._failures[k] if ts > cutoff]
+            if recent:
+                self._failures[k] = recent
+            else:
+                self._failures.pop(k, None)
+        while len(self._failures) >= self._max_keys:
+            oldest_k = next(iter(self._failures))
+            self._failures.pop(oldest_k, None)
 
     def check(self, key: str) -> tuple[bool, int]:
         """Return `(allowed, retry_after_seconds)` for client *key*."""
@@ -268,6 +289,8 @@ class LoginRateLimiter:
         now = time.time()
         with self._lock:
             recent = self._prune(key, now)
+            if key not in self._failures:
+                self._prune_all_if_full(now)
             recent.append(now)
             self._failures[key] = recent
             return len(recent)
