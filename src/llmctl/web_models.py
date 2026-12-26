@@ -9,6 +9,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import urllib.parse
 from collections import deque
 from pathlib import Path
@@ -21,6 +23,7 @@ from llmctl.gguf import (
     KV_CACHE_BYTES_PER_ELEM,
     GgufError,
     GgufInfo,
+    _llama_cpp_cache_dirs,
     estimate_vram_fit,
     inspect_hf_repo_gguf,
     parse_gguf_header,
@@ -39,6 +42,7 @@ from llmctl.presets import (
     get_preset,
     list_presets,
     remove_preset,
+    repo_cache_dirname,
     set_preset_options,
 )
 from llmctl.rag import get_rag_stats
@@ -1010,6 +1014,151 @@ def collect_system_health(config: AppConfig, *, log_lines: int = 80) -> dict[str
         "log_path": log_path,
         "logs": lines,
     }
+
+
+_PARTIAL_DOWNLOAD_SUFFIXES = (".downloadinprogress", ".incomplete", ".part", ".tmp")
+_DL_SAMPLE_LOCK = threading.Lock()
+_DL_SPEED_SAMPLES: dict[str, tuple[float, int, float]] = {}
+_DL_EXPECTED_BYTES: dict[str, int] = {}
+
+
+def _find_partial_download_file(preset: Preset, hf_cache: Path) -> Path | None:
+    """Locate the most recently modified partial GGUF download file for *preset*."""
+    if not preset.hf_repo:
+        return None
+    repo_part = preset.hf_repo.split(":", 1)[0].strip()
+    candidates: list[Path] = []
+
+    if hf_cache.is_dir():
+        target_dir = repo_cache_dirname(preset.hf_repo)
+        repo_dir: Path | None = None
+        direct = hf_cache / target_dir
+        if direct.is_dir():
+            repo_dir = direct
+        else:
+            with contextlib.suppress(OSError):
+                for child in hf_cache.iterdir():
+                    if child.is_dir() and child.name.lower() == target_dir:
+                        repo_dir = child
+                        break
+        if repo_dir is not None:
+            with contextlib.suppress(OSError):
+                candidates.extend(
+                    p
+                    for p in repo_dir.rglob("*")
+                    if p.is_file() and p.name.lower().endswith(_PARTIAL_DOWNLOAD_SUFFIXES)
+                )
+
+    if repo_part:
+        flat_prefix = repo_part.replace("/", "_").lower()
+        for cache_dir in _llama_cpp_cache_dirs(hf_cache):
+            with contextlib.suppress(OSError):
+                candidates.extend(
+                    p
+                    for p in cache_dir.iterdir()
+                    if (
+                        p.is_file()
+                        and p.name.lower().startswith(flat_prefix)
+                        and p.name.lower().endswith(_PARTIAL_DOWNLOAD_SUFFIXES)
+                    )
+                )
+
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime if p.exists() else 0.0)
+
+
+def inspect_model_download_progress(
+    config: AppConfig,
+    alias: str,
+    *,
+    expected_total_bytes: int | None = None,
+    probe_hf_size: bool = False,
+) -> dict[str, Any]:
+    """Inspect active GGUF download progress (bytes, %, speed, ETA) for *alias*."""
+    preset = get_preset(config.models_ini, alias)
+    if preset is None:
+        return {"alias": alias, "downloading": False}
+
+    partial = _find_partial_download_file(preset, config.hf_cache)
+    if partial is None or not partial.exists():
+        with _DL_SAMPLE_LOCK:
+            _DL_SPEED_SAMPLES.pop(alias, None)
+        return {"alias": alias, "downloading": False}
+
+    try:
+        st = partial.stat()
+    except OSError:
+        return {"alias": alias, "downloading": False}
+
+    downloaded = int(st.st_size)
+    now = time.monotonic()
+
+    total_bytes = int(expected_total_bytes or 0)
+    if total_bytes <= 0:
+        with _DL_SAMPLE_LOCK:
+            total_bytes = _DL_EXPECTED_BYTES.get(alias, 0)
+    if total_bytes <= 0 and probe_hf_size and preset.hf_repo:
+        with contextlib.suppress(Exception):
+            info, _fname = inspect_hf_repo_gguf(
+                preset.hf_repo,
+                token=config.hf_token,
+            )
+            if info.file_size_bytes > 0:
+                total_bytes = int(info.file_size_bytes)
+                with _DL_SAMPLE_LOCK:
+                    _DL_EXPECTED_BYTES[alias] = total_bytes
+
+    speed_bps = 0.0
+    with _DL_SAMPLE_LOCK:
+        prev = _DL_SPEED_SAMPLES.get(alias)
+        if prev is not None:
+            prev_t, prev_b, prev_speed = prev
+            dt = now - prev_t
+            db = downloaded - prev_b
+            if dt >= 0.25 and db > 0:
+                inst_speed = db / dt
+                speed_bps = (
+                    (0.45 * inst_speed + 0.55 * prev_speed) if prev_speed > 0 else inst_speed
+                )
+                _DL_SPEED_SAMPLES[alias] = (now, downloaded, speed_bps)
+            else:
+                speed_bps = prev_speed
+        else:
+            _DL_SPEED_SAMPLES[alias] = (now, downloaded, 0.0)
+
+    remaining_bytes: int | None = None
+    pct: float | None = None
+    eta_seconds: int | None = None
+    if total_bytes > 0:
+        remaining_bytes = max(0, total_bytes - downloaded)
+        pct = round(min(99.9, (downloaded / total_bytes) * 100.0), 1)
+        if speed_bps > 1024.0:
+            eta_seconds = round(remaining_bytes / speed_bps)
+
+    return {
+        "alias": alias,
+        "downloading": True,
+        "file": partial.name,
+        "downloaded_bytes": downloaded,
+        "total_bytes": total_bytes if total_bytes > 0 else None,
+        "remaining_bytes": remaining_bytes,
+        "pct": pct,
+        "speed_bps": round(speed_bps, 1) if speed_bps > 0 else None,
+        "eta_seconds": eta_seconds,
+    }
+
+
+def list_active_model_downloads(
+    config: AppConfig, *, probe_hf_size: bool = False
+) -> list[dict[str, Any]]:
+    """Return active GGUF download progress entries for all configured presets."""
+    active: list[dict[str, Any]] = []
+    for preset in list_presets(config.models_ini):
+        prog = inspect_model_download_progress(config, preset.name, probe_hf_size=probe_hf_size)
+        if prog.get("downloading"):
+            active.append(prog)
+    return active
 
 
 def safe_web_error(exc: Exception) -> str:

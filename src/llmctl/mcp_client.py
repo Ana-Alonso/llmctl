@@ -294,6 +294,78 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "buzzsearch",
+        "name": "BuzzSearch",
+        "category": "Investigación",
+        "description": (
+            "Analiza conversaciones reales, opiniones y tendencias de audiencia en Reddit, "
+            "TikTok, YouTube y redes sociales vía MCP HTTP."
+        ),
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "url": "https://buzzsearch.ai/api/mcp",
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+        "fields": [
+            {
+                "key": "url",
+                "label": "URL MCP de BuzzSearch",
+                "placeholder": "https://buzzsearch.ai/api/mcp",
+                "kind": "url",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "key": "Authorization",
+                "label": "API Key / Bearer Token (opcional)",
+                "placeholder": "tu-token-buzzsearch",
+                "kind": "bearer",
+                "required": False,
+                "secret": True,
+            },
+        ],
+    },
+    {
+        "id": "buzz-workspace",
+        "name": "Buzz Team Workspace",
+        "category": "Equipos",
+        "description": (
+            "Conecta espacios de trabajo colaborativos Buzz entre personas y agentes IA "
+            "(relays, compañeros asignados y modelos disponibles) vía MCP HTTP."
+        ),
+        "transport": "http",
+        "command": "",
+        "args": [],
+        "url": "https://buzz.ferrite.run/mcp",
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+        "fields": [
+            {
+                "key": "url",
+                "label": "URL MCP de Buzz Workspace",
+                "placeholder": "https://buzz.ferrite.run/mcp",
+                "kind": "url",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "key": "Authorization",
+                "label": "Bearer Token (opcional)",
+                "placeholder": "tu-token-buzz",
+                "kind": "bearer",
+                "required": False,
+                "secret": True,
+            },
+        ],
+    },
+    {
         "id": "docker",
         "name": "Docker",
         "category": "Homelab",

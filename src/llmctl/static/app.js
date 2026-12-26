@@ -131,6 +131,7 @@ const state = {
   reasoningEffort: (typeof localStorage !== 'undefined' && localStorage.getItem('llmctl_reasoning_effort')) || 'auto',
   deviceRole: 'central',
   managedPresets: [],
+  modelDownloads: {},
   projectFiles: [],
 };
 
@@ -344,8 +345,14 @@ function showToast(msg, type = 'ok') {
 const USER_HUB_VIEWS = new Set(['account', 'memory', 'models', 'nodes', 'notifications', 'privacy', 'health']);
 const SYSTEM_SUB_VIEWS = new Set(['nodes', 'notifications', 'privacy', 'health']);
 
-function switchView(view) {
+function switchView(view, opts = {}) {
   state.activeView = view;
+  if (!opts.skipRoutePersist && typeof persistRouteState === 'function') {
+    persistRouteState(view, {
+      convId: view === 'chat' ? state.currentConvId : '',
+      projectId: view === 'project' ? state.activeProjectId : '',
+    });
+  }
   const inUserHub = USER_HUB_VIEWS.has(view);
   const inSystemSub = SYSTEM_SUB_VIEWS.has(view);
   for (const b of document.querySelectorAll('.nav-btn')) {
@@ -720,11 +727,13 @@ function renderModelsUI() {
   current = getSelectedModelObj();
   const curSuit = modelSuitability(current);
 
-  $('activeModelLabel').textContent = current ? current.alias : 'Sin modelos';
+  $('activeModelLabel').textContent = current
+    ? (typeof formatModelNodeLabel === 'function' ? formatModelNodeLabel(current) : current.alias)
+    : 'Sin modelos';
   $('activeModelDot').className = `status-dot ${curSuit.cls}`;
   $('modelPickerBtn').title = curSuit.reason
-    ? `${current ? current.alias : ''} — ${curSuit.reason}`
-    : (current ? `${current.alias}` : 'Seleccionar modelo');
+    ? `${current ? formatModelNodeLabel(current) : ''} — ${curSuit.reason}`
+    : (current ? `${formatModelNodeLabel(current)}` : 'Seleccionar modelo');
   const localCnt = models.filter(m => !m.is_hybrid_node).length;
   if ($('modelsNavCount')) $('modelsNavCount').textContent = String(localCnt);
 
@@ -740,9 +749,9 @@ function renderModelsUI() {
   for (const m of models) {
     if (seenSched.has(m.alias)) continue;
     seenSched.add(m.alias);
-    const lbl = m.is_central_server
-      ? `${m.alias} (servidor central)`
-      : (m.is_hybrid_node ? `${m.alias} (nodo online)` : m.alias);
+    const lbl = typeof formatModelNodeLabel === 'function'
+      ? formatModelNodeLabel(m)
+      : (m.is_central_server ? `${m.alias} · Servidor central` : m.alias);
     schedOpts.push(`<option value="${escHtml(m.alias)}">${escHtml(lbl)}</option>`);
   }
   for (const n of (state.nodes || [])) {
@@ -751,8 +760,10 @@ function renderModelsUI() {
       const ref = `${nm}@${n.slug}`;
       if (seenSched.has(ref)) continue;
       seenSched.add(ref);
-      const st = n.last_status === 'online' ? 'nodo online' : 'nodo offline';
-      schedOpts.push(`<option value="${escHtml(ref)}">${escHtml(ref)} (${st})</option>`);
+      const lbl = typeof formatModelNodeLabel === 'function'
+        ? formatModelNodeLabel(ref, n)
+        : `${nm} · Nodo ${n.name || n.slug} (${n.last_status === 'online' ? 'online' : 'offline'})`;
+      schedOpts.push(`<option value="${escHtml(ref)}">${escHtml(lbl)}</option>`);
     }
   }
   schedSel.innerHTML = schedOpts.join('');
@@ -811,11 +822,15 @@ function renderModelsUI() {
     row.setAttribute('tabindex', '0');
     row.title = suit.reason || m.alias;
 
+    const dlInfo = (state.modelDownloads && state.modelDownloads[m.alias]) || null;
+    const dlSummary = typeof formatDownloadSummary === 'function' ? formatDownloadSummary(dlInfo) : null;
     let statusBadge = '';
     if (m.is_central_server) {
       statusBadge = '<span class="tag-soft ok">Servidor central</span>';
     } else if (m.is_hybrid_node) {
-      statusBadge = `<span class="tag-soft ok">Híbrido · ${escHtml(m.node_name || m.node_slug)}</span>`;
+      statusBadge = `<span class="tag-soft ok">Nodo · ${escHtml(m.node_name || m.node_slug)}</span>`;
+    } else if (dlSummary) {
+      statusBadge = `<span class="tag-soft warn">${escHtml(dlSummary.badge)}</span>`;
     } else if (suit.cls === 'err') {
       statusBadge = '<span class="tag-soft err">No disponible</span>';
     } else if (isLoading) {
@@ -830,6 +845,10 @@ function renderModelsUI() {
     } else if (ctx) {
       statusBadge = `<span class="ctx-tag">${escHtml(ctx)}</span>`;
     }
+
+    const dlRowHtml = dlSummary
+      ? `<div class="download-progress-wrap"><div class="download-progress-bar"><div class="download-progress-fill" style="width:${dlSummary.pct}%"></div></div>${dlSummary.detail ? `<div class="download-progress-meta">${escHtml(dlSummary.detail)}</div>` : ''}</div>`
+      : '';
 
     const vramActionHtml = (!m.is_hybrid_node && reachable)
       ? (isLoading
@@ -850,7 +869,8 @@ function renderModelsUI() {
           ${vramActionHtml}
         </span>
       </div>
-      <div class="model-caps">${capChipsHtml(m)}</div>`;
+      <div class="model-caps">${capChipsHtml(m)}</div>
+      ${dlRowHtml}`;
     row.onclick = () => selectModel(m.alias);
     row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectModel(m.alias); } };
     const actBtn = row.querySelector('.vram-act-btn');
@@ -3028,6 +3048,21 @@ function connectNotificationStream() {
       if (state.activeView !== 'scheduled') $('schedNotifDot')?.classList.add('show');
       else scheduleLiveRefresh('scheduled', () => loadSchedules(), 120);
     });
+    es.addEventListener('model_download_progress', (ev) => {
+      let evData = {};
+      try { evData = JSON.parse(ev.data || '{}'); } catch (_) {}
+      const alias = String(evData.alias || '').trim();
+      if (!alias) return;
+      if (evData.downloading) {
+        state.modelDownloads[alias] = evData;
+      } else {
+        delete state.modelDownloads[alias];
+      }
+      renderModelsUI();
+      if (state.activeView === 'models' && !isEditingModelCard()) {
+        renderManagedModels();
+      }
+    });
     es.addEventListener('models_updated', (ev) => {
       let evData = {};
       try { evData = JSON.parse(ev.data || '{}'); } catch (_) {}
@@ -4641,7 +4676,34 @@ async function init() {
     loadNodes(),
     loadMemory(),
     loadUsers(),
-  ]).then(() => syncCentralNavCounts()).catch(() => {});
+  ]).then(async () => {
+    syncCentralNavCounts();
+    if (typeof readPersistedRoute === 'function') {
+      const savedRoute = readPersistedRoute();
+      if (savedRoute) {
+        if (savedRoute.view === 'chat' && savedRoute.convId) {
+          await openConversation(savedRoute.convId).catch(() => switchView('chat'));
+        } else if (savedRoute.view === 'project' && savedRoute.projectId) {
+          await openProjectWorkspace(savedRoute.projectId).catch(() => switchView('project'));
+        } else if (savedRoute.view && savedRoute.view !== 'chat') {
+          switchView(savedRoute.view);
+        }
+      }
+    }
+  }).catch(() => {});
+  if (typeof window !== 'undefined' && typeof parseRouteHash === 'function') {
+    window.addEventListener('hashchange', () => {
+      const target = parseRouteHash(window.location.hash);
+      if (!target) return;
+      if (target.view === 'chat' && target.convId && target.convId !== state.currentConvId) {
+        openConversation(target.convId).catch(() => {});
+      } else if (target.view === 'project' && target.projectId && target.projectId !== state.activeProjectId) {
+        openProjectWorkspace(target.projectId).catch(() => {});
+      } else if (target.view !== state.activeView) {
+        switchView(target.view, { skipRoutePersist: true });
+      }
+    });
+  }
   connectNotificationStream();
   bindHeroQuickPrompts();
   startHeroTypewriter();
@@ -6785,6 +6847,13 @@ async function loadManagedModels() {
     if (!r.ok) return;
     const d = await r.json();
     state.managedPresets = d.presets || [];
+    if (Array.isArray(d.downloads)) {
+      const dlMap = {};
+      for (const dl of d.downloads) {
+        if (dl && dl.alias && dl.downloading) dlMap[dl.alias] = dl;
+      }
+      state.modelDownloads = dlMap;
+    }
     if (Array.isArray(d.nodes)) state.nodes = d.nodes;
     state.modelsMax = Math.max(1, Number(d.models_max || state.cfg?.models_max || 1));
     if (d.hardware_limits) state.hardwareLimits = d.hardware_limits;
@@ -7095,15 +7164,22 @@ function renderManagedModels() {
     const card = document.createElement('div');
     card.className = 'item-card';
     const srcText = m.hf_repo || m.model_path || 'Preset local';
+    const dlInfo = (state.modelDownloads && state.modelDownloads[m.alias]) || null;
+    const dlSummary = typeof formatDownloadSummary === 'function' ? formatDownloadSummary(dlInfo) : null;
+    const dlCardHtml = dlSummary
+      ? `<div class="download-progress-wrap" style="margin-top:8px;"><div class="download-progress-bar"><div class="download-progress-fill" style="width:${dlSummary.pct}%"></div></div>${dlSummary.detail ? `<div class="download-progress-meta">${escHtml(dlSummary.detail)}</div>` : ''}</div>`
+      : '';
     card.innerHTML = `
       <div class="item-top">
         <div>
           <div style="font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="status-dot ${isLoaded ? 'loaded' : ''}"></span>
             <span>${escHtml(m.alias)}</span>
+            ${dlSummary ? `<span class="tag-soft warn">${escHtml(dlSummary.badge)}</span>` : ''}
             ${isLoaded ? '<span class="tag-soft ok">En VRAM</span>' : ''}
             ${m.ctx_size ? `<span class="tag-soft">${escHtml(fmtCtx(m.ctx_size))}</span>` : ''}
           </div>
+          ${dlCardHtml}
           <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-top:4px;">${escHtml(srcText)}</div>
           <div class="model-caps" style="margin-top:6px;">${capChipsHtml(m)}</div>
         </div>
