@@ -113,17 +113,53 @@ class WebDomainHandlersMixin:
         )
 
     def _handle_schedule_create(self, body: dict[str, Any]) -> None:
-        try:
-            sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
-                body=body, allow_explicit_unassigned=True
+        raw_scope = str(body.get("scope") or "").strip().lower()
+        raw_target_users = (
+            [str(u).strip() for u in body.get("target_users") or [] if str(u).strip()]
+            if isinstance(body.get("target_users"), list)
+            else []
+        )
+        raw_target_teams = (
+            [str(t).strip() for t in body.get("target_teams") or [] if str(t).strip()]
+            if isinstance(body.get("target_teams"), list)
+            else []
+        )
+        is_multi_user = raw_scope == "users" or bool(raw_target_users or raw_target_teams)
+        if is_multi_user:
+            if not self._require_admin(
+                "Solo un administrador puede enviar tareas a varios usuarios o equipos."
+            ):
+                return
+            from llmctl.users import resolve_recipient_user_ids
+
+            resolved_recips = resolve_recipient_user_ids(
+                self.ui_state.config, raw_target_users, raw_target_teams
             )
-        except PermissionError as exc:
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
-            return
+            if not resolved_recips:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Selecciona al menos un usuario o equipo con miembros."},
+                )
+                return
+            sched_cfg = self.ui_state.config
+            sched_is_global = True
+            sched_uid = ""
+            eff_scope = "users"
+        else:
+            try:
+                sched_cfg, sched_is_global, sched_uid = self._resolve_schedule_scope(
+                    body=body, allow_explicit_unassigned=True
+                )
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                return
+            eff_scope = "global" if sched_is_global else "user"
+            resolved_recips = []
         preset = str(body.get("preset") or "daily").strip().lower()
         time_hhmm = str(body.get("time") or "09:00").strip()
         custom_cron = str(body.get("custom_cron") or "").strip()
         run_date = str(body.get("run_date") or "").strip()
+        stop_condition = str(body.get("stop_condition") or "").strip()
         try:
             weekday = int(body.get("weekday", 1))
             expr, label = build_schedule_expr(
@@ -151,15 +187,18 @@ class WebDomainHandlersMixin:
                 offline_policy=str(body.get("offline_policy") or "fallback"),
                 fallback_model=str(body.get("fallback_model") or ""),
                 timeout_s=int(body.get("timeout_s") or body.get("timeout") or 0),
-                scope="global" if sched_is_global else "user",
+                scope=eff_scope,
                 target_user="" if sched_is_global else sched_uid,
+                stop_condition=stop_condition,
+                target_users=raw_target_users if is_multi_user else [],
+                target_teams=raw_target_teams if is_multi_user else [],
                 is_global=sched_is_global,
             )
         except (ValueError, TypeError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
         if sched_is_global:
-            publish_live_event("schedule_updated", task_id=task.id, scope="global")
+            publish_live_event("schedule_updated", task_id=task.id, scope=eff_scope)
         else:
             publish_live_event("schedule_updated", task_id=task.id, user_id=sched_uid)
         owner_u = get_user(self.ui_state.config, sched_uid) if sched_uid else None
@@ -167,9 +206,13 @@ class WebDomainHandlersMixin:
             **task.to_dict(),
             "owner_user_id": "" if sched_is_global else sched_uid,
             "owner_display_name": (
-                "Todos los nodos (Global)"
-                if sched_is_global
-                else (owner_u.display_name or owner_u.username if owner_u else sched_uid)
+                f"Equipo ({len(resolved_recips)} usuarios)"
+                if is_multi_user
+                else (
+                    "Todos los nodos (Global)"
+                    if sched_is_global
+                    else (owner_u.display_name or owner_u.username if owner_u else sched_uid)
+                )
             ),
         }
         self._send_json(HTTPStatus.CREATED, {"task": task_payload})

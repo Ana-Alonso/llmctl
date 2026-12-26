@@ -277,6 +277,28 @@ def build_builtin_assistant_tools() -> list[dict[str, Any]]:
                                 "offline_policy='fallback' (vacío=automático)."
                             ),
                         },
+                        "stop_condition": {
+                            "type": "string",
+                            "description": (
+                                "Condición opcional para desactivar automáticamente la tarea "
+                                "al cumplirse (ej: 'contains:LISTO', 'regex:aprobado', o "
+                                "criterio en lenguaje natural)."
+                            ),
+                        },
+                        "target_users": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Lista opcional de IDs de usuarios destinatarios (modo empresa)."
+                            ),
+                        },
+                        "target_teams": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "Lista opcional de IDs de equipos destinatarios (modo empresa)."
+                            ),
+                        },
                     },
                     "required": ["title", "prompt", "preset"],
                 },
@@ -587,9 +609,24 @@ def execute_builtin_assistant_tool(
         )
         offline_policy = str(args.get("offline_policy") or "fallback").strip().lower()
         fallback_model = str(args.get("fallback_model") or "").strip()
+        stop_condition = str(args.get("stop_condition") or "").strip()
+        raw_target_users = (
+            [str(u).strip() for u in args.get("target_users") or [] if str(u).strip()]
+            if isinstance(args.get("target_users"), list)
+            else []
+        )
+        raw_target_teams = (
+            [str(t).strip() for t in args.get("target_teams") or [] if str(t).strip()]
+            if isinstance(args.get("target_teams"), list)
+            else []
+        )
         raw_scope = str(args.get("scope") or "").strip().lower()
         raw_target_user = str(args.get("target_user") or "").strip()
-        use_global = raw_scope == "global" or raw_target_user.lower() in {"all", "global"}
+        is_multi_user = bool(raw_target_users or raw_target_teams) or raw_scope == "users"
+        use_global = (
+            is_multi_user or raw_scope == "global" or raw_target_user.lower() in {"all", "global"}
+        )
+        eff_scope = "users" if is_multi_user else ("global" if use_global else "user")
         from llmctl.notifications import _infer_user_id_from_config
 
         inferred_uid = _infer_user_id_from_config(config)
@@ -611,8 +648,11 @@ def execute_builtin_assistant_tool(
                 model=model,
                 offline_policy=offline_policy,
                 fallback_model=fallback_model,
-                scope="global" if use_global else "user",
+                scope=eff_scope,
                 target_user="" if use_global else (raw_target_user or inferred_uid),
+                stop_condition=stop_condition,
+                target_users=raw_target_users,
+                target_teams=raw_target_teams,
                 is_global=use_global,
             )
         except (ValueError, TypeError) as exc:

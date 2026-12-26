@@ -810,3 +810,192 @@ def config_for_user(base_config: AppConfig, user_id: str | None) -> AppConfig:
         skills_dir=user_cfg_dir / "skills",
         log_dir=user_root / "logs",
     )
+
+
+@dataclass
+class Team:
+    """Reusable enterprise group of users for multi-recipient task targeting."""
+
+    id: str
+    name: str
+    description: str = ""
+    member_ids: list[str] = field(default_factory=list)
+    created_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Team:
+        members: list[str] = []
+        seen: set[str] = set()
+        for m in raw.get("member_ids") or []:
+            uid = str(m).strip()
+            if uid and uid not in seen:
+                seen.add(uid)
+                members.append(uid)
+        return cls(
+            id=str(raw.get("id") or f"team_{uuid.uuid4().hex[:8]}").strip(),
+            name=str(raw.get("name") or "").strip()[:80],
+            description=str(raw.get("description") or "").strip()[:240],
+            member_ids=members,
+            created_at=str(raw.get("created_at") or ""),
+        )
+
+
+def teams_path(base_config: AppConfig) -> Path:
+    """Return central `<state_dir>/teams.json` path (unwrapping per-user configs)."""
+    root = base_config.state_dir
+    if root.name == "state" and root.parent.parent.name == "users":
+        root = root.parent.parent.parent
+    return root / "teams.json"
+
+
+def list_teams(base_config: AppConfig) -> list[Team]:
+    """Load all enterprise teams from `teams.json`."""
+    path = teams_path(base_config)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    items = raw.get("teams") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    out: list[Team] = []
+    for item in items:
+        if isinstance(item, dict):
+            team = Team.from_dict(item)
+            if team.id and team.name:
+                out.append(team)
+    return out
+
+
+def _save_teams(base_config: AppConfig, teams: list[Team]) -> None:
+    path = teams_path(base_config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {"teams": [t.to_dict() for t in teams]},
+        indent=2,
+        ensure_ascii=False,
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix=".teams.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload + "\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def get_team(base_config: AppConfig, team_id: str) -> Team | None:
+    clean = (team_id or "").strip()
+    if not clean:
+        return None
+    return next((t for t in list_teams(base_config) if t.id == clean), None)
+
+
+def create_team(
+    base_config: AppConfig,
+    *,
+    name: str,
+    member_ids: list[str] | None = None,
+    description: str = "",
+) -> Team:
+    """Create a reusable enterprise team validated against existing users."""
+    clean_name = (name or "").strip()[:80]
+    if not clean_name:
+        raise ValueError("El nombre del equipo es obligatorio.")
+    teams = list_teams(base_config)
+    if any(t.name.lower() == clean_name.lower() for t in teams):
+        raise ValueError(f"Ya existe un equipo llamado '{clean_name}'.")
+    valid_uids = {u.id for u in list_users(base_config)}
+    clean_members: list[str] = []
+    for raw_uid in member_ids or []:
+        uid = str(raw_uid).strip()
+        if uid in valid_uids and uid not in clean_members:
+            clean_members.append(uid)
+    team = Team(
+        id=f"team_{slugify_user_id(clean_name)[:20]}_{uuid.uuid4().hex[:6]}",
+        name=clean_name,
+        description=(description or "").strip()[:240],
+        member_ids=clean_members,
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    teams.append(team)
+    _save_teams(base_config, teams)
+    return team
+
+
+def update_team(
+    base_config: AppConfig,
+    team_id: str,
+    *,
+    name: str | None = None,
+    member_ids: list[str] | None = None,
+    description: str | None = None,
+) -> Team | None:
+    """Update an existing enterprise team's name, description, or members."""
+    teams = list_teams(base_config)
+    target = next((t for t in teams if t.id == team_id), None)
+    if target is None:
+        return None
+    if name is not None:
+        clean_name = name.strip()[:80]
+        if not clean_name:
+            raise ValueError("El nombre del equipo no puede estar vacío.")
+        if any(t.id != team_id and t.name.lower() == clean_name.lower() for t in teams):
+            raise ValueError(f"Ya existe un equipo llamado '{clean_name}'.")
+        target.name = clean_name
+    if description is not None:
+        target.description = description.strip()[:240]
+    if member_ids is not None:
+        valid_uids = {u.id for u in list_users(base_config)}
+        clean_members: list[str] = []
+        for raw_uid in member_ids:
+            uid = str(raw_uid).strip()
+            if uid in valid_uids and uid not in clean_members:
+                clean_members.append(uid)
+        target.member_ids = clean_members
+    _save_teams(base_config, teams)
+    return target
+
+
+def delete_team(base_config: AppConfig, team_id: str) -> bool:
+    """Delete an enterprise team by id."""
+    teams = list_teams(base_config)
+    kept = [t for t in teams if t.id != team_id]
+    if len(kept) == len(teams):
+        return False
+    _save_teams(base_config, kept)
+    return True
+
+
+def resolve_recipient_user_ids(
+    base_config: AppConfig,
+    target_users: list[str] | None = None,
+    target_teams: list[str] | None = None,
+) -> list[str]:
+    """Expand direct user IDs + team IDs into a deduplicated list of valid user IDs."""
+    valid_uids = {u.id for u in list_users(base_config)}
+    teams_by_id = {t.id: t for t in list_teams(base_config)}
+    resolved: list[str] = []
+    seen: set[str] = set()
+
+    def _add(uid: str) -> None:
+        clean = str(uid).strip()
+        if clean and clean in valid_uids and clean not in seen:
+            seen.add(clean)
+            resolved.append(clean)
+
+    for uid in target_users or []:
+        _add(uid)
+    for tid in target_teams or []:
+        team = teams_by_id.get(str(tid).strip())
+        if team is not None:
+            for member_uid in team.member_ids:
+                _add(member_uid)
+    return resolved
