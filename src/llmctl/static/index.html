@@ -597,6 +597,34 @@
           </details>
         </div>
 
+        <div class="card" id="teamsCard">
+          <div class="card-title">
+            <span>Equipos y grupos (Modo empresa)</span>
+            <span class="tag-soft">Envío multiusuario</span>
+          </div>
+          <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted);line-height:1.45;">
+            Agrupa usuarios en equipos reutilizables (ej. Ingeniería, Dirección) para enviar tareas programadas y avisos a varios destinatarios específicos a la vez.
+          </p>
+          <div id="teamsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+          <div class="form-grid" style="margin-top:4px;">
+            <div class="field">
+              <label for="teamNameInput">Nombre del equipo</label>
+              <input class="clean-input" id="teamNameInput" placeholder="Ej: Ingeniería" />
+            </div>
+            <div class="field">
+              <label for="teamDescInput">Descripción (opcional)</label>
+              <input class="clean-input" id="teamDescInput" placeholder="Ej: Equipo técnico backend" />
+            </div>
+          </div>
+          <div style="margin-top:10px;">
+            <div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:6px;">Miembros del equipo</div>
+            <div id="teamMembersPicker" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+          </div>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-primary" id="createTeamBtn">Crear equipo</button>
+          </div>
+        </div>
+
         <div class="card" id="nodeTokensCard" style="display:none;">
           <div class="card-title">
             <span>Tokens revocables para nodos secundarios</span>
@@ -948,6 +976,17 @@
               <label>Modelo de respaldo (servidor)</label>
               <select class="clean-select" id="schedFallbackModel"></select>
             </div>
+            <div class="field" style="grid-column:1 / -1;">
+              <label for="schedStopCondition">Condición de parada automática (opcional)</label>
+              <input class="clean-input" id="schedStopCondition" placeholder="Ej: contains:LISTO · regex:aprobado · o criterio natural ('cuando el precio baje de 50€')" />
+            </div>
+          </div>
+          <div id="schedMultiTargetBox" style="display:none;margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);">
+            <div style="font-size:12.5px;font-weight:600;margin-bottom:8px;">Destinatarios específicos (Modo empresa)</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">Equipos:</div>
+            <div id="schedTargetTeamsChips" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;"></div>
+            <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">Usuarios individuales:</div>
+            <div id="schedTargetUsersChips" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
           </div>
           <div style="margin-top:14px;display:flex;justify-content:flex-end;">
             <button class="btn btn-primary" id="saveSchedBtn">Guardar tarea programada</button>

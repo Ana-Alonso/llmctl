@@ -132,6 +132,7 @@ const state = {
   deviceRole: 'central',
   managedPresets: [],
   modelDownloads: {},
+  teams: [],
   projectFiles: [],
 };
 
@@ -2318,14 +2319,16 @@ function renderClockSettings(clock) {
 
 function taskScopeQuery(t) {
   if (!t) return '';
-  if (t.scope === 'global') return '?scope=global';
+  if (t.scope === 'global' || t.scope === 'users') return '?scope=global';
   if (t.owner_user_id) return `?user_id=${encodeURIComponent(t.owner_user_id)}`;
   return '';
 }
 
 function taskStateKey(t) {
   if (!t) return '';
-  return t.scope === 'global' ? `global:${t.id}` : `user:${t.owner_user_id || 'active'}:${t.id}`;
+  return (t.scope === 'global' || t.scope === 'users')
+    ? `global:${t.id}`
+    : `user:${t.owner_user_id || 'active'}:${t.id}`;
 }
 
 function populateScheduleUserSelect() {
@@ -2337,7 +2340,10 @@ function populateScheduleUserSelect() {
   if (!isCentral) return;
   const prev = sel.dataset.touched === '1' ? sel.value : null;
   const activeId = (state.activeUser && state.activeUser.id) || 'default';
-  const opts = ['<option value="">🌐 Sin usuario (ejecutar en todos los nodos)</option>'];
+  const opts = [
+    '<option value="">🌐 Sin usuario (ejecutar en todos los nodos)</option>',
+    '<option value="__multi__">👥 Varios usuarios / Equipos (Modo empresa)</option>',
+  ];
   for (const u of (state.users || [])) {
     const lbl = `${u.display_name || u.username} (@${u.username || u.id})`;
     opts.push(`<option value="${escHtml(u.id)}">👤 ${escHtml(lbl)}</option>`);
@@ -2348,6 +2354,7 @@ function populateScheduleUserSelect() {
   } else {
     sel.value = activeId;
   }
+  if (typeof renderSchedMultiTargetPickers === 'function') renderSchedMultiTargetPickers();
   syncSchedOfflineFields();
 }
 
@@ -2361,6 +2368,9 @@ async function loadSchedules() {
   state.schedSuggestions = data.suggestions || [];
   if (Array.isArray(data.users) && data.users.length && (!state.users || !state.users.length)) {
     state.users = data.users;
+  }
+  if (Array.isArray(data.teams)) {
+    state.teams = data.teams;
   }
   if (data.clock) renderClockSettings(data.clock);
   if (data.storage_path && $('schedStorageHint')) {
@@ -2444,17 +2454,24 @@ function renderSchedules() {
     const tKey = taskStateKey(t);
     const tQuery = taskScopeQuery(t);
     const isGlobalTask = t.scope === 'global';
+    const isMultiUserTask = t.scope === 'users';
     const isReadOnly = Boolean(t.read_only);
     const isOpen = Boolean(state.openSchedRuns[tKey]);
     const parsedSch = parseSchedExprForEdit(t.schedule_expr);
-    const scopeBadge = isGlobalTask
-      ? `<span class="tag-soft global-scope">${isReadOnly ? '🌐 Central (Global · lectura)' : '🌐 Todos los nodos (Global)'}</span>`
-      : `<span class="tag-soft">👤 ${escHtml(t.owner_display_name || t.target_user || (state.activeUser && state.activeUser.display_name) || 'Usuario')}</span>`;
+    const scopeBadge = isMultiUserTask
+      ? `<span class="tag-soft global-scope">👥 ${escHtml(t.owner_display_name || 'Equipo / Varios usuarios')}</span>`
+      : (isGlobalTask
+        ? `<span class="tag-soft global-scope">${isReadOnly ? '🌐 Central (Global · lectura)' : '🌐 Todos los nodos (Global)'}</span>`
+        : `<span class="tag-soft">👤 ${escHtml(t.owner_display_name || t.target_user || (state.activeUser && state.activeUser.display_name) || 'Usuario')}</span>`);
     const stBadge = t.last_status === 'ok' ? '<span class="tag-soft ok">OK</span>'
+      : (t.last_status === 'stopped_by_condition' ? `<span class="tag-soft warn" title="${escHtml(t.stop_triggered_reason || 'Condición de parada cumplida')}">🛑 Detenida por condición</span>`
       : (t.last_status === 'error' ? '<span class="tag-soft err">Error</span>'
       : (t.last_status === 'waiting_node' ? '<span class="tag-soft warn">Esperando nodo</span>'
       : (t.last_status === 'skipped' ? '<span class="tag-soft">Omitida</span>'
-      : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>'))));
+      : (t.last_status === 'running' ? '<span class="tag-soft on">Ejecutando...</span>' : '<span class="tag-soft">Pendiente</span>')))));
+    const stopCondBadge = t.stop_condition
+      ? `<span class="tag-soft" title="Condición de parada: ${escHtml(t.stop_condition)}">🛑 Parada: ${escHtml(t.stop_condition.slice(0, 36))}${t.stop_condition.length > 36 ? '…' : ''}</span>`
+      : '';
     const polLbl = (isGlobalTask || (t.model && t.model.includes('@')))
       ? (t.offline_policy === 'defer' ? ' · si offline: esperar nodo'
         : (t.offline_policy === 'skip' ? ' · si offline: omitir'
@@ -2468,6 +2485,7 @@ function renderSchedules() {
             <span>${escHtml(t.title)}</span>
             ${scopeBadge}
             <span class="tag-soft on">${escHtml(t.schedule_label)}</span>
+            ${stopCondBadge}
             ${stBadge}
           </div>
           <div style="font-size:12.5px;color:var(--text-soft);margin-top:5px;">${escHtml(t.prompt)}</div>
@@ -5668,6 +5686,7 @@ async function loadUsers() {
         : `Espacio activo: ${uname}`;
     }
     if ($('usersNavCount')) $('usersNavCount').textContent = String(state.users.length || 1);
+    if (typeof loadTeams === 'function') loadTeams();
     if ($('accountActiveBadge')) {
       $('accountActiveBadge').textContent = state.deviceRole === 'node'
         ? `Nodo secundario: ${uname}`
@@ -6491,6 +6510,7 @@ if ($('schedOfflinePolicy')) $('schedOfflinePolicy').addEventListener('change', 
 if ($('schedTargetUser')) {
   $('schedTargetUser').addEventListener('change', () => {
     $('schedTargetUser').dataset.touched = '1';
+    if (typeof renderSchedMultiTargetPickers === 'function') renderSchedMultiTargetPickers();
     syncSchedOfflineFields();
   });
 }
@@ -6500,6 +6520,7 @@ $('saveSchedBtn').onclick = async () => {
   const chosenModel = $('schedModel').value || 'auto';
   const targetUserEl = $('schedTargetUser');
   const targetUserVal = (state.deviceRole !== 'node' && targetUserEl) ? targetUserEl.value : undefined;
+  const isMultiTarget = state.deviceRole !== 'node' && targetUserVal === '__multi__';
   const isGlobalTask = state.deviceRole !== 'node' && targetUserVal === '';
   const needsOfflinePolicy = isGlobalTask || chosenModel.includes('@');
   const payload = {
@@ -6512,10 +6533,18 @@ $('saveSchedBtn').onclick = async () => {
     custom_cron: $('schedCron').value.trim(),
     mode: 'chat',
     model: chosenModel,
+    stop_condition: $('schedStopCondition') ? $('schedStopCondition').value.trim() : '',
     offline_policy: needsOfflinePolicy ? ($('schedOfflinePolicy')?.value || 'fallback') : 'fallback',
     fallback_model: needsOfflinePolicy ? ($('schedFallbackModel')?.value || '') : '',
   };
-  if (targetUserVal !== undefined) {
+  if (isMultiTarget) {
+    const recips = typeof getSelectedSchedRecipients === 'function'
+      ? getSelectedSchedRecipients()
+      : { target_users: [], target_teams: [] };
+    payload.scope = 'users';
+    payload.target_users = recips.target_users;
+    payload.target_teams = recips.target_teams;
+  } else if (targetUserVal !== undefined) {
     payload.target_user = targetUserVal;
   }
   const r = await fetch('/api/schedules', {
@@ -6524,7 +6553,13 @@ $('saveSchedBtn').onclick = async () => {
   const d = await r.json();
   if (!r.ok) return showToast(d.error || 'Error guardando tarea', 'err');
   $('schedTitle').value = ''; $('schedPrompt').value = '';
-  showToast(isGlobalTask ? 'Tarea global guardada (se ejecutará en todos los nodos)' : 'Tarea programada guardada', 'ok');
+  if ($('schedStopCondition')) $('schedStopCondition').value = '';
+  showToast(
+    isMultiTarget
+      ? 'Tarea de equipo guardada (se enviará a los destinatarios seleccionados)'
+      : (isGlobalTask ? 'Tarea global guardada (se ejecutará en todos los nodos)' : 'Tarea programada guardada'),
+    'ok',
+  );
   loadSchedules();
   if (state.deviceRole !== 'node') loadCentralOverview();
 };
