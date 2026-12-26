@@ -2,6 +2,13 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.44.1] - 2026-12-26
+
+### Fixed
+- **Automatic `llama-server` Preset Reload on Model Load (#171)**:
+  - Added `ServiceBackend.restart_llama_router()` across `SystemdBackend`, `LaunchdBackend`, and `ProcessBackend` to restart **only** `llama-server` without interrupting `llmctl-web`.
+  - Automatically reloads `llama-server` presets and retries model loading in `POST /api/models/load` and `ensure_model_loaded_for_chat()` when a newly added preset in `models.ini` is not yet registered in the running router (`model '<alias>' not found`).
+
 ## [0.44.0] - 2026-12-26
 
 ### Added

@@ -28,8 +28,8 @@ pip install --user llmctl-cli
 
 ### Paquetes nativos
 Disponibles en cada [GitHub Release](https://github.com/Ana-Alonso/llmctl/releases):
-- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.44.0-1.*.noarch.rpm`
-- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.44.0_all.deb`
+- **Fedora / RHEL (`.rpm`):** `sudo dnf install ./llmctl-0.44.1-1.*.noarch.rpm`
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./llmctl_0.44.1_all.deb`
 - **Homebrew / Scoop:** manifiestos adjuntos en cada release.
 
 ---
