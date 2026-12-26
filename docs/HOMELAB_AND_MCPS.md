@@ -56,6 +56,7 @@ Abre **Conectores MCP** en la Web UI para conectar herramientas personales y de 
 | Categoría | Conectores incluidos | Qué permiten hacer |
 | :--- | :--- | :--- |
 | **Homelab** | **Nextcloud**, **Home Assistant**, **Paperless-ngx** | Nextcloud directo con URL + usuario + App Password (`uvx nextcloud-mcp-server`); Home Assistant y Paperless-ngx vía MCP HTTP con Bearer Token opcional. |
+| **Investigación y Equipos** | **BuzzSearch**, **Buzz Team Workspace** | Conectores HTTP listos en 1 clic: análisis de conversaciones y tendencias en redes sociales (`https://buzzsearch.ai/api/mcp`) y espacios colaborativos Buzz (`https://buzz.ferrite.run/mcp`). |
 | **Web** | **Fetch Web**, **Brave Search** | Leer páginas web en Markdown limpio y buscar en internet. |
 | **Notas** | **Obsidian Vault**, **Notion** | Conecta **una o varias bóvedas** de Obsidian (con etiqueta opcional) y páginas de Notion. |
 | **Productividad** | **Todoist**, **Memory Graph** | Gestionar tareas diarias y grafo de conocimiento personal. |
@@ -145,7 +146,7 @@ llmctl push --check-only ./ruta/modelo.gguf usuario@servidor
    llmctl node add portatil http://127.0.0.1:18081
    # (O directamente con la IP de red local/Tailscale de tu nodo: http://<ip-nodo>:8081)
    ```
-3. **Listo**: cuando el portátil esté encendido y enlazado, sus modelos aparecerán automáticamente en el selector de la Web UI y del CLI como `alias@portatil`. La inferencia ocurre en la GPU de tu portátil, mientras todo el historial, memoria, proyectos y MCPs permanecen en tu servidor. Si apagas el portátil, el servidor sigue funcionando con normalidad con sus propios modelos.
+3. **Listo**: cuando el portátil esté encendido y enlazado, sus modelos aparecerán automáticamente en el selector de la Web UI y en Tareas programadas claramente identificados por nodo (`<modelo> · Nodo <nombre> (online/offline)` / `alias@portatil`). La inferencia ocurre en la GPU de tu portátil, mientras todo el historial, memoria, proyectos y MCPs permanecen en tu servidor. Si apagas el portátil, el servidor sigue funcionando con normalidad con sus propios modelos.
 
 ---
 
@@ -157,9 +158,11 @@ En los dispositivos que actúan como **servidor central** (sin estar vinculados 
 - **Seguridad multiusuario:**
   - Puedes asignar una **contraseña propia** a cada usuario desde **Usuarios → Clave** (`PUT /api/users/<id>/password`). Las sesiones quedan ligadas al usuario autenticado: los usuarios con rol `member` no pueden cambiar ni consultar el espacio de otros usuarios.
   - Genera **tokens revocables por nodo** (`llmctl_nt_...`) desde **Usuarios → Tokens revocables para nodos secundarios**. Cada token queda bloqueado exclusivamente al usuario propietario para `/api/nodes/register` y `/api/nodes/sync/bundle`.
-- **Tareas programadas globales vs por usuario:**
+- **Tareas programadas globales, por usuario y Modo Empresa (Equipos):**
   - **Sin usuario asignado** (`--global` / `Sin usuario` en la Web UI): se guarda en `global_schedules.db`, se ejecuta en el servidor central y en **todos los nodos habilitados**, y notifica a todos los usuarios por sus propios canales.
   - **Con usuario asignado** (`--user <usuario>`): se ejecuta solo en el espacio aislado de ese usuario y notifica únicamente a sus canales (Web UI, Telegram y Discord).
+  - **Modo Empresa / Equipos (varios usuarios específicos):** crea equipos reutilizables en **Cuenta → Equipos y grupos** (`teams.json` / `/api/teams`, ej. *Ingeniería*, *Dirección*) y selecciona **«Varios usuarios / Equipos»** al crear una tarea programada. El servidor ejecuta la inferencia **una sola vez** (sin duplicar carga GPU) y entrega el resultado y la notificación a cada destinatario resuelto.
+  - **Condiciones de parada inteligentes:** cualquier tarea puede incluir una condición de parada opcional (`contains:<texto>`, `regex:<patrón>` o un criterio en lenguaje natural evaluado por el modelo). Cuando se cumple, la tarea se desactiva automáticamente (`stopped_by_condition`), guarda el motivo y avisa al usuario.
   - Desde el botón **Editar** de cualquier tarea puedes **reasignarla** entre `Global` y un usuario concreto conservando su historial.
 - **Sincronización con borrados (*tombstones*) y backup completo:**
   - Los borrados de conversaciones, proyectos, recuerdos y tareas se registran en `tombstones.json` para propagarse en la sincronización central ↔ nodo sin reaparecer.
