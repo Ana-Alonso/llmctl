@@ -2,6 +2,31 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.44.0] - 2026-12-26
+
+### Added
+- **Smart Stop Conditions for Scheduled Tasks (#167)**:
+  - Added `stop_condition` and `stop_triggered_reason` columns to `scheduled_tasks` with automatic idempotent SQLite migration.
+  - Added `evaluate_stop_condition()` supporting deterministic `contains:<text>` and `regex:<pattern>` matches (zero LLM cost) as well as natural-language stop criteria evaluated via lightweight strict-JSON LLM verdicts.
+  - Automatically disables the task (`enabled = False`), records `last_status = "stopped_by_condition"`, appends a stop notice to the run output, and dispatches notifications when met.
+  - Exposed stop condition controls in the Scheduled Tasks UI and `llmctl__create_scheduled_task` assistant tool.
+- **Enterprise Teams & Multi-User Task Targeting (#167)**:
+  - Added reusable `Team` CRUD (`users.py`, `teams.json`) and admin-protected `/api/teams` REST endpoints (`GET`, `POST`, `PUT`, `DELETE`).
+  - Extended scheduled tasks with `scope="users"`, `target_users`, and `target_teams`, executing once centrally (no duplicated GPU inference) and fanning out results and notifications to all resolved recipients.
+  - Added **Equipos y grupos (Modo empresa)** management in Account view and multi-user/team recipient pickers in Scheduled Tasks view.
+- **SPA Hot-Reload Route Persistence, Node Model Labels, MCP Buzz & Download Progress/ETA (#165)**:
+  - Persisted active view, conversation (`#/chat/<id>`), and project (`#/project/<id>`) across reloads via `location.hash` + `sessionStorage` with browser `hashchange` support (`static/js/spa_routing_and_models.js`).
+  - Replaced generic `(nodo online)` / `(nodo offline)` model labels with explicit node identification (`<model> · Nodo <name> (online|offline)` / `Servidor central`) across `#schedModel`, `#activeModelLabel`, and `#modelsMenu`.
+  - Added **BuzzSearch** (`https://buzzsearch.ai/api/mcp`) and **Buzz Team Workspace** (`https://buzz.ferrite.run/mcp`) HTTP servers to `POPULAR_MCP_CATALOG`.
+  - Added real-time GGUF download progress tracking (bytes, %, throughput, ETA) via `GET /api/models/downloads`, SSE `model_download_progress` events, and live progress bars in the Model Picker and Models view.
+
+### Changed
+- **Structural Hardening & Shared Seams (#160)**:
+  - Consolidated all remaining outbound `urllib.request.urlopen()` calls across 8 modules through `http_client.safe_urlopen()` (with automated AST invariant test).
+  - Decomposed `privacy.py:import_user_data_zip()` into 5 focused helpers and added `invalidate_all_sqlite_caches()` on full purge.
+  - Enforced compressed (25 MiB) and cumulative uncompressed (50 MiB) caps in `skills.py:_safe_extract_tarball()` and wired `cancel_check` into `research.py` SSE streaming.
+  - Extracted shared `static/js/api_client.js` (`apiFetch` / `apiJson`) with Node.js unit tests (21/21 JS tests passing).
+
 ## [0.43.1] - 2026-12-22
 
 ### Security
