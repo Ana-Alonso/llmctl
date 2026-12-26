@@ -629,6 +629,30 @@ class SystemdBackend(ServiceBackend):
             backend=self.name,
         )
 
+    def restart_llama_router(self) -> ServiceActionResult:
+        """Restart ONLY the llama-server unit to reload models.ini without touching llmctl-web."""
+        if not self.unit_path.exists():
+            return ServiceActionResult(
+                ok=False,
+                message="Unidad llama-server no instalada en systemd.",
+                backend=self.name,
+            )
+        proc = self._run_systemctl("restart", "llama-server")
+        if proc.returncode != 0:
+            return ServiceActionResult(
+                ok=False,
+                message=proc.stderr.strip() or "No se pudo reiniciar llama-server.",
+                backend=self.name,
+            )
+        ready, err_msg = self._wait_until_ready()
+        if not ready:
+            return ServiceActionResult(ok=False, message=err_msg, backend=self.name)
+        return ServiceActionResult(
+            ok=True,
+            message="llama-server recargado con los presets actualizados de models.ini.",
+            backend=self.name,
+        )
+
     def status(self) -> ServiceStatus:
         active_proc = self._run_systemctl("is-active", "llama-server")
         is_running = active_proc.returncode == 0

@@ -904,6 +904,35 @@ def enforce_memory_safety_before_run(
     return {"unloaded": unloaded, "pressure": pressure_kind, "reason": reason}
 
 
+def reload_llama_router_presets(
+    config: AppConfig,
+    *,
+    expected_alias: str = "",
+    wait_timeout_s: float = 12.0,
+) -> tuple[bool, str]:
+    """Restart ONLY llama-server so newly added/edited presets in models.ini are recognized."""
+    from llmctl.service import select_backend
+    from llmctl.service.base import list_router_models
+
+    backend = select_backend(config)
+    res = backend.restart_llama_router()
+    if not res.ok:
+        return False, res.message
+
+    deadline = time.monotonic() + max(1.0, float(wait_timeout_s))
+    target = expected_alias.strip()
+    while time.monotonic() < deadline:
+        reachable, rows = list_router_models(config, timeout=1.5)
+        if reachable:
+            if not target:
+                return True, res.message
+            known_ids = {str(r.get("id") or "").strip() for r in rows if isinstance(r, dict)}
+            if target in known_ids:
+                return True, res.message
+        time.sleep(0.35)
+    return True, res.message
+
+
 def ensure_model_loaded_for_chat(
     config: AppConfig,
     target_model: str,
@@ -926,12 +955,22 @@ def ensure_model_loaded_for_chat(
             "notice": safety["reason"],
         }
     if known and clean_target not in known:
-        return {
-            "ok": True,
-            "loaded_now": False,
-            "unloaded": safety["unloaded"],
-            "notice": safety["reason"],
-        }
+        if get_preset(config.models_ini, clean_target) is not None:
+            reloaded, _msg = reload_llama_router_presets(config, expected_alias=clean_target)
+            if not reloaded:
+                return {
+                    "ok": True,
+                    "loaded_now": False,
+                    "unloaded": safety["unloaded"],
+                    "notice": safety["reason"],
+                }
+        else:
+            return {
+                "ok": True,
+                "loaded_now": False,
+                "unloaded": safety["unloaded"],
+                "notice": safety["reason"],
+            }
     ok, detail = load_model_via_api(config, clean_target)
     return {
         "ok": bool(ok),

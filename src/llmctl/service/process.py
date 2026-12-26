@@ -326,6 +326,44 @@ class ProcessBackend(ServiceBackend):
             return stop_res
         return self.start()
 
+    def restart_llama_router(self) -> ServiceActionResult:
+        """Restart ONLY the managed llama-server process, preserving any running llmctl-web."""
+        state = self._read_pid_state() or {}
+        raw_web_pid = state.get("web_pid")
+        web_pid = raw_web_pid if isinstance(raw_web_pid, int) and raw_web_pid > 0 else None
+        pid = self._active_pid()
+        if pid is not None:
+            terminate_pid(pid, sys_platform=self.config.sys_platform)
+        ensure_ini(self.config.models_ini)
+        try:
+            argv = (
+                build_server_argv(
+                    self.config,
+                    host_override="127.0.0.1",
+                    port_override=self.config.web_upstream_port,
+                )
+                if self.config.web_proxy
+                else build_server_argv(self.config)
+            )
+        except FileNotFoundError as exc:
+            return ServiceActionResult(ok=False, message=str(exc), backend=self.name)
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with self.log_path.open("a", encoding="utf-8") as log_fh:
+                proc = self._spawn_detached(argv, log_fh)
+        except OSError as exc:
+            return ServiceActionResult(
+                ok=False,
+                message=f"No se pudo reiniciar llama-server: {exc}",
+                backend=self.name,
+            )
+        self._write_pid_state(proc.pid, argv, web_pid=web_pid)
+        return ServiceActionResult(
+            ok=True,
+            message=f"llama-server recargado (PID {proc.pid}).",
+            backend=self.name,
+        )
+
     def status(self) -> ServiceStatus:
         pid = self._active_pid()
         api_ok, models = probe_api_status(self.config)
