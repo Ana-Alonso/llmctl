@@ -273,6 +273,27 @@ class LaunchdBackend(ServiceBackend):
             backend=self.name,
         )
 
+    def restart_llama_router(self) -> ServiceActionResult:
+        """Restart ONLY the llama-server LaunchAgent without touching llmctl-web."""
+        if not self.plist_path.exists():
+            return ServiceActionResult(
+                ok=False,
+                message="LaunchAgent llama-server no instalado.",
+                backend=self.name,
+            )
+        proc = self._run_launchctl("kickstart", "-k", self.service_target)
+        if proc.returncode != 0:
+            return ServiceActionResult(
+                ok=False,
+                message=proc.stderr.strip() or "No se pudo reiniciar llama-server (launchd).",
+                backend=self.name,
+            )
+        return ServiceActionResult(
+            ok=True,
+            message="llama-server recargado con los presets actualizados de models.ini (launchd).",
+            backend=self.name,
+        )
+
     def status(self) -> ServiceStatus:
         proc = self._run_launchctl("print", self.service_target)
         running = False

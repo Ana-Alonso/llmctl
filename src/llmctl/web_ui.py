@@ -153,7 +153,7 @@ from llmctl.notifications import (
     send_discord_notification,
     send_telegram_notification,
 )
-from llmctl.presets import PresetDuplicateError, ensure_ini
+from llmctl.presets import PresetDuplicateError, ensure_ini, get_preset
 from llmctl.privacy import (
     export_full_central_backup_zip,
     export_user_data_zip,
@@ -285,6 +285,7 @@ from llmctl.web_models import (
     list_active_model_downloads,
     list_managed_presets,
     recommend_parallel_models,
+    reload_llama_router_presets,
     remove_preset_from_web,
     safe_web_error,
     search_hf_gguf_models,
@@ -2660,6 +2661,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     ok, detail = load_model_via_api(
                         infer_cfg, infer_model, timeout=300.0, requester=request_json
                     )
+                    if (
+                        not ok
+                        and infer_node is None
+                        and "not found" in detail.lower()
+                        and get_preset(state.config.models_ini, infer_model) is not None
+                    ):
+                        reloaded, _reload_msg = reload_llama_router_presets(
+                            state.config, expected_alias=infer_model
+                        )
+                        if reloaded:
+                            ok, detail = load_model_via_api(
+                                infer_cfg, infer_model, timeout=300.0, requester=request_json
+                            )
                 finally:
                     dl_stop.set()
                     if infer_node is None:

@@ -425,6 +425,10 @@ class ServiceBackend(ABC):
     def restart(self) -> ServiceActionResult:
         """Restart llama-server."""
 
+    def restart_llama_router(self) -> ServiceActionResult:
+        """Restart ONLY llama-server (reloading models.ini) without restarting llmctl-web."""
+        return self.restart()
+
     @abstractmethod
     def status(self) -> ServiceStatus:
         """Return normalized service & API status."""
