@@ -20,7 +20,7 @@
 | `llmctl show [alias]` | Ver todas las opciones, ruta `.gguf` y cabecera GGUF de un preset. |
 | `llmctl set [alias] k=v [--unset k]` | Edita o quita parámetros de un preset en `models.ini` de forma atómica. |
 | `llmctl clone <origen> <destino> [k=v]` | Duplica un preset con overrides opcionales. |
-| `llmctl load [alias]` | Carga un modelo concreto en VRAM vía `/models/load`. |
+| `llmctl load [alias]` | Carga un modelo concreto en VRAM vía `/models/load` (en Web UI recarga automáticamente `llama-server` si el preset recién añadido aún no estaba registrado y muestra progreso/ETA de descarga). |
 | `llmctl unload [alias \| --all]` | Descarga un modelo concreto (o todos con `--all`) de la VRAM. |
 | `llmctl pull [alias]` | Pre-descarga y carga un modelo con progreso en vivo. |
 | `llmctl rm [alias]` | Elimina un preset (`-i` interactivo, `--purge` borra caché si nadie más la usa). |
@@ -78,7 +78,7 @@
 | `llmctl rag stats\|reindex\|search` | Inspecciona, reconstruye (`--embed`) o consulta el índice RAG híbrido local (SQLite FTS5 + RRF). |
 | `llmctl project ls\|create\|show\|edit\|rm` | Gestiona proyectos aislados (con `--file` para cargar instrucciones desde archivo). |
 | `llmctl mcp ls\|catalog\|add\|add-path\|connect\|on\|off\|rm` | Gestiona conectores MCP (Stdio, múltiples rutas con `add-path`, HTTP o remoto vía `--ssh usuario@servidor`) e invócalos con `/<mcp>` en el chat. |
-| `llmctl schedule ls\|add\|edit\|run\|runs\|clear-runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas (ámbito `--global` o `--user`, cola agrupada por modelo y retención configurable `--max-runs`). |
+| `llmctl schedule ls\|add\|edit\|run\|runs\|clear-runs\|on\|off\|rm` | Gestiona y ejecuta tareas programadas (ámbito `--global`, `--user`, envío multiusuario/equipos y condiciones de parada inteligentes desde Web UI, cola agrupada por modelo y retención configurable `--max-runs`). |
 | `llmctl notify show\|set\|test` | Configura y prueba avisos por Telegram o Discord. |
 | `llmctl service install\|uninstall\|info` | Gestiona el servicio del SO (`systemd`, `launchd` o proceso; `--web-proxy`). |
 | `llmctl profile list\|set\|use\|rm` | Gestiona perfiles locales y remotos (con API key). |

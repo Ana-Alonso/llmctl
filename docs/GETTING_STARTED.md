@@ -82,8 +82,9 @@ Dentro de la Web UI encontrarás:
 - **Proyectos como carpetas aisladas**: organiza chats por tema con nombre, color, descripción e instrucciones (o sube un archivo `.md`/`.txt`/`.pdf`/`.docx`).
 - **Memoria del usuario** (y **Chats temporales** que no guardan ni aprenden nada).
 - **Deep Research multimodal**: investigación web/científica con baremo de rigor 1–5 y exportación directa a `.docx` y `.md`.
-- **Programado**: tareas recurrentes con avisos in-app en la Web UI, Telegram (HTML enriquecido) o Discord.
-- **Control de VRAM en vivo**: carga o descarga modelos de tu GPU desde el selector de modelos o con `llmctl load` / `llmctl unload`.
+- **Programado (con condición de parada y Modo Empresa)**: tareas recurrentes con avisos in-app en la Web UI, Telegram (HTML enriquecido) o Discord, **condiciones de parada automáticas** (`contains:`, `regex:` o criterio en lenguaje natural) y envío multiusuario/por equipos.
+- **Control de VRAM, progreso de descarga y recarga automática**: carga o descarga modelos de tu GPU desde el selector o con `llmctl load` / `llmctl unload`, visualiza en vivo el **porcentaje, velocidad y tiempo restante (ETA)** cuando un GGUF se está descargando, y recarga automáticamente los presets de `llama-server` al cargar un modelo recién añadido sin cortar la Web UI.
+- **Persistencia de página (hot reload)**: al recargar el navegador o tras un reinicio del servicio, la Web UI permanece exactamente en la vista, chat o proyecto en el que estabas.
 
 ---
 
