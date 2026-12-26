@@ -276,6 +276,8 @@ from llmctl.web_models import (
     compute_hardware_edit_limits,
     enforce_memory_safety_before_run,
     ensure_model_loaded_for_chat,
+    inspect_model_download_progress,
+    list_active_model_downloads,
     list_managed_presets,
     recommend_parallel_models,
     remove_preset_from_web,
@@ -1787,6 +1789,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/models/downloads":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"downloads": list_active_model_downloads(state.config, probe_hf_size=False)},
+                )
+                return
+
             if path == "/api/models/presets":
                 managed = list_managed_presets(state.config, check_router=True)
                 loaded_n = sum(1 for m in managed if m.get("router_status") == "loaded")
@@ -1797,6 +1806,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {
                         "presets": managed,
+                        "downloads": list_active_model_downloads(state.config, probe_hf_size=False),
                         "nodes": node_summaries,
                         "models_max": state.config.models_max,
                         "loaded_count": loaded_n,
@@ -2546,9 +2556,40 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     with contextlib.suppress(Exception):
                         safety = enforce_memory_safety_before_run(state.config, infer_model)
                         safety_notice = str(safety.get("reason") or "")
-                ok, detail = load_model_via_api(
-                    infer_cfg, infer_model, timeout=300.0, requester=request_json
-                )
+                dl_stop = threading.Event()
+                if infer_node is None:
+
+                    def _watch_download() -> None:
+                        first_probe = True
+                        while not dl_stop.wait(1.2):
+                            with contextlib.suppress(Exception):
+                                prog = inspect_model_download_progress(
+                                    state.config, infer_model, probe_hf_size=first_probe
+                                )
+                                first_probe = False
+                                if prog.get("downloading"):
+                                    publish_live_event(
+                                        "model_download_progress",
+                                        **{**prog, "alias": alias},
+                                    )
+
+                    threading.Thread(
+                        target=_watch_download,
+                        name=f"llmctl-dl-watch-{alias[:16]}",
+                        daemon=True,
+                    ).start()
+                try:
+                    ok, detail = load_model_via_api(
+                        infer_cfg, infer_model, timeout=300.0, requester=request_json
+                    )
+                finally:
+                    dl_stop.set()
+                    if infer_node is None:
+                        publish_live_event(
+                            "model_download_progress",
+                            alias=alias,
+                            downloading=False,
+                        )
                 clear_runtime_ctx_size(infer_cfg.api_root, infer_model)
                 after_hw = _compact_hardware_vram()
                 after_used = after_hw.get("vram_used_gb")
