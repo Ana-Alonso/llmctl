@@ -12,7 +12,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Generator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from datetime import timezone as dt_timezone
 from pathlib import Path
@@ -34,7 +34,7 @@ DEFAULT_SCHEDULER_MCP_TOP_K_GPU = 6
 DEFAULT_SCHEDULER_DIRECT_LIMIT_CPU = 8
 DEFAULT_SCHEDULER_DIRECT_LIMIT_GPU = 10
 VALID_OFFLINE_POLICIES = frozenset({"fallback", "defer", "skip"})
-VALID_TASK_SCOPES = frozenset({"user", "global"})
+VALID_TASK_SCOPES = frozenset({"user", "users", "global"})
 
 _SCHED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -57,7 +57,11 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     fallback_model TEXT NOT NULL DEFAULT '',
     timeout_s INTEGER NOT NULL DEFAULT 0,
     scope TEXT NOT NULL DEFAULT 'user',
-    target_user TEXT NOT NULL DEFAULT ''
+    target_user TEXT NOT NULL DEFAULT '',
+    stop_condition TEXT NOT NULL DEFAULT '',
+    stop_triggered_reason TEXT NOT NULL DEFAULT '',
+    target_users TEXT NOT NULL DEFAULT '[]',
+    target_teams TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS scheduled_runs (
@@ -151,6 +155,10 @@ class ScheduledTask:
     timeout_s: int = 0
     scope: str = "user"
     target_user: str = ""
+    stop_condition: str = ""
+    stop_triggered_reason: str = ""
+    target_users: list[str] = field(default_factory=list)
+    target_teams: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -262,6 +270,22 @@ def _init_schedules_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'")
     if "target_user" not in cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN target_user TEXT NOT NULL DEFAULT ''")
+    if "stop_condition" not in cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN stop_condition TEXT NOT NULL DEFAULT ''"
+        )
+    if "stop_triggered_reason" not in cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN stop_triggered_reason TEXT NOT NULL DEFAULT ''"
+        )
+    if "target_users" not in cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN target_users TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "target_teams" not in cols:
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN target_teams TEXT NOT NULL DEFAULT '[]'"
+        )
 
 
 @contextlib.contextmanager
@@ -589,7 +613,8 @@ def build_schedule_expr(
 _TASK_SELECT_COLS = (
     "id, created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
     "rigor_level, depth, enabled, last_run_at, last_status, last_error, max_runs, "
-    "offline_policy, fallback_model, timeout_s, scope, target_user"
+    "offline_policy, fallback_model, timeout_s, scope, target_user, "
+    "stop_condition, stop_triggered_reason, target_users, target_teams"
 )
 
 
@@ -638,6 +663,25 @@ def resolve_scheduler_mcp_limits(
     return DEFAULT_SCHEDULER_DIRECT_LIMIT_GPU, DEFAULT_SCHEDULER_MCP_TOP_K_GPU
 
 
+def _parse_json_str_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            items = parsed if isinstance(parsed, list) else []
+        except json.JSONDecodeError:
+            items = []
+    else:
+        items = []
+    out: list[str] = []
+    for it in items:
+        s = str(it).strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
 def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
     raw_pol = str(row[15]).strip().lower() if len(row) > 15 and row[15] is not None else "fallback"
     pol = raw_pol if raw_pol in VALID_OFFLINE_POLICIES else "fallback"
@@ -646,6 +690,10 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
     raw_scope = str(row[18]).strip().lower() if len(row) > 18 and row[18] is not None else "user"
     scope = raw_scope if raw_scope in VALID_TASK_SCOPES else "user"
     target_user = str(row[19]).strip() if len(row) > 19 and row[19] is not None else ""
+    stop_cond = str(row[20]).strip() if len(row) > 20 and row[20] is not None else ""
+    stop_reason = str(row[21]).strip() if len(row) > 21 and row[21] is not None else ""
+    target_users = _parse_json_str_list(row[22]) if len(row) > 22 else []
+    target_teams = _parse_json_str_list(row[23]) if len(row) > 23 else []
     return ScheduledTask(
         id=int(row[0]),
         created_at=str(row[1]),
@@ -671,6 +719,10 @@ def _row_to_task(row: tuple[Any, ...]) -> ScheduledTask:
         timeout_s=t_out,
         scope=scope,
         target_user=target_user,
+        stop_condition=stop_cond,
+        stop_triggered_reason=stop_reason,
+        target_users=target_users,
+        target_teams=target_teams,
     )
 
 
@@ -692,6 +744,9 @@ def create_scheduled_task(
     timeout_s: int = 0,
     scope: str = "user",
     target_user: str = "",
+    stop_condition: str = "",
+    target_users: list[str] | None = None,
+    target_teams: list[str] | None = None,
     is_global: bool = False,
 ) -> ScheduledTask:
     clean_prompt = prompt.strip()
@@ -708,9 +763,22 @@ def create_scheduled_task(
         clean_pol = "fallback"
     clean_fb = fallback_model.strip()
     clean_timeout = _sanitize_task_timeout_s(timeout_s)
-    use_global = bool(is_global) or scope.strip().lower() == "global"
-    eff_scope = "global" if use_global else "user"
-    eff_target_user = "" if use_global else target_user.strip()
+    clean_stop_cond = (stop_condition or "").strip()[:500]
+    clean_target_users = _parse_json_str_list(target_users)
+    clean_target_teams = _parse_json_str_list(target_teams)
+    raw_scope = scope.strip().lower()
+    if raw_scope == "users" or clean_target_users or clean_target_teams:
+        eff_scope = "users"
+        use_global = True
+        eff_target_user = ""
+    elif bool(is_global) or raw_scope == "global":
+        eff_scope = "global"
+        use_global = True
+        eff_target_user = ""
+    else:
+        eff_scope = "user"
+        use_global = False
+        eff_target_user = target_user.strip()
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with _connect(_ensure_schedules_db(config, is_global=use_global)) as conn:
@@ -718,8 +786,9 @@ def create_scheduled_task(
             "INSERT INTO scheduled_tasks "
             "(created_at, title, prompt, schedule_expr, schedule_label, mode, model, "
             "rigor_level, depth, enabled, max_runs, offline_policy, fallback_model, timeout_s, "
-            "scope, target_user) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "scope, target_user, stop_condition, stop_triggered_reason, "
+            "target_users, target_teams) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
             (
                 now_iso,
                 clean_title,
@@ -737,6 +806,9 @@ def create_scheduled_task(
                 clean_timeout,
                 eff_scope,
                 eff_target_user,
+                clean_stop_cond,
+                json.dumps(clean_target_users, ensure_ascii=False),
+                json.dumps(clean_target_teams, ensure_ascii=False),
             ),
         )
         tid = int(cur.lastrowid or 0)
@@ -830,6 +902,9 @@ def update_scheduled_task(
     fallback_model: str | None = None,
     enabled: bool | None = None,
     timeout_s: int | None = None,
+    stop_condition: str | None = None,
+    target_users: list[str] | None = None,
+    target_teams: list[str] | None = None,
     is_global: bool = False,
 ) -> ScheduledTask | None:
     """Update an existing scheduled task atomically in SQLite."""
@@ -862,12 +937,25 @@ def update_scheduled_task(
     next_timeout = (
         _sanitize_task_timeout_s(timeout_s) if timeout_s is not None else existing.timeout_s
     )
+    next_stop_cond = (
+        stop_condition.strip()[:500] if stop_condition is not None else existing.stop_condition
+    )
+    next_stop_reason = (
+        "" if (enabled is True or stop_condition is not None) else existing.stop_triggered_reason
+    )
+    next_target_users = (
+        _parse_json_str_list(target_users) if target_users is not None else existing.target_users
+    )
+    next_target_teams = (
+        _parse_json_str_list(target_teams) if target_teams is not None else existing.target_teams
+    )
 
     with _connect(_ensure_schedules_db(config, is_global=is_global)) as conn:
         conn.execute(
             "UPDATE scheduled_tasks SET title = ?, prompt = ?, schedule_expr = ?, "
             "schedule_label = ?, model = ?, max_runs = ?, offline_policy = ?, "
-            "fallback_model = ?, enabled = ?, timeout_s = ? WHERE id = ?",
+            "fallback_model = ?, enabled = ?, timeout_s = ?, stop_condition = ?, "
+            "stop_triggered_reason = ?, target_users = ?, target_teams = ? WHERE id = ?",
             (
                 next_title,
                 next_prompt,
@@ -879,6 +967,10 @@ def update_scheduled_task(
                 next_fb,
                 1 if next_enabled else 0,
                 next_timeout,
+                next_stop_cond,
+                next_stop_reason,
+                json.dumps(next_target_users, ensure_ascii=False),
+                json.dumps(next_target_teams, ensure_ascii=False),
                 int(task_id),
             ),
         )
