@@ -238,16 +238,21 @@ from llmctl.users import (
     any_user_has_password,
     authenticate_user_credentials,
     config_for_user,
+    create_team,
     create_user,
     create_user_node_token,
+    delete_team,
     delete_user,
     delete_user_shared_space,
     get_user,
+    list_teams,
     list_users,
     rename_user,
     resolve_active_user_id,
+    resolve_recipient_user_ids,
     revoke_user_node_token,
     set_user_password,
+    update_team,
     update_user_sharing_policy,
 )
 from llmctl.web_central import build_central_overview_payload
@@ -700,6 +705,33 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 publish_live_event("users_updated", user_id=updated_u.id)
                 self._send_json(HTTPStatus.OK, {"ok": True, "user": updated_u.to_dict()})
                 return
+            m_team_put = re.match(r"^/api/teams/([A-Za-z0-9_-]+)$", path)
+            if m_team_put:
+                if not self._require_admin("Solo un administrador puede editar equipos."):
+                    return
+                tid = m_team_put.group(1)
+                try:
+                    updated_team = update_team(
+                        state.config,
+                        tid,
+                        name=str(body["name"]) if "name" in body else None,
+                        description=str(body["description"]) if "description" in body else None,
+                        member_ids=(
+                            [str(m) for m in body["member_ids"]]
+                            if isinstance(body.get("member_ids"), list)
+                            else None
+                        ),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if updated_team is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Equipo no encontrado."})
+                    return
+                publish_live_event("users_updated")
+                self._send_json(HTTPStatus.OK, {"team": updated_team.to_dict()})
+                return
+
             m_sched_put = re.match(r"^/api/schedules/(\d+)$", path)
             if m_sched_put:
                 task_id = int(m_sched_put.group(1))
@@ -763,6 +795,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                                 if "timeout" in body and body["timeout"] not in {None, ""}
                                 else None
                             )
+                        ),
+                        stop_condition=(
+                            str(body["stop_condition"]) if "stop_condition" in body else None
+                        ),
+                        target_users=(
+                            [str(u) for u in body["target_users"]]
+                            if isinstance(body.get("target_users"), list)
+                            else None
+                        ),
+                        target_teams=(
+                            [str(t) for t in body["target_teams"]]
+                            if isinstance(body.get("target_teams"), list)
+                            else None
                         ),
                         is_global=sched_is_global,
                     )
@@ -1280,6 +1325,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             ucfg = self._user_config()
+            if path == "/api/teams":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"teams": [t.to_dict() for t in list_teams(state.config)]},
+                )
+                return
+
             if path == "/api/schedules":
                 active_uid = self._active_user_id()
                 is_central = self._is_central_server()
@@ -1300,14 +1352,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     }
                     for t in tasks_raw
                 ]
+                teams_list = list_teams(state.config) if is_central else []
                 global_tasks_out: list[dict[str, Any]] = (
                     [
                         {
                             **gt.to_dict(),
-                            "scope": "global",
+                            "scope": gt.scope if gt.scope in {"global", "users"} else "global",
                             "target_user": "",
                             "owner_user_id": "",
-                            "owner_display_name": "Todos los nodos (Global)",
+                            "owner_display_name": (
+                                "Equipo ("
+                                + str(
+                                    len(
+                                        resolve_recipient_user_ids(
+                                            state.config, gt.target_users, gt.target_teams
+                                        )
+                                    )
+                                )
+                                + " usuarios)"
+                                if gt.scope == "users"
+                                else "Todos los nodos (Global)"
+                            ),
                             "read_only": False,
                         }
                         for gt in list_scheduled_tasks(state.config, is_global=True)
@@ -1316,7 +1381,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     else [
                         {
                             **gt,
-                            "scope": "global",
+                            "scope": str(gt.get("scope") or "global"),
                             "target_user": "",
                             "owner_user_id": "",
                             "owner_display_name": "Servidor central (Global · solo lectura)",
@@ -1362,6 +1427,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             }
                             for u in users_list
                         ],
+                        "teams": [t.to_dict() for t in teams_list],
                         "suggestions": SUGGESTED_TASK_TEMPLATES,
                         "storage_path": str(schedules_db_path(ucfg)),
                         "global_storage_path": str(global_schedules_db_path(state.config)),
@@ -1984,6 +2050,18 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     publish_live_event("nodes_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
+            m_team_del = re.match(r"^/api/teams/([A-Za-z0-9_-]+)$", parsed.path)
+            if m_team_del:
+                if not self._require_admin("Solo un administrador puede eliminar equipos."):
+                    return
+                ok_t = delete_team(state.config, m_team_del.group(1))
+                if not ok_t:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Equipo no encontrado."})
+                    return
+                publish_live_event("users_updated")
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
             m_user_del = re.match(r"^/api/users/([A-Za-z0-9_-]+)$", parsed.path)
             if m_user_del:
                 target_uid = m_user_del.group(1)
@@ -2798,6 +2876,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         ),
                     },
                 )
+                return
+
+            if path == "/api/teams":
+                if not self._require_admin("Solo un administrador puede crear equipos."):
+                    return
+                try:
+                    new_team = create_team(
+                        state.config,
+                        name=str(body.get("name") or ""),
+                        description=str(body.get("description") or ""),
+                        member_ids=(
+                            [str(m) for m in body.get("member_ids") or []]
+                            if isinstance(body.get("member_ids"), list)
+                            else []
+                        ),
+                    )
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                publish_live_event("users_updated")
+                self._send_json(HTTPStatus.CREATED, {"team": new_team.to_dict()})
                 return
 
             if path == "/api/schedules":

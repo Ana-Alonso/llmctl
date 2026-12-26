@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -13,6 +14,7 @@ from typing import Any
 
 from llmctl.config import AppConfig
 from llmctl.http_client import HttpError, request_json
+from llmctl.i18n import tr
 from llmctl.nodes import (
     InferenceNode,
     config_for_node,
@@ -403,6 +405,208 @@ def _pick_node_model(
     return avail[0] if avail else ""
 
 
+def evaluate_stop_condition(
+    config: AppConfig,
+    model: str,
+    stop_condition: str,
+    output_md: str,
+    *,
+    requester: Any = request_json,
+) -> tuple[bool, str]:
+    """Evaluate a scheduled task's stop condition against its output.
+
+    Supports deterministic prefixes (`contains:<text>`, `regex:<pattern>`) as well as
+    natural-language conditions evaluated via a lightweight JSON verdict from the model.
+    """
+    cond = (stop_condition or "").strip()
+    if not cond or not output_md:
+        return False, ""
+
+    low = cond.lower()
+    if low.startswith("contains:"):
+        needle = cond.split(":", 1)[1].strip()
+        if needle and needle.lower() in output_md.lower():
+            return True, tr(
+                f"Condición cumplida: la salida contiene «{needle}».",
+                f"Stop condition met: output contains '{needle}'.",
+            )
+        return False, ""
+
+    if low.startswith("regex:"):
+        pattern = cond.split(":", 1)[1].strip()
+        if not pattern:
+            return False, ""
+        try:
+            if re.search(pattern, output_md, flags=re.IGNORECASE):
+                return True, tr(
+                    f"Condición cumplida: coincidencia con /{pattern}/.",
+                    f"Stop condition met: matched /{pattern}/.",
+                )
+        except re.error:
+            return False, ""
+        return False, ""
+
+    if not model.strip():
+        return False, ""
+
+    eval_payload = {
+        "model": model.strip(),
+        "temperature": 0.0,
+        "max_tokens": 140,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Evalúa si el resultado de una tarea programada cumple la condición de parada "
+                    "indicada por el usuario. Responde ÚNICAMENTE con JSON válido en una línea: "
+                    '{"stop": true|false, "reason": "motivo breve"}.'
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Condición de parada:\n{cond}\n\nResultado de la tarea:\n{output_md[:4000]}"
+                ),
+            },
+        ],
+    }
+    try:
+        resp = requester(
+            config.chat_completions_url,
+            method="POST",
+            payload=eval_payload,
+            token=config.api_key,
+            timeout=45.0,
+        )
+        choices = resp.get("choices") if isinstance(resp, dict) else None
+        raw_content = ""
+        if isinstance(choices, list) and choices:
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+            if isinstance(msg, dict):
+                raw_content = str(msg.get("content") or "").strip()
+        if not raw_content:
+            return False, ""
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.I | re.S).strip()
+        m_obj = re.search(r"\{.*\}", cleaned, flags=re.S)
+        parsed = json.loads(m_obj.group(0) if m_obj else cleaned)
+        if isinstance(parsed, dict) and parsed.get("stop") is True:
+            reason = str(parsed.get("reason") or cond).strip()[:240]
+            return True, reason
+    except Exception:
+        return False, ""
+    return False, ""
+
+
+def _execute_multi_user_scheduled_task(
+    base_config: AppConfig,
+    task: ScheduledTask,
+    *,
+    notify: bool = True,
+    wait_for_idle_s: float = 0.0,
+) -> ScheduledRun:
+    """Execute a `scope='users'` task once and deliver results & notifications to all recipients."""
+    from llmctl.users import config_for_user, resolve_recipient_user_ids
+
+    t0 = time.monotonic()
+    ran_at = now_for_scheduler(base_config).strftime("%Y-%m-%d %H:%M")
+    recipients = resolve_recipient_user_ids(base_config, task.target_users, task.target_teams)
+
+    with _connect(_ensure_schedules_db(base_config, is_global=True)) as conn:
+        conn.execute(
+            "UPDATE scheduled_tasks SET last_status = 'running', last_error = '' WHERE id = ?",
+            (task.id,),
+        )
+
+    infer_cfg, infer_model, infer_node = resolve_inference_target(base_config, task.model)
+    if infer_node is None:
+        if wait_for_idle_s > 0:
+            deadline = time.monotonic() + wait_for_idle_s
+            while _is_local_chat_busy(base_config) and time.monotonic() < deadline:
+                time.sleep(min(2.0, max(0.2, deadline - time.monotonic())))
+        if not infer_model.strip() or infer_model.strip().lower() == "auto":
+            infer_model = _pick_server_fallback_model(base_config, task.fallback_model)
+
+    status, output_md, err_msg = _run_single_prompt_inference(
+        base_config,
+        task,
+        infer_cfg=infer_cfg,
+        infer_model=infer_model,
+        infer_node=infer_node,
+    )
+
+    stop_reason = ""
+    auto_disabled = False
+    if status == "ok" and task.stop_condition.strip():
+        stopped, reason = evaluate_stop_condition(
+            infer_cfg, infer_model, task.stop_condition, output_md
+        )
+        if stopped:
+            auto_disabled = True
+            stop_reason = reason
+            status = "stopped_by_condition"
+            output_md = (
+                f"{output_md}\n\n---\n> 🛑 **Tarea detenida automáticamente:** {stop_reason}"
+            )
+
+    recip_note = (
+        f"> 👥 **Enviada a {len(recipients)} usuario(s):** {', '.join(recipients)}\n\n"
+        if recipients
+        else ""
+    )
+    final_md = recip_note + output_md
+    elapsed = round(max(0.01, time.monotonic() - t0), 2)
+    keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
+
+    with _connect(_ensure_schedules_db(base_config, is_global=True)) as conn:
+        if auto_disabled:
+            conn.execute(
+                "UPDATE scheduled_tasks SET enabled = 0, last_run_at = ?, last_status = ?, "
+                "last_error = ?, stop_triggered_reason = ? WHERE id = ?",
+                (ran_at, status, err_msg, stop_reason, task.id),
+            )
+        else:
+            conn.execute(
+                "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
+                "WHERE id = ?",
+                (ran_at, status, err_msg, task.id),
+            )
+        cur = conn.execute(
+            "INSERT INTO scheduled_runs (task_id, ran_at, status, output_md, elapsed_s) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (task.id, ran_at, status, final_md, elapsed),
+        )
+        run_id = int(cur.lastrowid or 0)
+        conn.execute(
+            "DELETE FROM scheduled_runs WHERE task_id = ? AND id NOT IN ("
+            "SELECT id FROM scheduled_runs WHERE task_id = ? ORDER BY id DESC LIMIT ?"
+            ")",
+            (task.id, task.id, keep_runs),
+        )
+
+    run_obj = ScheduledRun(
+        id=run_id,
+        task_id=task.id,
+        ran_at=ran_at,
+        status=status,
+        output_md=final_md,
+        elapsed_s=elapsed,
+    )
+    if notify:
+        for uid in recipients:
+            ucfg = config_for_user(base_config, uid)
+            with contextlib.suppress(Exception):
+                dispatch_task_notifications(
+                    ucfg,
+                    task_id=task.id,
+                    title=f"[Equipo] {task.title}",
+                    output_md=final_md,
+                    status="ok" if status == "stopped_by_condition" else status,
+                    ran_at=ran_at,
+                    user_id=uid,
+                )
+    return run_obj
+
+
 def execute_global_scheduled_task(
     base_config: AppConfig,
     task_id: int,
@@ -410,12 +614,17 @@ def execute_global_scheduled_task(
     notify: bool = True,
     wait_for_idle_s: float = 0.0,
 ) -> ScheduledRun:
-    """Run an unassigned central-server task across ALL registered nodes and notify all users."""
+    """Run a central-server task (`global` across all nodes, or `users` fan-out to recipients)."""
     from llmctl.users import config_for_user, list_users
 
     task = get_scheduled_task(base_config, task_id, is_global=True)
     if task is None:
         raise KeyError(f"Tarea global #{task_id} no encontrada.")
+
+    if task.scope == "users":
+        return _execute_multi_user_scheduled_task(
+            base_config, task, notify=notify, wait_for_idle_s=wait_for_idle_s
+        )
 
     t0 = time.monotonic()
     ran_at = now_for_scheduler(base_config).strftime("%Y-%m-%d %H:%M")
@@ -541,14 +750,35 @@ def execute_global_scheduled_task(
     )
     output_md = summary_header + "\n\n---\n\n".join(sections)
 
+    stop_reason = ""
+    auto_disabled = False
+    if status == "ok" and task.stop_condition.strip():
+        stopped, reason = evaluate_stop_condition(
+            base_config, central_model, task.stop_condition, output_md
+        )
+        if stopped:
+            auto_disabled = True
+            stop_reason = reason
+            status = "stopped_by_condition"
+            output_md = (
+                f"{output_md}\n\n---\n> 🛑 **Tarea detenida automáticamente:** {stop_reason}"
+            )
+
     elapsed = round(max(0.01, time.monotonic() - t0), 2)
     keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
     with _connect(_ensure_schedules_db(base_config, is_global=True)) as conn:
-        conn.execute(
-            "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
-            "WHERE id = ?",
-            (ran_at, status, err_msg, task.id),
-        )
+        if auto_disabled:
+            conn.execute(
+                "UPDATE scheduled_tasks SET enabled = 0, last_run_at = ?, last_status = ?, "
+                "last_error = ?, stop_triggered_reason = ? WHERE id = ?",
+                (ran_at, status, err_msg, stop_reason, task.id),
+            )
+        else:
+            conn.execute(
+                "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
+                "WHERE id = ?",
+                (ran_at, status, err_msg, task.id),
+            )
         cur = conn.execute(
             "INSERT INTO scheduled_runs (task_id, ran_at, status, output_md, elapsed_s) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -713,14 +943,35 @@ def execute_scheduled_task(
                 if restore_prev_model not in post_loaded:
                     load_model_via_api(config, restore_prev_model)
 
+    stop_reason = ""
+    auto_disabled = False
+    if status == "ok" and task.stop_condition.strip():
+        stopped, reason = evaluate_stop_condition(
+            infer_cfg, infer_model, task.stop_condition, output_md
+        )
+        if stopped:
+            auto_disabled = True
+            stop_reason = reason
+            status = "stopped_by_condition"
+            output_md = (
+                f"{output_md}\n\n---\n> 🛑 **Tarea detenida automáticamente:** {stop_reason}"
+            )
+
     elapsed = round(max(0.01, time.monotonic() - t0), 2)
     keep_runs = max(1, int(task.max_runs or DEFAULT_MAX_RUNS_PER_TASK))
     with _connect(_ensure_schedules_db(config)) as conn:
-        conn.execute(
-            "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
-            "WHERE id = ?",
-            (ran_at, status, err_msg, task.id),
-        )
+        if auto_disabled:
+            conn.execute(
+                "UPDATE scheduled_tasks SET enabled = 0, last_run_at = ?, last_status = ?, "
+                "last_error = ?, stop_triggered_reason = ? WHERE id = ?",
+                (ran_at, status, err_msg, stop_reason, task.id),
+            )
+        else:
+            conn.execute(
+                "UPDATE scheduled_tasks SET last_run_at = ?, last_status = ?, last_error = ? "
+                "WHERE id = ?",
+                (ran_at, status, err_msg, task.id),
+            )
         cur = conn.execute(
             "INSERT INTO scheduled_runs (task_id, ran_at, status, output_md, elapsed_s) "
             "VALUES (?, ?, ?, ?, ?)",
