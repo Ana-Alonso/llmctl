@@ -2,6 +2,18 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.44.2] - 2026-12-27
+
+### Fixed
+- **Mobile Responsive UI & Button Ergonomics (#177)**:
+  - Compacted `.topbar` on narrow mobile screens (`<= 640px` / `<= 400px`) with 36×36px touch-friendly icon buttons, icon-only `#tempChatBtn` with explicit `aria-label`, truncated status pills, and viewport-clamped notification inbox popover.
+  - Restructured `.composer-toolbar` on mobile into a scrollable horizontal tools strip above a full-width model picker + 38×38px send button row, with `16px` textarea font-size (preventing iOS Safari auto-zoom) and `env(safe-area-inset-bottom)` padding.
+  - Added `flex-wrap: wrap` to `.card-title` / `.model-row-top`, `white-space: nowrap` to `.btn`, full-width wrapping action button groups on mobile, horizontal scrollable pill strips for `.user-hub-tabs` / `.user-hub-subbar`, and disabled sticky hover transforms on touch devices (`@media (hover: none)`).
+
+### Documentation
+- **Comprehensive `v0.44.x` Docs Refresh (#175)**:
+  - Updated `README.md`, `README.es.md`, and all `docs/*.md` guides with Enterprise Teams, smart stop conditions, live GGUF download progress/ETA, automatic `llama-server` preset reload, explicit node model labels, MCP Buzz catalog entries, and hot-reload route persistence.
+
 ## [0.44.1] - 2026-12-26
 
 ### Fixed
