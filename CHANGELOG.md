@@ -2,6 +2,19 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.45.0] - 2026-12-28
+
+### Added
+- **Isolated Coding Agent Mode (`llmctl work`) — Cline / Orca AI Style (#183, #185, #187)**:
+  - **Isolated Cloud & Local Providers (`work_providers.py`, #183):** Zero-dependency HTTP/SSE + tool-calling adapters for **Local (`llama-server`)**, **Anthropic Claude**, **Google Gemini**, and **OpenAI / Codex** (plus custom OpenAI-compatible endpoints). Strictly scoped to `llmctl work`: credentials live only in `work_providers.json` (`0600`) or env vars (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`) and are never imported or accessed by standard `llmctl web` / `llmctl chat`. Managed via `llmctl work providers <list|add|use|rm|test>`.
+  - **Autonomous Agent Engine & Interactive Approvals (`work_agent.py`, #185):** Multi-round autonomous tool loop (`WorkAgentRunner`) combining sandboxed workspace file tools (`ws__*`) with unified diff previews, `work__run_command`, `work__git_status`, `work__git_diff`, isolated session persistence (`work_sessions/`), and a thread-safe `ApprovalGate` with 3 policies (`ask`, `auto_tests` with strict non-chained command allowlist, `auto_all`). Available via interactive/single-shot CLI (`llmctl work`).
+  - **Dedicated 3-Panel Work Web UI (`work_web.py`, `static/work.{html,css,js}`, #187):** Launchable via `llmctl work --web` (default port `8090`, separate from `llmctl web`). Features workspace file tree + Git badge, autonomous agent chat with interactive diff approval cards (**Approve / Approve session / Reject with reason**), live terminal activity log, work-only provider/API key management modal, and mobile-responsive tabbed navigation.
+- **Autonomous On-Demand Skill Discovery & Loading (#185)**:
+  - Added built-in `llmctl__load_skill(name)` tool and compact installed-skills catalog (`build_skills_catalog_prompt`) shared across `llmctl work` and standard chat. Asking the assistant to use/call needed skills (e.g. *"Llama a las skills que necesites para llevarlo a cabo"*) lets it inspect the catalog, pick the right skills, and load their `SKILL.md` instructions on demand (with keyword-matched fallback preloading for non-tool-calling models).
+- **Auto-Prefetch of Pasted URLs & Chat GitHub Skill Installation (#181)**:
+  - Automatically prefetches SSRF-safe real content for `http(s)://` URLs pasted in Web UI and CLI chat (including GitHub repo metadata, recursive `SKILL.md` detection, and `README.md` excerpts) before inference so even non-tool-calling local models evaluate real sources instead of hallucinating rankings.
+  - Added built-in `llmctl__install_skill`, `llmctl__list_skills`, and `llmctl__remove_skill` tools plus a deterministic direct install handler for explicit GitHub skill installation requests in chat.
+
 ## [0.44.2] - 2026-12-27
 
 ### Fixed
