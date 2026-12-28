@@ -1094,6 +1094,117 @@ def filter_nodes_for_user(
     ]
 
 
+def config_for_team(base_config: AppConfig, team_id: str) -> AppConfig:
+    """Return an isolated `AppConfig` scoped to a specific enterprise team's shared storage."""
+    team = get_team(base_config, team_id)
+    if team is None:
+        raise ValueError(f"Equipo no encontrado: '{team_id}'.")
+    team_root = teams_path(base_config).parent / "teams" / team.id
+    team_cfg_dir = team_root / "config"
+    team_state_dir = team_root / "state"
+    return dataclasses.replace(
+        base_config,
+        config_file=team_cfg_dir / "config.toml",
+        state_dir=team_state_dir,
+        skills_dir=team_cfg_dir / "skills",
+        log_dir=team_root / "logs",
+    )
+
+
+def list_effective_skills_for_user(
+    base_config: AppConfig,
+    user_id: str,
+    user_config: AppConfig,
+) -> list[dict[str, Any]]:
+    """Return personal skills merged with shared skills from all teams *user_id* belongs to.
+
+    Personal skills take precedence over team skills on name collision.
+    """
+    from llmctl.skills import list_skills
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for sk in list_skills(user_config.skills_dir):
+        key = sk.name.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(
+                {
+                    "name": sk.name,
+                    "description": sk.description,
+                    "path": str(sk.path),
+                    "team_id": "",
+                    "team_name": "",
+                }
+            )
+
+    for tm in list_user_teams(base_config, user_id):
+        tcfg = config_for_team(base_config, tm.id)
+        for sk in list_skills(tcfg.skills_dir):
+            key = sk.name.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(
+                    {
+                        "name": sk.name,
+                        "description": sk.description,
+                        "path": str(sk.path),
+                        "team_id": tm.id,
+                        "team_name": tm.name,
+                    }
+                )
+    return out
+
+
+def expand_effective_skill_slash_command(
+    base_config: AppConfig,
+    user_id: str,
+    user_config: AppConfig,
+    user_text: str,
+) -> tuple[Any, str, str]:
+    """Expand a `/skill` slash command checking personal skills first, then team-shared skills."""
+    from llmctl.skills import expand_skill_slash_command
+
+    matched, sys_block, prompt = expand_skill_slash_command(user_config.skills_dir, user_text)
+    if matched is not None:
+        return matched, sys_block, prompt
+
+    for tm in list_user_teams(base_config, user_id):
+        tcfg = config_for_team(base_config, tm.id)
+        matched, sys_block, prompt = expand_skill_slash_command(tcfg.skills_dir, user_text)
+        if matched is not None:
+            return matched, sys_block, prompt
+    return None, "", user_text
+
+
+def load_effective_mcps_for_user(
+    base_config: AppConfig,
+    user_id: str,
+    user_config: AppConfig,
+) -> list[tuple[Any, str, str]]:
+    """Return `[(McpServerConfig, team_id, team_name), ...]` merging personal + team MCPs."""
+    from llmctl.mcp_client import load_mcp_servers
+
+    out: list[tuple[Any, str, str]] = []
+    seen_slugs: set[str] = set()
+
+    for srv in load_mcp_servers(user_config):
+        slug = (srv.id or srv.name).lower()
+        if slug not in seen_slugs:
+            seen_slugs.add(slug)
+            out.append((srv, "", ""))
+
+    for tm in list_user_teams(base_config, user_id):
+        tcfg = config_for_team(base_config, tm.id)
+        for srv in load_mcp_servers(tcfg):
+            slug = (srv.id or srv.name).lower()
+            if slug not in seen_slugs:
+                seen_slugs.add(slug)
+                out.append((srv, tm.id, tm.name))
+    return out
+
+
 def delete_team(base_config: AppConfig, team_id: str) -> bool:
     """Delete an enterprise team by id."""
     teams = list_teams(base_config)

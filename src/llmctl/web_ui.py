@@ -110,7 +110,6 @@ from llmctl.mcp_client import (
     delete_mcp_server,
     execute_search_tools_call,
     list_popular_mcp_catalog,
-    load_mcp_servers,
     parse_slash_mcp_command,
     route_mcp_tools,
     test_and_discover_mcp,
@@ -198,7 +197,6 @@ from llmctl.service.base import (
     unload_model_via_api,
 )
 from llmctl.skills import (
-    expand_skill_slash_command,
     import_local_skills,
     install_skill_from_github,
     list_skills,
@@ -240,6 +238,7 @@ from llmctl.users import (
     add_user_shared_space,
     any_user_has_password,
     authenticate_user_credentials,
+    config_for_team,
     config_for_user,
     create_team,
     create_user,
@@ -247,12 +246,15 @@ from llmctl.users import (
     delete_team,
     delete_user,
     delete_user_shared_space,
+    expand_effective_skill_slash_command,
     filter_models_for_user,
     filter_nodes_for_user,
     get_user,
     is_model_allowed_for_user,
+    list_effective_skills_for_user,
     list_teams,
     list_users,
+    load_effective_mcps_for_user,
     rename_user,
     resolve_active_user_id,
     resolve_recipient_user_ids,
@@ -1479,11 +1481,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/mcps":
-                servers = load_mcp_servers(ucfg)
+                active_uid = self._active_user_id()
+                eff_mcps = load_effective_mcps_for_user(state.config, active_uid, ucfg)
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "servers": [s.to_public_dict() for s in servers],
+                        "servers": [
+                            {**s.to_public_dict(), "team_id": tid, "team_name": tname}
+                            for s, tid, tname in eff_mcps
+                        ],
                         "catalog": list_popular_mcp_catalog(),
                     },
                 )
@@ -1656,14 +1662,8 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/skills":
-                skills_list = [
-                    {
-                        "name": sk.name,
-                        "description": sk.description,
-                        "path": str(sk.path),
-                    }
-                    for sk in list_skills(ucfg.skills_dir)
-                ]
+                active_uid = self._active_user_id()
+                skills_list = list_effective_skills_for_user(state.config, active_uid, ucfg)
                 self._send_json(
                     HTTPStatus.OK,
                     {"skills": skills_list, "skills_dir": str(ucfg.skills_dir)},
@@ -2161,12 +2161,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_sk = re.match(r"^/api/skills/([A-Za-z0-9._-]+)$", parsed.path)
             if m_sk:
                 sk_name = urllib.parse.unquote(m_sk.group(1))
-                removed = remove_skill(ucfg.skills_dir, sk_name)
+                sk_qs = urllib.parse.parse_qs(parsed.query)
+                team_id_del = (sk_qs.get("team_id") or [""])[0].strip()
+                target_skills_dir = ucfg.skills_dir
+                if team_id_del:
+                    if not self._require_admin(
+                        "Solo un administrador puede eliminar skills compartidas de un equipo."
+                    ):
+                        return
+                    try:
+                        target_skills_dir = config_for_team(state.config, team_id_del).skills_dir
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                        return
+                removed = remove_skill(target_skills_dir, sk_name)
                 if not removed:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Skill no encontrada"})
                     return
                 publish_live_event("commands_updated", user_id=self._active_user_id())
-                self._send_json(HTTPStatus.OK, {"deleted": True, "name": sk_name})
+                self._send_json(
+                    HTTPStatus.OK, {"deleted": True, "name": sk_name, "team_id": team_id_del}
+                )
                 return
             del_qs = urllib.parse.parse_qs(parsed.query)
             m_srun_del = re.match(r"^/api/schedules/runs/(\d+)$", parsed.path)
@@ -2253,10 +2268,23 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
             m_mcp = re.match(r"^/api/mcps/([A-Za-z0-9_-]+)$", parsed.path)
             if m_mcp:
-                removed = delete_mcp_server(ucfg, m_mcp.group(1))
+                mcp_qs = urllib.parse.parse_qs(parsed.query)
+                team_id_del = (mcp_qs.get("team_id") or [""])[0].strip()
+                target_mcp_cfg = ucfg
+                if team_id_del:
+                    if not self._require_admin(
+                        "Solo un administrador puede eliminar MCPs compartidos de un equipo."
+                    ):
+                        return
+                    try:
+                        target_mcp_cfg = config_for_team(state.config, team_id_del)
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                        return
+                removed = delete_mcp_server(target_mcp_cfg, m_mcp.group(1))
                 if removed:
                     self._publish_user_event("mcp_updated")
-                self._send_json(HTTPStatus.OK, {"deleted": removed})
+                self._send_json(HTTPStatus.OK, {"deleted": removed, "team_id": team_id_del})
                 return
             m_node = re.match(r"^/api/nodes/([A-Za-z0-9_-]+)$", parsed.path)
             if m_node:
@@ -3039,26 +3067,34 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/skills":
                 action = str(body.get("action") or "add").strip().lower()
+                team_id_sk = str(body.get("team_id") or "").strip()
+                target_sk_dir = ucfg.skills_dir
+                if team_id_sk:
+                    if not self._require_admin(
+                        "Solo un administrador puede gestionar skills compartidas de un equipo."
+                    ):
+                        return
+                    try:
+                        target_sk_dir = config_for_team(state.config, team_id_sk).skills_dir
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                        return
                 if action == "import":
                     if not self._require_admin(
                         "Solo un administrador puede importar skills locales del servidor."
                     ):
                         return
-                    imported = import_local_skills(ucfg.skills_dir)
+                    imported = import_local_skills(target_sk_dir)
                     publish_live_event("commands_updated", user_id=self._active_user_id())
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "ok": True,
                             "installed": imported,
-                            "skills": [
-                                {
-                                    "name": sk.name,
-                                    "description": sk.description,
-                                    "path": str(sk.path),
-                                }
-                                for sk in list_skills(ucfg.skills_dir)
-                            ],
+                            "team_id": team_id_sk,
+                            "skills": list_effective_skills_for_user(
+                                state.config, self._active_user_id(), ucfg
+                            ),
                         },
                     )
                     return
@@ -3072,7 +3108,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     installed = install_skill_from_github(
-                        source, ucfg.skills_dir, skill_filter=skill_filter
+                        source, target_sk_dir, skill_filter=skill_filter
                     )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": safe_web_error(exc)})
@@ -3977,9 +4013,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         break
                 last_user_plain = expanded_custom_prompt
 
-            # Expand installed user skill (`/skill <name> ...` or `/<skill-name> ...`)
-            matched_skill, skill_sys_block, skill_user_prompt = expand_skill_slash_command(
-                ucfg.skills_dir, last_user_plain
+            # Expand personal or team-shared skill (`/skill <name> ...` or `/<name> ...`)
+            matched_skill, skill_sys_block, skill_user_prompt = (
+                expand_effective_skill_slash_command(
+                    state.config, active_uid_chat, ucfg, last_user_plain
+                )
             )
             if matched_skill is not None:
                 for m in reversed(messages):
@@ -3994,7 +4032,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     messages.insert(0, {"role": "system", "content": skill_sys_block})
 
             use_mcps = bool(body.get("use_mcps", True))
-            mcp_servers = load_mcp_servers(ucfg) if use_mcps else []
+            mcp_servers = (
+                [
+                    srv
+                    for srv, _tid, _tname in load_effective_mcps_for_user(
+                        state.config, active_uid_chat, ucfg
+                    )
+                ]
+                if use_mcps
+                else []
+            )
             slash_srv, slash_tool, slash_rest = parse_slash_mcp_command(
                 last_user_plain, mcp_servers
             )

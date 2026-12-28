@@ -218,7 +218,21 @@ class WebDomainHandlersMixin:
         self._send_json(HTTPStatus.CREATED, {"task": task_payload})
 
     def _handle_mcp_save(self, body: dict[str, Any]) -> None:
-        ucfg = self._user_config()
+        team_id_mcp = str(body.get("team_id") or "").strip()
+        if team_id_mcp:
+            if not self._require_admin(
+                "Solo un administrador puede añadir conectores MCP compartidos a un equipo."
+            ):
+                return
+            try:
+                from llmctl.users import config_for_team
+
+                ucfg = config_for_team(self.ui_state.config, team_id_mcp)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+        else:
+            ucfg = self._user_config()
         raw_args = body.get("args")
         if isinstance(raw_args, str):
             try:
