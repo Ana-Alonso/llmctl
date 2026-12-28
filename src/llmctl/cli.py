@@ -4605,9 +4605,21 @@ _WORK_FLAGS_WITH_VALUE = frozenset(
 
 def _normalize_work_argv(raw_args: list[str]) -> list[str]:
     """Rewrite `llmctl work [--web] <path>` into `--dir <path>` when <path> is not `providers`."""
-    try:
-        w_idx = raw_args.index("work")
-    except ValueError:
+    # Only activate when `work` is the actual top-level subcommand (first positional token)
+    w_idx = -1
+    k = 0
+    while k < len(raw_args):
+        tok = raw_args[k]
+        if tok in _WORK_FLAGS_WITH_VALUE and k + 1 < len(raw_args):
+            k += 2
+            continue
+        if tok.startswith("-"):
+            k += 1
+            continue
+        if tok == "work":
+            w_idx = k
+        break
+    if w_idx < 0:
         return raw_args
     out = list(raw_args[: w_idx + 1])
     rest = raw_args[w_idx + 1 :]
