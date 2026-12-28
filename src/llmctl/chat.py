@@ -24,6 +24,7 @@ from llmctl.assistant_tools import (
     WEB_SEARCH_FN,
     build_pasted_urls_context,
     build_project_and_web_tools,
+    build_skills_catalog_prompt,
     execute_builtin_assistant_tool,
     should_enable_web_search_tool,
     try_handle_direct_skill_install,
@@ -773,6 +774,17 @@ def _send_turn(
                         turn_messages[0]["content"] = f"{turn_messages[0]['content']}\n\n{url_ctx}"
                     else:
                         turn_messages.insert(0, {"role": "system", "content": url_ctx})
+            skills_cat = build_skills_catalog_prompt(
+                config.skills_dir,
+                user_text=last_plain,
+                include_fallback_bodies=True,
+            )
+            if skills_cat:
+                turn_messages = [dict(m) for m in turn_messages]
+                if turn_messages and turn_messages[0].get("role") == "system":
+                    turn_messages[0]["content"] = f"{turn_messages[0]['content']}\n\n{skills_cat}"
+                else:
+                    turn_messages.insert(0, {"role": "system", "content": skills_cat})
     native_proj_web_names: set[str] = set()
     if should_enable_web_search_tool(turn_messages, project_id=project_id):
         existing_names = {
