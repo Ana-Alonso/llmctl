@@ -247,7 +247,10 @@ from llmctl.users import (
     delete_team,
     delete_user,
     delete_user_shared_space,
+    filter_models_for_user,
+    filter_nodes_for_user,
     get_user,
+    is_model_allowed_for_user,
     list_teams,
     list_users,
     rename_user,
@@ -725,6 +728,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             if isinstance(body.get("member_ids"), list)
                             else None
                         ),
+                        allowed_models=(
+                            [str(m) for m in body["allowed_models"]]
+                            if isinstance(body.get("allowed_models"), list)
+                            else None
+                        ),
+                        allowed_nodes=(
+                            [str(n) for n in body["allowed_nodes"]]
+                            if isinstance(body.get("allowed_nodes"), list)
+                            else None
+                        ),
                     )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1167,9 +1180,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         md["vram_gb"] = vram_map[m.alias]
                     all_models.append(md)
                 all_models.extend(hybrid_models)
+                all_models = filter_models_for_user(state.config, active_uid, all_models)
+                node_summaries = filter_nodes_for_user(state.config, active_uid, node_summaries)
                 default_alias = state.default_model or (
                     str(all_models[0]["alias"]) if all_models else ""
                 )
+                if default_alias and not is_model_allowed_for_user(
+                    state.config, active_uid, default_alias
+                ):
+                    default_alias = str(all_models[0]["alias"]) if all_models else ""
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -1868,10 +1887,13 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/models/presets":
                 managed = list_managed_presets(state.config, check_router=True)
+                active_uid = self._active_user_id()
+                managed = filter_models_for_user(state.config, active_uid, managed)
                 loaded_n = sum(1 for m in managed if m.get("router_status") == "loaded")
                 _, node_summaries = collect_hybrid_models(ucfg, timeout=1.5)
                 if not node_summaries:
                     node_summaries = [n.to_public_dict() for n in load_nodes(ucfg)]
+                node_summaries = filter_nodes_for_user(state.config, active_uid, node_summaries)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -2908,6 +2930,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                             if isinstance(body.get("member_ids"), list)
                             else []
                         ),
+                        allowed_models=(
+                            [str(m) for m in body.get("allowed_models") or []]
+                            if isinstance(body.get("allowed_models"), list)
+                            else []
+                        ),
+                        allowed_nodes=(
+                            [str(n) for n in body.get("allowed_nodes") or []]
+                            if isinstance(body.get("allowed_nodes"), list)
+                            else []
+                        ),
                     )
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -3736,6 +3768,15 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 if m.get("role") == "user":
                     last_user_plain = str(m.get("content") or "")
                     break
+
+            # Enforce per-team model/node access permissions for non-admin users
+            active_uid_chat = self._active_user_id()
+            if model and not is_model_allowed_for_user(state.config, active_uid_chat, model):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"error": "Tu equipo no tiene permiso para usar este modelo o nodo."},
+                )
+                return
 
             # Direct `/learn [text]` command to save user context from Web UI chat
             infer_cfg, infer_model, infer_node = resolve_inference_target(ucfg, model)

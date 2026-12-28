@@ -812,14 +812,32 @@ def config_for_user(base_config: AppConfig, user_id: str | None) -> AppConfig:
     )
 
 
+def _clean_str_list(items: Any, *, max_items: int = 100) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(items, list):
+        return out
+    for raw in items:
+        val = str(raw).strip()
+        low = val.lower()
+        if val and low not in seen:
+            seen.add(low)
+            out.append(val)
+            if len(out) >= max_items:
+                break
+    return out
+
+
 @dataclass
 class Team:
-    """Reusable enterprise group of users for multi-recipient task targeting."""
+    """Reusable enterprise group of users with optional model/node access permissions."""
 
     id: str
     name: str
     description: str = ""
     member_ids: list[str] = field(default_factory=list)
+    allowed_models: list[str] = field(default_factory=list)
+    allowed_nodes: list[str] = field(default_factory=list)
     created_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -839,6 +857,8 @@ class Team:
             name=str(raw.get("name") or "").strip()[:80],
             description=str(raw.get("description") or "").strip()[:240],
             member_ids=members,
+            allowed_models=_clean_str_list(raw.get("allowed_models")),
+            allowed_nodes=_clean_str_list(raw.get("allowed_nodes")),
             created_at=str(raw.get("created_at") or ""),
         )
 
@@ -904,6 +924,8 @@ def create_team(
     name: str,
     member_ids: list[str] | None = None,
     description: str = "",
+    allowed_models: list[str] | None = None,
+    allowed_nodes: list[str] | None = None,
 ) -> Team:
     """Create a reusable enterprise team validated against existing users."""
     clean_name = (name or "").strip()[:80]
@@ -923,6 +945,8 @@ def create_team(
         name=clean_name,
         description=(description or "").strip()[:240],
         member_ids=clean_members,
+        allowed_models=_clean_str_list(allowed_models or []),
+        allowed_nodes=_clean_str_list(allowed_nodes or []),
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
     teams.append(team)
@@ -937,8 +961,10 @@ def update_team(
     name: str | None = None,
     member_ids: list[str] | None = None,
     description: str | None = None,
+    allowed_models: list[str] | None = None,
+    allowed_nodes: list[str] | None = None,
 ) -> Team | None:
-    """Update an existing enterprise team's name, description, or members."""
+    """Update an existing enterprise team's name, description, members, or permissions."""
     teams = list_teams(base_config)
     target = next((t for t in teams if t.id == team_id), None)
     if target is None:
@@ -960,8 +986,112 @@ def update_team(
             if uid in valid_uids and uid not in clean_members:
                 clean_members.append(uid)
         target.member_ids = clean_members
+    if allowed_models is not None:
+        target.allowed_models = _clean_str_list(allowed_models)
+    if allowed_nodes is not None:
+        target.allowed_nodes = _clean_str_list(allowed_nodes)
     _save_teams(base_config, teams)
     return target
+
+
+def list_user_teams(base_config: AppConfig, user_id: str) -> list[Team]:
+    """Return all teams that contain *user_id* as a member."""
+    uid = (user_id or "").strip()
+    if not uid:
+        return []
+    return [t for t in list_teams(base_config) if uid in t.member_ids]
+
+
+def resolve_effective_team_permissions(
+    base_config: AppConfig, user_id: str
+) -> tuple[set[str] | None, set[str] | None]:
+    """Return `(allowed_models, allowed_nodes)` for *user_id* (`None` = unrestricted).
+
+    Admins are always unrestricted. For standard users belonging to one or more teams,
+    permissions are additive across teams (if any team is unrestricted, that dimension is
+    unrestricted; otherwise the union of allowed entries across their teams applies).
+    """
+    user = get_user(base_config, user_id)
+    if user is None or user.role == "admin":
+        return None, None
+    user_teams = list_user_teams(base_config, user.id)
+    if not user_teams:
+        return None, None
+
+    if any(not t.allowed_models for t in user_teams):
+        models_set: set[str] | None = None
+    else:
+        models_set = {m.lower() for t in user_teams for m in t.allowed_models}
+
+    if any(not t.allowed_nodes for t in user_teams):
+        nodes_set: set[str] | None = None
+    else:
+        nodes_set = {n.lower() for t in user_teams for n in t.allowed_nodes}
+
+    return models_set, nodes_set
+
+
+def is_model_allowed_for_user(
+    base_config: AppConfig,
+    user_id: str,
+    model_alias: str,
+    *,
+    node_slug: str = "",
+) -> bool:
+    """Return True if *user_id* is allowed by their team permissions to use *model_alias*."""
+    allowed_models, allowed_nodes = resolve_effective_team_permissions(base_config, user_id)
+    if allowed_models is None and allowed_nodes is None:
+        return True
+
+    raw = (model_alias or "").strip()
+    base_alias = raw
+    eff_node = (node_slug or "").strip().lower()
+    if "@" in raw:
+        parts = raw.rsplit("@", 1)
+        base_alias = parts[0].strip()
+        if not eff_node:
+            eff_node = parts[1].strip().lower()
+    eff_node = eff_node or "central"
+
+    if allowed_nodes is not None and eff_node not in allowed_nodes:
+        return False
+    return (
+        allowed_models is None
+        or raw.lower() in allowed_models
+        or base_alias.lower() in allowed_models
+    )
+
+
+def filter_models_for_user(
+    base_config: AppConfig, user_id: str, models: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Filter UI model dictionaries according to the user's effective team permissions."""
+    allowed_models, allowed_nodes = resolve_effective_team_permissions(base_config, user_id)
+    if allowed_models is None and allowed_nodes is None:
+        return models
+    out: list[dict[str, Any]] = []
+    for m in models:
+        alias = str(m.get("alias") or m.get("id") or "")
+        nslug = str(m.get("node_slug") or m.get("node_name") or "")
+        if is_model_allowed_for_user(base_config, user_id, alias, node_slug=nslug):
+            out.append(m)
+    return out
+
+
+def filter_nodes_for_user(
+    base_config: AppConfig, user_id: str, nodes: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Filter UI node summary dictionaries according to the user's effective team permissions."""
+    _allowed_models, allowed_nodes = resolve_effective_team_permissions(base_config, user_id)
+    if allowed_nodes is None:
+        return nodes
+    return [
+        n
+        for n in nodes
+        if str(n.get("slug") or "").lower() in allowed_nodes
+        or str(n.get("id") or "").lower() in allowed_nodes
+        or str(n.get("name") or "").lower() in allowed_nodes
+    ]
 
 
 def delete_team(base_config: AppConfig, team_id: str) -> bool:

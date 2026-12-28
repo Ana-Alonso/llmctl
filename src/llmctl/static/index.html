@@ -620,6 +620,16 @@
             <div style="font-size:12px;font-weight:600;color:var(--text-soft);margin-bottom:6px;">Miembros del equipo</div>
             <div id="teamMembersPicker" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
           </div>
+          <div class="form-grid" style="margin-top:10px;">
+            <div class="field">
+              <label for="teamAllowedModelsInput">Modelos permitidos (opcional, vacío = todos)</label>
+              <input class="clean-input" id="teamAllowedModelsInput" placeholder="Ej: qwen3-coder-30b, gemma-4" />
+            </div>
+            <div class="field">
+              <label for="teamAllowedNodesInput">Nodos permitidos (opcional, vacío = todos)</label>
+              <input class="clean-input" id="teamAllowedNodesInput" placeholder="Ej: central, nodo-gpu" />
+            </div>
+          </div>
           <div style="margin-top:12px;display:flex;justify-content:flex-end;">
             <button type="button" class="btn btn-primary" id="createTeamBtn">Crear equipo</button>
           </div>
