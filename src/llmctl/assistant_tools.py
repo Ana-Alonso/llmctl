@@ -278,7 +278,9 @@ def build_pasted_urls_context(
     max_chars_per_url: int = 2800,
     timeout: float = 8.0,
 ) -> tuple[str, list[dict[str, str]]]:
-    """Prefetch SSRF-safe real content for URLs pasted by the user in chat."""
+    """Prefetch SSRF-safe real content in parallel for URLs pasted by the user in chat."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from llmctl.skills import parse_github_source
     from llmctl.web_search import fetch_and_extract_page
 
@@ -286,9 +288,7 @@ def build_pasted_urls_context(
     if not urls:
         return "", []
 
-    blocks: list[str] = []
-    summaries: list[dict[str, str]] = []
-    for url in urls:
+    def _fetch_one(url: str) -> tuple[str, dict[str, str]]:
         gh = parse_github_source(url)
         if gh is not None:
             owner, repo, ref, _subpath = gh
@@ -296,19 +296,32 @@ def build_pasted_urls_context(
                 owner, repo, ref, max_chars=max_chars_per_url, timeout=timeout
             )
             if gh_txt:
-                blocks.append(f"### URL: {url}\n{gh_txt}")
-                summaries.append({"url": url, "status": "ok", "kind": "github"})
-                continue
+                return f"### URL: {url}\n{gh_txt}", {"url": url, "status": "ok", "kind": "github"}
 
         page = fetch_and_extract_page(url, timeout=timeout, max_chars=max_chars_per_url)
         if page.error or not page.text.strip():
             err_detail = page.error or "Sin contenido textual legible."
-            blocks.append(f"### URL: {url}\n(No se pudo leer la página: {err_detail})")
-            summaries.append({"url": url, "status": "error", "error": err_detail})
-        else:
-            title_line = f"Título: {page.title}\n" if page.title else ""
-            blocks.append(f"### URL: {url}\n{title_line}{page.text[:max_chars_per_url]}")
-            summaries.append({"url": url, "status": "ok", "kind": "web"})
+            return (
+                f"### URL: {url}\n(No se pudo leer la página: {err_detail})",
+                {"url": url, "status": "error", "error": err_detail},
+            )
+        title_line = f"Título: {page.title}\n" if page.title else ""
+        return (
+            f"### URL: {url}\n{title_line}{page.text[:max_chars_per_url]}",
+            {"url": url, "status": "ok", "kind": "web"},
+        )
+
+    blocks: list[str] = []
+    summaries: list[dict[str, str]] = []
+    if len(urls) == 1:
+        blk, meta = _fetch_one(urls[0])
+        blocks.append(blk)
+        summaries.append(meta)
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(urls))) as pool:
+            for blk, meta in pool.map(_fetch_one, urls):
+                blocks.append(blk)
+                summaries.append(meta)
 
     if not blocks:
         return "", summaries

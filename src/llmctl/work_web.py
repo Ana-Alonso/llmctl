@@ -97,8 +97,60 @@ class WorkWebState:
     config: AppConfig
     workspace_root: Path
     approval_gate: ApprovalGate = field(default_factory=lambda: ApprovalGate(policy="ask"))
-    active_cancel: threading.Event = field(default_factory=threading.Event)
+    active_gates: set[ApprovalGate] = field(default_factory=set)
+    active_cancels: set[threading.Event] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def pending_approvals(self) -> list[dict[str, Any]]:
+        with self.lock:
+            gates = list(self.active_gates)
+        items: list[dict[str, Any]] = []
+        for g in gates:
+            items.extend(g.pending_requests())
+        return items
+
+    def set_policy(self, policy: str) -> None:
+        self.approval_gate.set_policy(policy)
+        with self.lock:
+            gates = list(self.active_gates)
+        for g in gates:
+            g.set_policy(policy)
+
+    def resolve_approval(
+        self,
+        action_id: str,
+        *,
+        approved: bool,
+        approve_session: bool = False,
+        reason: str = "",
+    ) -> bool:
+        with self.lock:
+            gates = list(self.active_gates)
+        for g in gates:
+            if g.resolve(
+                action_id,
+                approved=approved,
+                approve_session=approve_session,
+                reason=reason,
+            ):
+                if approved and approve_session:
+                    self.set_policy("auto_all")
+                return True
+        return self.approval_gate.resolve(
+            action_id,
+            approved=approved,
+            approve_session=approve_session,
+            reason=reason,
+        )
+
+    def cancel_active_turns(self) -> None:
+        with self.lock:
+            cancels = list(self.active_cancels)
+            gates = list(self.active_gates)
+        for ev in cancels:
+            ev.set()
+        for g in gates:
+            g.cancel_all("Cancelado por el usuario.")
 
 
 def _git_status_short(workspace_root: Path) -> dict[str, Any]:
@@ -232,7 +284,7 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                         "active_profile": reg.active_profile,
                         "active_provider": active.to_public_dict(state.config),
                         "approval_policy": state.approval_gate.policy,
-                        "pending_approvals": state.approval_gate.pending_requests(),
+                        "pending_approvals": state.pending_approvals(),
                         "skills_count": len(skills),
                         "skills": [{"name": s.name, "description": s.description} for s in skills],
                     },
@@ -419,7 +471,7 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": f"Política inválida: {policy!r}"},
                     )
                     return
-                state.approval_gate.set_policy(policy)
+                state.set_policy(policy)
                 self._send_json(HTTPStatus.OK, {"ok": True, "policy": state.approval_gate.policy})
                 return
 
@@ -442,7 +494,7 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 approved = bool(body.get("approved", False))
                 approve_session = bool(body.get("approve_session", False))
                 reason = str(body.get("reason") or "").strip()
-                ok = state.approval_gate.resolve(
+                ok = state.resolve_approval(
                     action_id,
                     approved=approved,
                     approve_session=approve_session,
@@ -455,7 +507,7 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/work/cancel":
-                state.active_cancel.set()
+                state.cancel_active_turns()
                 self._send_json(HTTPStatus.OK, {"ok": True})
                 return
 
@@ -505,19 +557,25 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
             save_work_session(state.config, session)
 
             ev_q: queue.Queue[WorkAgentEvent | None] = queue.Queue()
-            state.active_cancel.clear()
+            turn_cancel = threading.Event()
 
-            # Bind on_request so ApprovalGate emits approval_required directly to this SSE stream
+            # Per-turn ApprovalGate prevents concurrent browser tabs from clobbering each other
             def _on_approval_req(req: ApprovalRequest) -> None:
                 ev_q.put(WorkAgentEvent(kind="approval_required", data=req.to_dict()))
 
-            state.approval_gate._on_request = _on_approval_req
+            turn_gate = ApprovalGate(
+                policy=state.approval_gate.policy,
+                on_request=_on_approval_req,
+            )
+            with state.lock:
+                state.active_gates.add(turn_gate)
+                state.active_cancels.add(turn_cancel)
 
             runner = WorkAgentRunner(
                 state.config,
                 workspace_root=state.workspace_root,
                 provider=profile,
-                approval_gate=state.approval_gate,
+                approval_gate=turn_gate,
                 model_override=model_override,
             )
 
@@ -526,10 +584,10 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                     res = runner.run_turn(
                         session.messages,
                         on_event=ev_q.put,
-                        cancel_check=state.active_cancel.is_set,
+                        cancel_check=turn_cancel.is_set,
                     )
                     session.messages.append({"role": "assistant", "content": res.reply})
-                    session.approval_policy = state.approval_gate.policy
+                    session.approval_policy = turn_gate.policy
                     save_work_session(state.config, session)
                 except Exception as exc:
                     ev_q.put(WorkAgentEvent(kind="error", data={"message": str(exc)}))
@@ -544,7 +602,7 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                     "title": session.title,
                     "provider": profile.name,
                     "model": model_override or profile.model,
-                    "policy": state.approval_gate.policy,
+                    "policy": turn_gate.policy,
                 },
             )
             worker = threading.Thread(target=_worker, daemon=True)
@@ -559,16 +617,22 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                             self.wfile.write(b": keepalive\n\n")
                             self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError, OSError):
-                            state.active_cancel.set()
+                            turn_cancel.set()
+                            turn_gate.cancel_all("Cliente desconectado.")
                             break
                         continue
                     if item is None:
                         break
                     if not self._write_sse(item.kind, item.data):
-                        state.active_cancel.set()
+                        turn_cancel.set()
+                        turn_gate.cancel_all("Cliente desconectado.")
                         break
             finally:
-                state.approval_gate._on_request = None
+                turn_cancel.set()
+                turn_gate.cancel_all("Turno finalizado.")
+                with state.lock:
+                    state.active_gates.discard(turn_gate)
+                    state.active_cancels.discard(turn_cancel)
 
     return WorkWebHandler
 
