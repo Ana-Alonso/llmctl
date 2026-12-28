@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import shlex
 from typing import Any
 
@@ -34,6 +36,9 @@ LIST_MCPS_FN = "llmctl__list_mcp_servers"
 CREATE_SLASH_CMD_FN = "llmctl__create_slash_command"
 LIST_SLASH_CMDS_FN = "llmctl__list_slash_commands"
 DELETE_SLASH_CMD_FN = "llmctl__delete_slash_command"
+INSTALL_SKILL_FN = "llmctl__install_skill"
+LIST_SKILLS_FN = "llmctl__list_skills"
+REMOVE_SKILL_FN = "llmctl__remove_skill"
 WEB_SEARCH_FN = "llmctl__web_search"
 PROJECT_LOOKUP_FN = "llmctl__read_project_context"
 
@@ -46,6 +51,9 @@ BUILTIN_ASSISTANT_FN_NAMES = frozenset(
         CREATE_SLASH_CMD_FN,
         LIST_SLASH_CMDS_FN,
         DELETE_SLASH_CMD_FN,
+        INSTALL_SKILL_FN,
+        LIST_SKILLS_FN,
+        REMOVE_SKILL_FN,
         WEB_SEARCH_FN,
         PROJECT_LOOKUP_FN,
     }
@@ -110,6 +118,17 @@ _COMMAND_HINTS = (
 )
 
 
+_SKILL_HINTS = (
+    "skill",
+    "skills",
+    "skill.md",
+    "habilidad",
+    "habilidades",
+    "instala ",
+    "instalar ",
+    "install ",
+)
+
 _WEB_SEARCH_HINTS = (
     "busca en internet",
     "buscar en internet",
@@ -120,11 +139,19 @@ _WEB_SEARCH_HINTS = (
     "search the web",
     "search online",
     "look up online",
+    "http://",
+    "https://",
+    "compara ",
+    "comparar ",
+    "mejor set",
+    "ranking",
+    "última versión",
+    "ultima version",
 )
 
 
 def should_enable_web_search_tool(messages: list[dict[str, Any]], *, project_id: str = "") -> bool:
-    """Enable built-in web search inside projects or when the user asks to search online."""
+    """Enable built-in web search inside projects, with URLs, or when asking to search online."""
     if project_id.strip():
         return True
     recent_text = " ".join(
@@ -133,6 +160,226 @@ def should_enable_web_search_tool(messages: list[dict[str, Any]], *, project_id:
         if isinstance(m, dict) and isinstance(m.get("content"), str)
     ).lower()
     return any(h in recent_text for h in _WEB_SEARCH_HINTS)
+
+
+_URL_EXTRACT_RE = re.compile(r"https?://[^\s<>'\"`]+", re.IGNORECASE)
+_SKILL_INSTALL_VERB_RE = re.compile(
+    r"\b(instala|instalar|instálame|instalame|install|añade|añadir|agrega|agregar)\b",
+    re.IGNORECASE,
+)
+_SKILL_QUESTION_RE = re.compile(
+    r"(\?|\b(cu[aá]l|mejor|compara|comparar|ranking|opinas|recomiendas|diferencia|which|best|compare)\b)",
+    re.IGNORECASE,
+)
+
+
+def extract_urls_from_text(text: str, *, max_urls: int = 5) -> list[str]:
+    """Extract up to *max_urls* unique http(s) URLs from *text*, trimming trailing punctuation."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for match in _URL_EXTRACT_RE.finditer(text or ""):
+        raw = match.group(0).rstrip(".,;:!?)]}>")
+        if raw and raw not in seen:
+            seen.add(raw)
+            urls.append(raw)
+            if len(urls) >= max_urls:
+                break
+    return urls
+
+
+def _fetch_github_repo_summary(
+    owner: str,
+    repo: str,
+    ref: str | None,
+    *,
+    max_chars: int = 3200,
+    timeout: float = 8.0,
+) -> str:
+    """Fetch real GitHub repo metadata, SKILL.md listing, and README.md excerpt."""
+    from llmctl.http_client import download_bytes, request_json
+
+    parts: list[str] = []
+    default_branch = ref or "main"
+    repo_meta: dict[str, Any] = {}
+    with contextlib.suppress(Exception):
+        data = request_json(f"https://api.github.com/repos/{owner}/{repo}", timeout=timeout)
+        if isinstance(data, dict):
+            repo_meta = data
+            if not ref and data.get("default_branch"):
+                default_branch = str(data["default_branch"])
+
+    desc = str(repo_meta.get("description") or "").strip()
+    stars = repo_meta.get("stargazers_count")
+    lang = str(repo_meta.get("language") or "").strip()
+    topics = repo_meta.get("topics") if isinstance(repo_meta.get("topics"), list) else []
+    header_bits = [f"Repositorio GitHub: {owner}/{repo}"]
+    if stars is not None:
+        header_bits.append(f"★ {stars}")
+    if lang:
+        header_bits.append(f"Lenguaje: {lang}")
+    if topics:
+        header_bits.append("Topics: " + ", ".join(str(t) for t in topics[:8]))
+    parts.append(" · ".join(header_bits))
+    if desc:
+        parts.append(f"Descripción: {desc}")
+
+    # Detect actual SKILL.md files in the repo tree
+    skill_paths: list[str] = []
+    with contextlib.suppress(Exception):
+        tree = request_json(
+            f"https://api.github.com/repos/{owner}/{repo}/git/trees/{default_branch}?recursive=1",
+            timeout=timeout,
+        )
+        entries = tree.get("tree") if isinstance(tree, dict) else None
+        if isinstance(entries, list):
+            skill_paths = [
+                str(e.get("path") or "")
+                for e in entries
+                if isinstance(e, dict) and str(e.get("path") or "").endswith("SKILL.md")
+            ]
+    if skill_paths:
+        preview = ", ".join(skill_paths[:20])
+        more = f" (+{len(skill_paths) - 20} más)" if len(skill_paths) > 20 else ""
+        parts.append(
+            f"Archivos SKILL.md detectados ({len(skill_paths)} — instalable en llmctl): "
+            f"{preview}{more}"
+        )
+    else:
+        parts.append("Archivos SKILL.md detectados: 0 (no contiene archivos SKILL.md estándar).")
+
+    # Fetch README.md
+    readme_text = ""
+    for candidate_branch in (default_branch, "main", "master"):
+        if readme_text:
+            break
+        for fname in ("README.md", "readme.md", "SKILL.md"):
+            with contextlib.suppress(Exception):
+                raw = download_bytes(
+                    f"https://raw.githubusercontent.com/{owner}/{repo}/{candidate_branch}/{fname}",
+                    timeout=timeout,
+                )
+                txt = raw.decode("utf-8", errors="replace").strip()
+                if txt:
+                    readme_text = txt
+                    break
+    if readme_text:
+        budget = max(400, max_chars - sum(len(p) for p in parts) - 80)
+        parts.append("Extracto README:\n" + readme_text[:budget])
+
+    return "\n".join(parts).strip()
+
+
+def build_pasted_urls_context(
+    text: str,
+    *,
+    max_urls: int = 5,
+    max_chars_per_url: int = 2800,
+    timeout: float = 8.0,
+) -> tuple[str, list[dict[str, str]]]:
+    """Prefetch SSRF-safe real content for URLs pasted by the user in chat."""
+    from llmctl.skills import parse_github_source
+    from llmctl.web_search import fetch_and_extract_page
+
+    urls = extract_urls_from_text(text, max_urls=max_urls)
+    if not urls:
+        return "", []
+
+    blocks: list[str] = []
+    summaries: list[dict[str, str]] = []
+    for url in urls:
+        gh = parse_github_source(url)
+        if gh is not None:
+            owner, repo, ref, _subpath = gh
+            gh_txt = _fetch_github_repo_summary(
+                owner, repo, ref, max_chars=max_chars_per_url, timeout=timeout
+            )
+            if gh_txt:
+                blocks.append(f"### URL: {url}\n{gh_txt}")
+                summaries.append({"url": url, "status": "ok", "kind": "github"})
+                continue
+
+        page = fetch_and_extract_page(url, timeout=timeout, max_chars=max_chars_per_url)
+        if page.error or not page.text.strip():
+            err_detail = page.error or "Sin contenido textual legible."
+            blocks.append(f"### URL: {url}\n(No se pudo leer la página: {err_detail})")
+            summaries.append({"url": url, "status": "error", "error": err_detail})
+        else:
+            title_line = f"Título: {page.title}\n" if page.title else ""
+            blocks.append(f"### URL: {url}\n{title_line}{page.text[:max_chars_per_url]}")
+            summaries.append({"url": url, "status": "ok", "kind": "web"})
+
+    if not blocks:
+        return "", summaries
+
+    ctx = (
+        "=== CONTENIDO REAL OBTENIDO DE LAS URLS DEL USUARIO ===\n"
+        "Usa EXCLUSIVAMENTE los datos reales de abajo para analizar, comparar o puntuar los "
+        "enlaces proporcionados. No inventes características, herramientas ni nombres que no "
+        "figuren aquí. Si alguna URL falló al descargarse o no tiene archivos SKILL.md, indícalo "
+        "con claridad.\n\n" + "\n\n".join(blocks)
+    )
+    return ctx, summaries
+
+
+def try_handle_direct_skill_install(
+    config: AppConfig,
+    user_text: str,
+) -> tuple[bool, str]:
+    """Deterministically install GitHub skills when the user explicitly requests it in chat."""
+    from llmctl.skills import install_skill_from_github, parse_github_source
+
+    clean = (user_text or "").strip()
+    if not clean or "skill" not in clean.lower():
+        return False, ""
+    if _SKILL_QUESTION_RE.search(clean):
+        return False, ""
+    if not (_SKILL_INSTALL_VERB_RE.search(clean) or clean.lower().startswith("/skill install")):
+        return False, ""
+
+    # Collect GitHub sources from URLs or owner/repo tokens
+    sources: list[str] = []
+    for url in extract_urls_from_text(clean, max_urls=5):
+        if parse_github_source(url) is not None and url not in sources:
+            sources.append(url)
+    if not sources:
+        for raw_tok in clean.split():
+            tok = raw_tok.strip(".,;:!?()[]\"'<>")
+            if (
+                "/" in tok
+                and not tok.startswith("/")
+                and parse_github_source(tok) is not None
+                and tok not in sources
+            ):
+                sources.append(tok)
+    if not sources:
+        return False, ""
+
+    installed_all: list[str] = []
+    errors: list[str] = []
+    for src in sources:
+        try:
+            names = install_skill_from_github(src, config.skills_dir)
+            installed_all.extend(names)
+        except Exception as exc:
+            errors.append(f"- `{src}`: {exc}")
+
+    if installed_all:
+        get_notification_bus().publish({"event": "commands_updated", "installed": installed_all})
+        cmds = ", ".join(f"`/{n}`" for n in installed_all)
+        lines = [
+            f"✅ **Instaladas {len(installed_all)} skill(s)** en `{config.skills_dir}`:",
+            "",
+            f"- Skills disponibles: {cmds}",
+            "- Puedes invocarlas directamente en el chat escribiendo `/<nombre>`.",
+        ]
+        if errors:
+            lines.extend(["", "⚠️ Avisos en otros orígenes:", *errors])
+        return True, "\n".join(lines)
+
+    return True, (
+        "⚠️ No se pudo instalar ninguna skill desde los enlaces indicados:\n\n"
+        + "\n".join(errors or ["- No se encontraron archivos `SKILL.md` válidos."])
+    )
 
 
 def build_project_and_web_tools(*, project_id: str = "") -> list[dict[str, Any]]:
@@ -207,7 +454,9 @@ def should_enable_assistant_tools(messages: list[dict[str, Any]], *, force: bool
     ).lower()
     if not recent_text:
         return False
-    return any(h in recent_text for h in (*_SCHEDULE_HINTS, *_MCP_HINTS, *_COMMAND_HINTS))
+    return any(
+        h in recent_text for h in (*_SCHEDULE_HINTS, *_MCP_HINTS, *_COMMAND_HINTS, *_SKILL_HINTS)
+    )
 
 
 def build_builtin_assistant_tools() -> list[dict[str, Any]]:
@@ -425,6 +674,55 @@ def build_builtin_assistant_tools() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": INSTALL_SKILL_FN,
+                "description": (
+                    "Instala una o varias skills (archivos SKILL.md) desde un repositorio de "
+                    "GitHub ('owner/repo' o URL https://github.com/owner/repo)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "description": "Repositorio GitHub ('owner/repo' o URL completa).",
+                        },
+                        "skill_name": {
+                            "type": "string",
+                            "description": "Nombre opcional si solo se desea instalar una skill.",
+                        },
+                    },
+                    "required": ["source"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": LIST_SKILLS_FN,
+                "description": "Lista las skills (SKILL.md) instaladas actualmente en llmctl.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": REMOVE_SKILL_FN,
+                "description": "Elimina una skill instalada por nombre.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Nombre de la skill a eliminar.",
+                        },
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
     ]
 
 
@@ -433,13 +731,13 @@ def assistant_tools_system_hint() -> str:
     return (
         "Tienes herramientas integradas de llmctl para crear y gestionar tareas programadas "
         "(`llmctl__create_scheduled_task`, `llmctl__list_scheduled_tasks`), conectores MCP "
-        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`) y comandos `/` personalizados "
-        "(`llmctl__create_slash_command`, `llmctl__list_slash_commands`, "
+        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`), skills de GitHub "
+        "(`llmctl__install_skill`, `llmctl__list_skills`, `llmctl__remove_skill`) y comandos `/` "
+        "personalizados (`llmctl__create_slash_command`, `llmctl__list_slash_commands`, "
         "`llmctl__delete_slash_command`). "
-        "Cuando el usuario quiera crear una tarea, un MCP o un nuevo comando `/`, conversa "
-        "brevemente si falta algún dato esencial (qué hacer, fecha/hora, URL/comando o plantilla "
-        "del `/`); en cuanto esté claro, llama a la herramienta para crearlo y confirma con un "
-        "resumen claro indicando cómo usarlo."
+        "Cuando el usuario quiera crear una tarea, un MCP, instalar una skill o un comando `/`, "
+        "llama a la herramienta correspondiente y confirma con un resumen claro indicando cómo "
+        "usarlo."
     )
 
 
@@ -800,6 +1098,57 @@ def execute_builtin_assistant_tool(
             {"event": "commands_updated", "name": name.lstrip("/").lower()}
         )
         return json.dumps({"ok": True, "removed": name.lstrip("/").lower()}, ensure_ascii=False)
+
+    if fn_name == INSTALL_SKILL_FN:
+        from llmctl.skills import install_skill_from_github
+
+        source = str(args.get("source") or "").strip()
+        skill_filter = str(args.get("skill_name") or "").strip() or None
+        if not source:
+            return json.dumps(
+                {"ok": False, "error": "Indica un repositorio GitHub (ej: owner/repo o URL)."},
+                ensure_ascii=False,
+            )
+        try:
+            installed = install_skill_from_github(
+                source, config.skills_dir, skill_filter=skill_filter
+            )
+        except Exception as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        get_notification_bus().publish({"event": "commands_updated", "installed": installed})
+        return json.dumps(
+            {
+                "ok": True,
+                "installed": installed,
+                "usage": [f"/{n}" for n in installed],
+            },
+            ensure_ascii=False,
+        )
+
+    if fn_name == LIST_SKILLS_FN:
+        from llmctl.skills import list_skills
+
+        skills = list_skills(config.skills_dir)
+        return json.dumps(
+            {
+                "ok": True,
+                "skills": [{"name": s.name, "description": s.description} for s in skills],
+            },
+            ensure_ascii=False,
+        )
+
+    if fn_name == REMOVE_SKILL_FN:
+        from llmctl.skills import remove_skill
+
+        name = str(args.get("name") or "").strip()
+        removed_sk = remove_skill(config.skills_dir, name)
+        if not removed_sk:
+            return json.dumps(
+                {"ok": False, "error": f"No se encontró la skill '{name}'."},
+                ensure_ascii=False,
+            )
+        get_notification_bus().publish({"event": "commands_updated", "removed": name})
+        return json.dumps({"ok": True, "removed": name}, ensure_ascii=False)
 
     return json.dumps({"ok": False, "error": f"Unknown tool: {fn_name}"})
 
