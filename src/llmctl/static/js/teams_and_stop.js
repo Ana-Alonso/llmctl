@@ -41,6 +41,12 @@ function renderTeamsCard() {
   }
   for (const tm of teams) {
     const membersTxt = (tm.member_ids || []).map((id) => userNameById[id] || id).join(', ') || 'Sin miembros';
+    const modelsBadge = (tm.allowed_models || []).length
+      ? `Modelos: ${(tm.allowed_models || []).join(', ')}`
+      : 'Todos los modelos';
+    const nodesBadge = (tm.allowed_nodes || []).length
+      ? `Nodos: ${(tm.allowed_nodes || []).join(', ')}`
+      : 'Todos los nodos';
     const row = document.createElement('div');
     row.className = 'priv-row';
     row.innerHTML = `
@@ -48,6 +54,8 @@ function renderTeamsCard() {
         <div style="font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span>👥 ${escHtml(tm.name)}</span>
           <span class="tag-soft">${(tm.member_ids || []).length} miembro(s)</span>
+          <span class="tag-soft">${escHtml(modelsBadge)}</span>
+          <span class="tag-soft">${escHtml(nodesBadge)}</span>
         </div>
         <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">
           ${tm.description ? `${escHtml(tm.description)} · ` : ''}${escHtml(membersTxt)}
@@ -123,14 +131,23 @@ if ($('createTeamBtn')) {
     const description = $('teamDescInput') ? $('teamDescInput').value.trim() : '';
     const member_ids = [...document.querySelectorAll('#teamMembersPicker input.team-member-chk:checked')]
       .map((el) => el.value);
+    const parseCsv = (id) =>
+      ($(id) ? $(id).value : '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const allowed_models = parseCsv('teamAllowedModelsInput');
+    const allowed_nodes = parseCsv('teamAllowedNodesInput');
     if (!name) return showToast('Escribe un nombre para el equipo', 'err');
     const res = await apiJson('/api/teams', {
       method: 'POST',
-      json: { name, description, member_ids },
+      json: { name, description, member_ids, allowed_models, allowed_nodes },
     });
     if (!res.ok) return showToast(res.error || 'Error creando equipo', 'err');
     if ($('teamNameInput')) $('teamNameInput').value = '';
     if ($('teamDescInput')) $('teamDescInput').value = '';
+    if ($('teamAllowedModelsInput')) $('teamAllowedModelsInput').value = '';
+    if ($('teamAllowedNodesInput')) $('teamAllowedNodesInput').value = '';
     for (const chk of document.querySelectorAll('#teamMembersPicker input.team-member-chk')) {
       chk.checked = false;
     }
