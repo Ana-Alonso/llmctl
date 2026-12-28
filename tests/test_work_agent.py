@@ -316,3 +316,27 @@ def test_work_sessions_crud_and_cli_single_shot(
     assert payload["ok"] is True
     assert payload["provider"] == "codex"
     assert "Workspace revisado" in payload["reply"]
+
+
+def test_work_cli_positional_dir_and_auto_cwd() -> None:
+    from llmctl.cli import _build_parser, _normalize_work_argv
+
+    parser = _build_parser()
+
+    # 1. `llmctl work --web` auto-detects cwd (workspace_dir == "")
+    ns1 = parser.parse_args(_normalize_work_argv(["work", "--web"]))
+    assert ns1.command == "work"
+    assert ns1.web is True
+    assert ns1.workspace_dir == ""
+
+    # 2. `llmctl work --web .` rewrites `.` into `--dir .`
+    ns2 = parser.parse_args(_normalize_work_argv(["work", "--web", "."]))
+    assert ns2.command == "work"
+    assert ns2.web is True
+    assert ns2.workspace_dir == "."
+
+    # 3. `llmctl work providers list` stays intact
+    ns3 = parser.parse_args(_normalize_work_argv(["work", "providers", "list"]))
+    assert ns3.command == "work"
+    assert ns3.work_cmd == "providers"
+    assert ns3.work_providers_cmd == "list"
