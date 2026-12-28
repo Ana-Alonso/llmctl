@@ -38,6 +38,7 @@ LIST_SLASH_CMDS_FN = "llmctl__list_slash_commands"
 DELETE_SLASH_CMD_FN = "llmctl__delete_slash_command"
 INSTALL_SKILL_FN = "llmctl__install_skill"
 LIST_SKILLS_FN = "llmctl__list_skills"
+LOAD_SKILL_FN = "llmctl__load_skill"
 REMOVE_SKILL_FN = "llmctl__remove_skill"
 WEB_SEARCH_FN = "llmctl__web_search"
 PROJECT_LOOKUP_FN = "llmctl__read_project_context"
@@ -53,6 +54,7 @@ BUILTIN_ASSISTANT_FN_NAMES = frozenset(
         DELETE_SLASH_CMD_FN,
         INSTALL_SKILL_FN,
         LIST_SKILLS_FN,
+        LOAD_SKILL_FN,
         REMOVE_SKILL_FN,
         WEB_SEARCH_FN,
         PROJECT_LOOKUP_FN,
@@ -319,6 +321,120 @@ def build_pasted_urls_context(
         "con claridad.\n\n" + "\n\n".join(blocks)
     )
     return ctx, summaries
+
+
+_AUTO_SKILLS_RE = re.compile(
+    r"\b(?:usa|utiliza|llama|invoca|aplica|activa|use|call|load|invoke|apply)\b.{0,45}\bskills?\b"
+    r"|\bskills?\s+que\s+(?:necesit|apliqu|encaj|correspond|requier)"
+    r"|\bskills?\s+(?:you\s+need|needed|relevant|appropriate)\b",
+    re.IGNORECASE,
+)
+
+_SKILL_STOPWORDS = frozenset(
+    {
+        "para",
+        "como",
+        "esta",
+        "este",
+        "esto",
+        "unas",
+        "unos",
+        "sobre",
+        "entre",
+        "desde",
+        "hasta",
+        "llama",
+        "usar",
+        "usa",
+        "skill",
+        "skills",
+        "necesites",
+        "necesitas",
+        "llevarlo",
+        "cabo",
+        "hacer",
+        "with",
+        "that",
+        "this",
+        "from",
+        "have",
+        "need",
+        "your",
+        "into",
+    }
+)
+
+
+def user_requests_auto_skills(text: str) -> bool:
+    """Return True when the user asks the assistant to pick and invoke needed skills."""
+    return bool(_AUTO_SKILLS_RE.search(text or ""))
+
+
+def build_skills_catalog_prompt(
+    skills_dir: Any,
+    *,
+    user_text: str = "",
+    always_include: bool = False,
+    include_fallback_bodies: bool = False,
+    max_skills: int = 40,
+) -> str:
+    """Build a compact installed-skills catalog for autonomous skill discovery and loading.
+
+    Only injects skill names + one-line descriptions so the LLM can reason about which skills
+    apply and load them on demand with `llmctl__load_skill(name)`. When *include_fallback_bodies*
+    is True and the user explicitly requested needed skills, also attaches up to 2 top-matching
+    skill bodies so non-tool-calling local models can still follow them.
+    """
+    from pathlib import Path
+
+    from llmctl.skills import list_skills
+
+    wants_auto = user_requests_auto_skills(user_text)
+    if not always_include and not wants_auto:
+        return ""
+    skills = list_skills(Path(skills_dir))
+    if not skills:
+        return ""
+
+    lines = [
+        "=== SKILLS DISPONIBLES EN LLMCTL ===",
+        "Revisa este catálogo, piensa qué skill(s) encajan con la tarea del usuario y llama a "
+        "`llmctl__load_skill(name)` para leer sus instrucciones completas antes de ejecutarla.",
+        "",
+    ]
+    for sk in skills[:max_skills]:
+        desc = (sk.description or "Sin descripción").strip().replace("\n", " ")[:180]
+        lines.append(f"- `{sk.name}`: {desc}")
+
+    if include_fallback_bodies and wants_auto and user_text.strip():
+        q_tokens = {
+            tok
+            for tok in re.findall(r"[a-z0-9áéíóúñ_-]{3,}", user_text.lower())
+            if tok not in _SKILL_STOPWORDS
+        }
+        scored: list[tuple[int, Any]] = []
+        if q_tokens:
+            for sk in skills:
+                hay = f"{sk.name} {sk.description}".lower()
+                score = sum(2 if tok in sk.name.lower() else 1 for tok in q_tokens if tok in hay)
+                if score > 0:
+                    scored.append((score, sk))
+            scored.sort(key=lambda item: (-item[0], item[1].name))
+        if scored:
+            lines.extend(["", "=== SKILLS RELEVANTES PRECARGADAS ==="])
+            budget = 4000
+            for _sc, sk in scored[:2]:
+                with contextlib.suppress(OSError):
+                    body = sk.path.read_text(encoding="utf-8", errors="replace").strip()
+                    if not body:
+                        continue
+                    snippet = body[: min(2000, budget)]
+                    lines.append(f"#### Skill `{sk.name}`\n{snippet}")
+                    budget -= len(snippet)
+                    if budget <= 200:
+                        break
+
+    return "\n".join(lines).strip()
 
 
 def try_handle_direct_skill_install(
@@ -709,6 +825,27 @@ def build_builtin_assistant_tools() -> list[dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": LOAD_SKILL_FN,
+                "description": (
+                    "Carga las instrucciones completas (SKILL.md) de una skill instalada para "
+                    "aplicarla a la tarea actual. Úsala cuando el usuario pida usar las skills "
+                    "necesarias o cuando una skill del catálogo encaje con la petición."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Nombre exacto de la skill a cargar.",
+                        },
+                    },
+                    "required": ["name"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": REMOVE_SKILL_FN,
                 "description": "Elimina una skill instalada por nombre.",
                 "parameters": {
@@ -731,13 +868,14 @@ def assistant_tools_system_hint() -> str:
     return (
         "Tienes herramientas integradas de llmctl para crear y gestionar tareas programadas "
         "(`llmctl__create_scheduled_task`, `llmctl__list_scheduled_tasks`), conectores MCP "
-        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`), skills de GitHub "
-        "(`llmctl__install_skill`, `llmctl__list_skills`, `llmctl__remove_skill`) y comandos `/` "
+        "(`llmctl__create_mcp_server`, `llmctl__list_mcp_servers`), skills "
+        "(`llmctl__install_skill`, `llmctl__list_skills`, `llmctl__load_skill`, "
+        "`llmctl__remove_skill`) y comandos `/` "
         "personalizados (`llmctl__create_slash_command`, `llmctl__list_slash_commands`, "
         "`llmctl__delete_slash_command`). "
-        "Cuando el usuario quiera crear una tarea, un MCP, instalar una skill o un comando `/`, "
-        "llama a la herramienta correspondiente y confirma con un resumen claro indicando cómo "
-        "usarlo."
+        "Cuando el usuario pida usar o llamar a las skills que necesites, revisa primero el "
+        "catálogo de skills (o llama a `llmctl__list_skills`), piensa cuáles aplican y carga sus "
+        "instrucciones con `llmctl__load_skill(name)` antes de ejecutar la tarea."
     )
 
 
@@ -1133,6 +1271,38 @@ def execute_builtin_assistant_tool(
             {
                 "ok": True,
                 "skills": [{"name": s.name, "description": s.description} for s in skills],
+            },
+            ensure_ascii=False,
+        )
+
+    if fn_name == LOAD_SKILL_FN:
+        from llmctl.skills import list_skills
+
+        name = str(args.get("name") or "").strip().lstrip("/")
+        if not name:
+            return json.dumps(
+                {"ok": False, "error": "Indica el nombre de la skill a cargar."},
+                ensure_ascii=False,
+            )
+        sk = next(
+            (s for s in list_skills(config.skills_dir) if s.name.lower() == name.lower()),
+            None,
+        )
+        if sk is None:
+            return json.dumps(
+                {"ok": False, "error": f"No se encontró la skill '{name}'."},
+                ensure_ascii=False,
+            )
+        try:
+            body = sk.path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "ok": True,
+                "name": sk.name,
+                "description": sk.description,
+                "instructions": body[:12000],
             },
             ensure_ascii=False,
         )

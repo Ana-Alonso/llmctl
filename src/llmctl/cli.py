@@ -2528,6 +2528,32 @@ def _build_parser() -> argparse.ArgumentParser:
         parents=[shared],
         help="Modo agente de trabajo aislado (proveedores Anthropic, Gemini, OpenAI/Codex o local)",
     )
+    p_work.add_argument(
+        "--provider",
+        default="",
+        help="Perfil de proveedor a usar (ej. anthropic, gemini, codex, local)",
+    )
+    p_work.add_argument("--model", default="", help="Modelo override para esta sesión de trabajo")
+    p_work.add_argument(
+        "--dir",
+        dest="workspace_dir",
+        default="",
+        help="Directorio raíz del workspace (por defecto el directorio actual)",
+    )
+    p_work.add_argument(
+        "--approval",
+        choices=["ask", "auto_tests", "auto_all"],
+        default="ask",
+        help="Política de aprobación de ediciones y comandos (ask, auto_tests, auto_all)",
+    )
+    p_work.add_argument("--session", dest="session_id", default="", help="Reanudar sesión por ID")
+    p_work.add_argument(
+        "-p",
+        "--prompt",
+        nargs="+",
+        default=[],
+        help="Ejecutar una única instrucción en modo agente (single-shot)",
+    )
     work_sub = p_work.add_subparsers(dest="work_cmd", metavar="<acción>")
     p_work_prov = work_sub.add_parser(
         "providers",
@@ -5074,16 +5100,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
         if cmd == "work":
-            from llmctl.work_providers import run_work_providers_cmd
-
             w_cmd = str(getattr(args, "work_cmd", None) or "").strip().lower()
             if w_cmd in {"providers", "provider"}:
+                from llmctl.work_providers import run_work_providers_cmd
+
                 return run_work_providers_cmd(config, console, args)
-            console.info(
-                "Uso: llmctl work providers <list|add|use|rm|test> "
-                "(el bucle agente y la Web UI de `llmctl work` llegan en las siguientes fases)."
-            )
-            return 0
+            from llmctl.work_agent import run_work_cli
+
+            return run_work_cli(config, console, args)
 
         if cmd == "data":
             return _cmd_data(_cli_user_config(config), console, args)

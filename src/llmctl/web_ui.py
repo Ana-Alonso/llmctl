@@ -35,6 +35,7 @@ from llmctl.assistant_tools import (
     build_pasted_urls_context,
     build_project_and_web_tools,
     build_schedule_builder_system_prompt,
+    build_skills_catalog_prompt,
     execute_builtin_assistant_tool,
     fallback_create_scheduled_task_from_text,
     should_enable_assistant_tools,
@@ -4025,6 +4026,19 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         ],
                         *mcp_tools,
                     ]
+
+            # Inject compact skills catalog when user asks to use/call needed skills
+            if not is_schedule_builder and last_user_plain.strip():
+                skills_cat = build_skills_catalog_prompt(
+                    ucfg.skills_dir,
+                    user_text=last_user_plain,
+                    include_fallback_bodies=True,
+                )
+                if skills_cat:
+                    if messages and messages[0].get("role") == "system":
+                        messages[0]["content"] = f"{messages[0]['content']}\n\n{skills_cat}"
+                    else:
+                        messages.insert(0, {"role": "system", "content": skills_cat})
 
             self._send_sse_headers()
 
