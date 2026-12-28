@@ -2554,6 +2554,27 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Ejecutar una única instrucción en modo agente (single-shot)",
     )
+    p_work.add_argument(
+        "--web",
+        action="store_true",
+        help="Abrir la Web UI dedicada de 3 paneles estilo Cline/Orca (`llmctl work --web`)",
+    )
+    p_work.add_argument(
+        "--work-host",
+        default="127.0.0.1",
+        help="Host de escucha para `llmctl work --web` (por defecto 127.0.0.1)",
+    )
+    p_work.add_argument(
+        "--work-port",
+        type=int,
+        default=8090,
+        help="Puerto de escucha para `llmctl work --web` (por defecto 8090)",
+    )
+    p_work.add_argument(
+        "--no-open",
+        action="store_true",
+        help="No abrir automáticamente el navegador al lanzar `llmctl work --web`",
+    )
     work_sub = p_work.add_subparsers(dest="work_cmd", metavar="<acción>")
     p_work_prov = work_sub.add_parser(
         "providers",
@@ -5105,6 +5126,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 from llmctl.work_providers import run_work_providers_cmd
 
                 return run_work_providers_cmd(config, console, args)
+            if getattr(args, "web", False):
+                from llmctl.work_web import run_work_web_server
+
+                raw_dir = str(getattr(args, "workspace_dir", "") or "").strip()
+                ws_root = Path(raw_dir).expanduser().resolve() if raw_dir else Path.cwd().resolve()
+                return run_work_web_server(
+                    config,
+                    console,
+                    workspace_root=ws_root,
+                    host=str(getattr(args, "work_host", "127.0.0.1") or "127.0.0.1"),
+                    port=int(getattr(args, "work_port", 8090) or 8090),
+                    approval_policy=str(getattr(args, "approval", "ask") or "ask"),
+                    open_browser=not bool(getattr(args, "no_open", False)),
+                )
             from llmctl.work_agent import run_work_cli
 
             return run_work_cli(config, console, args)

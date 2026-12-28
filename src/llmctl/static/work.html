@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>llmctl work — Agente de Código</title>
+  <link rel="stylesheet" href="/static/work.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand-badge">WORK AGENT</span>
+      <strong class="brand-title">llmctl work</strong>
+      <span id="workspace-pill" class="meta-pill" title="Workspace raíz">...</span>
+      <span id="git-pill" class="meta-pill git-pill hidden"></span>
+    </div>
+    <div class="topbar-right">
+      <label class="sr-only" for="provider-select">Proveedor activo</label>
+      <select id="provider-select" class="top-select" aria-label="Proveedor activo"></select>
+      <label class="sr-only" for="policy-select">Política de aprobación</label>
+      <select id="policy-select" class="top-select" aria-label="Política de aprobación">
+        <option value="ask">Aprobar cada acción</option>
+        <option value="auto_tests">Auto-aprobar tests</option>
+        <option value="auto_all">Autónomo (sesión)</option>
+      </select>
+      <button id="btn-providers" class="btn btn-secondary" type="button">Proveedores</button>
+    </div>
+  </header>
+
+  <nav class="mobile-tabs" aria-label="Vistas de trabajo">
+    <button type="button" class="mob-tab" data-panel="left">Workspace</button>
+    <button type="button" class="mob-tab active" data-panel="center">Agente</button>
+    <button type="button" class="mob-tab" data-panel="right">Terminal</button>
+  </nav>
+
+  <main class="work-grid">
+    <!-- Panel izquierdo: Sesiones + Workspace -->
+    <aside id="panel-left" class="panel panel-left">
+      <div class="panel-section">
+        <div class="section-head">
+          <h2>Sesiones</h2>
+          <button id="btn-new-session" class="btn btn-sm btn-primary" type="button">+ Nueva</button>
+        </div>
+        <ul id="sessions-list" class="item-list" aria-label="Sesiones de trabajo"></ul>
+      </div>
+
+      <div class="panel-section grow">
+        <div class="section-head">
+          <h2>Workspace</h2>
+          <button id="btn-refresh-files" class="btn btn-sm btn-ghost" type="button" aria-label="Refrescar archivos">↻</button>
+        </div>
+        <ul id="files-list" class="item-list mono" aria-label="Archivos del proyecto"></ul>
+      </div>
+    </aside>
+
+    <!-- Panel central: Chat Agente + Tarjetas de Diff / Aprobación -->
+    <section id="panel-center" class="panel panel-center active-mobile">
+      <div id="chat-feed" class="chat-feed" aria-live="polite">
+        <div class="empty-state">
+          <h3>Agente autónomo aislado (<code>llmctl work</code>)</h3>
+          <p>Conecta <strong>Local</strong>, <strong>Anthropic Claude</strong>, <strong>Google Gemini</strong> o <strong>OpenAI / Codex</strong> solo en esta edición de trabajo.</p>
+          <p class="muted">Cada edición de archivo o comando muestra su diff previo para que apruebes o rechaces.</p>
+        </div>
+      </div>
+
+      <div id="composer-wrap" class="composer-wrap">
+        <div class="composer-chips">
+          <button id="chip-auto-skills" class="chip" type="button">✨ Usar skills necesarias</button>
+          <span id="skills-badge" class="muted-small"></span>
+          <span id="usage-badge" class="muted-small"></span>
+        </div>
+        <form id="chat-form" class="composer-form">
+          <label class="sr-only" for="prompt-input">Instrucción para el agente</label>
+          <textarea
+            id="prompt-input"
+            rows="2"
+            placeholder="Describe la tarea (ej. 'Audita src/ y corrige bugs usando las skills que necesites')..."
+            required
+          ></textarea>
+          <div class="composer-actions">
+            <button id="btn-cancel" class="btn btn-danger hidden" type="button">Detener</button>
+            <button id="btn-send" class="btn btn-primary" type="submit">Enviar</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Panel derecho: Terminal en vivo + Visor de archivo -->
+    <aside id="panel-right" class="panel panel-right">
+      <div class="panel-section grow">
+        <div class="section-head">
+          <h2>Terminal y Actividad</h2>
+          <button id="btn-clear-term" class="btn btn-sm btn-ghost" type="button">Limpiar</button>
+        </div>
+        <div id="terminal-log" class="terminal-log mono" aria-live="polite"></div>
+      </div>
+
+      <div id="file-preview-section" class="panel-section hidden">
+        <div class="section-head">
+          <h2 id="file-preview-title" class="mono">Archivo</h2>
+          <button id="btn-close-preview" class="btn btn-sm btn-ghost" type="button" aria-label="Cerrar vista previa">✕</button>
+        </div>
+        <pre id="file-preview-body" class="file-preview mono"></pre>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Modal de gestión de proveedores (solo modo work) -->
+  <div id="providers-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="providers-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="providers-modal-title">Proveedores de <code>llmctl work</code></h2>
+        <button id="btn-close-modal" class="btn btn-sm btn-ghost" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <p class="muted-small">
+        Aislado del modo local estándar: las claves se guardan únicamente en <code>work_providers.json</code> (permisos <code>0600</code>) o se leen de variables de entorno.
+      </p>
+
+      <div id="providers-table" class="providers-list"></div>
+
+      <form id="provider-form" class="provider-form">
+        <h3>Añadir / actualizar proveedor</h3>
+        <div class="form-grid">
+          <label>
+            Perfil
+            <input id="pf-name" type="text" placeholder="anthropic, gemini, codex..." required>
+          </label>
+          <label>
+            Tipo de API
+            <select id="pf-kind">
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI / Codex</option>
+              <option value="local">Local (llama-server)</option>
+            </select>
+          </label>
+          <label>
+            Modelo
+            <input id="pf-model" type="text" placeholder="claude-sonnet-4-5 / gemini-2.5-pro / gpt-5-codex">
+          </label>
+          <label>
+            Base URL (opcional)
+            <input id="pf-base-url" type="url" placeholder="https://api.openai.com/v1">
+          </label>
+          <label>
+            API Key (opcional si usas env)
+            <input id="pf-api-key" type="password" autocomplete="off" placeholder="sk-...">
+          </label>
+          <label>
+            Variable de entorno (opcional)
+            <input id="pf-api-key-env" type="text" placeholder="ANTHROPIC_API_KEY">
+          </label>
+        </div>
+        <div class="form-footer">
+          <label class="checkbox-label">
+            <input id="pf-activate" type="checkbox" checked>
+            Activar al guardar
+          </label>
+          <button class="btn btn-primary" type="submit">Guardar proveedor</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/work.js" defer></script>
+</body>
+</html>
