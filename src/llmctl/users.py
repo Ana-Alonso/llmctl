@@ -1210,6 +1210,19 @@ def load_effective_mcps_for_user(
     return out
 
 
+def can_user_access_team(base_config: AppConfig, user_id: str, team_id: str) -> Team:
+    """Validate that *team_id* exists and *user_id* is a member (or admin)."""
+    team = get_team(base_config, team_id)
+    if team is None:
+        raise ValueError(f"Equipo no encontrado: '{team_id}'.")
+    user = get_user(base_config, user_id)
+    if user is not None and user.role == "admin":
+        return team
+    if user_id not in team.member_ids:
+        raise PermissionError(f"No tienes permiso para acceder al equipo '{team.name}'.")
+    return team
+
+
 def delete_team(base_config: AppConfig, team_id: str) -> bool:
     """Delete an enterprise team by id."""
     teams = list_teams(base_config)

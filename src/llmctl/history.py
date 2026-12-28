@@ -1755,3 +1755,72 @@ def run_history(
     ]
     console.print_table(["ID", "DATE (UTC)", "MODEL", "PROMPT", "SPEED"], rows)
     return 0
+
+
+def list_effective_projects_for_user(
+    base_config: AppConfig,
+    user_id: str,
+    user_config: AppConfig,
+) -> list[dict[str, Any]]:
+    """Return personal projects merged with shared projects from all teams *user_id* belongs to."""
+    from llmctl.users import config_for_team, list_user_teams
+
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for proj in list_projects(user_config):
+        seen_ids.add(proj.id)
+        out.append({**proj.to_dict(), "team_id": "", "team_name": ""})
+
+    for tm in list_user_teams(base_config, user_id):
+        tcfg = config_for_team(base_config, tm.id)
+        for proj in list_projects(tcfg):
+            if proj.id not in seen_ids:
+                seen_ids.add(proj.id)
+                out.append({**proj.to_dict(), "team_id": tm.id, "team_name": tm.name})
+
+    out.sort(key=lambda p: str(p.get("updated_at") or p.get("created_at") or ""), reverse=True)
+    return out
+
+
+def resolve_project_storage_config(
+    base_config: AppConfig,
+    user_id: str,
+    user_config: AppConfig,
+    project_id: str,
+    *,
+    team_id: str = "",
+) -> tuple[AppConfig, str, str]:
+    """Resolve `(AppConfig, team_id, team_name)` for a personal or team-shared project."""
+    from llmctl.users import (
+        can_user_access_team,
+        config_for_team,
+        get_user,
+        list_teams,
+        list_user_teams,
+    )
+
+    clean_tid = (team_id or "").strip()
+    if clean_tid:
+        tm = can_user_access_team(base_config, user_id, clean_tid)
+        return config_for_team(base_config, tm.id), tm.id, tm.name
+
+    pid = (project_id or "").strip()
+    if not pid:
+        return user_config, "", ""
+
+    if get_project(user_config, pid) is not None:
+        return user_config, "", ""
+
+    user = get_user(base_config, user_id)
+    candidate_teams = (
+        list_teams(base_config)
+        if (user is not None and user.role == "admin")
+        else list_user_teams(base_config, user_id)
+    )
+    for tm in candidate_teams:
+        tcfg = config_for_team(base_config, tm.id)
+        if get_project(tcfg, pid) is not None:
+            return tcfg, tm.id, tm.name
+
+    return user_config, "", ""
