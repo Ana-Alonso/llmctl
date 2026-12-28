@@ -2,6 +2,12 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.46.1] - 2026-12-28
+
+### Fixed
+- **Positional Workspace Path in `llmctl work` (#203)**:
+  - Added `_normalize_work_argv()` in `cli.py` so `llmctl work --web .`, `llmctl work --web /path`, and `llmctl work .` work seamlessly alongside automatic current-directory detection (`llmctl work --web` / `llmctl work`), while preserving `llmctl work providers ...` and non-`work` subcommands.
+
 ## [0.46.0] - 2026-12-28
 
 ### Added
