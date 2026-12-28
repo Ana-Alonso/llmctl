@@ -761,7 +761,9 @@ def _send_turn(
                     if isinstance(turn_messages[last_user_idx].get("content"), str):
                         turn_messages[last_user_idx]["content"] = expanded_prompt
         if last_plain:
-            handled_sk, sk_reply = try_handle_direct_skill_install(config, last_plain)
+            handled_sk, sk_reply = try_handle_direct_skill_install(
+                config, last_plain, messages=turn_messages
+            )
             if handled_sk:
                 if not console.json_mode:
                     console.info(sk_reply)
