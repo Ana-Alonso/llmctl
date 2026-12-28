@@ -330,6 +330,13 @@ _AUTO_SKILLS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SKILL_INSPECT_RE = re.compile(
+    r"\b(?:qu[eé]|cu[aá]les?|dime|muestra|lista|ver|tengo|hay|what|which|show|list)\b"
+    r".{0,35}\bskills?\b"
+    r"|\bskills?\s+(?:instaladas?|disponibles?|hay|bajo|en|installed|available)\b",
+    re.IGNORECASE,
+)
+
 _SKILL_STOPWORDS = frozenset(
     {
         "para",
@@ -370,6 +377,27 @@ def user_requests_auto_skills(text: str) -> bool:
     return bool(_AUTO_SKILLS_RE.search(text or ""))
 
 
+def user_inspects_skills(text: str) -> bool:
+    """Return True when the user asks what skills exist or what is inside a skill."""
+    return bool(_SKILL_INSPECT_RE.search(text or ""))
+
+
+def _find_mentioned_skills(skills: list[Any], user_text: str) -> list[Any]:
+    """Return installed SkillEntry objects mentioned by `/name` or `name` in user_text."""
+    low = (user_text or "").lower()
+    if not low or not skills:
+        return []
+    matched: list[Any] = []
+    for sk in skills:
+        name_low = sk.name.lower()
+        if not name_low:
+            continue
+        pat = rf"(?:^|[\s/`\"'()\[,;:])/?{re.escape(name_low)}(?:$|[\s/`\"'()\],;:.!?])"
+        if re.search(pat, low):
+            matched.append(sk)
+    return matched
+
+
 def build_skills_catalog_prompt(
     skills_dir: Any,
     *,
@@ -378,33 +406,73 @@ def build_skills_catalog_prompt(
     include_fallback_bodies: bool = False,
     max_skills: int = 40,
 ) -> str:
-    """Build a compact installed-skills catalog for autonomous skill discovery and loading.
+    """Build a grounded installed-skills catalog and real SKILL.md excerpts for chat/work.
 
-    Only injects skill names + one-line descriptions so the LLM can reason about which skills
-    apply and load them on demand with `llmctl__load_skill(name)`. When *include_fallback_bodies*
-    is True and the user explicitly requested needed skills, also attaches up to 2 top-matching
-    skill bodies so non-tool-calling local models can still follow them.
+    Triggers when:
+    - *always_include* is True (e.g. `llmctl work`), OR
+    - user asks to use/call needed skills (`user_requests_auto_skills`), OR
+    - user asks what skills are installed / what is inside a skill (`user_inspects_skills`), OR
+    - user mentions an installed skill by `/name` or `name` anywhere in the message.
     """
     from pathlib import Path
 
     from llmctl.skills import list_skills
 
-    wants_auto = user_requests_auto_skills(user_text)
-    if not always_include and not wants_auto:
-        return ""
     skills = list_skills(Path(skills_dir))
+    wants_auto = user_requests_auto_skills(user_text)
+    wants_inspect = user_inspects_skills(user_text)
+    mentioned = _find_mentioned_skills(skills, user_text)
+
+    if not always_include and not wants_auto and not wants_inspect and not mentioned:
+        return ""
     if not skills:
+        if wants_inspect:
+            return (
+                "=== SKILLS INSTALADAS EN LLMCTL ===\n"
+                "Actualmente hay 0 skills instaladas en llmctl. NO inventes ninguna skill."
+            )
         return ""
 
     lines = [
-        "=== SKILLS DISPONIBLES EN LLMCTL ===",
-        "Revisa este catálogo, piensa qué skill(s) encajan con la tarea del usuario y llama a "
-        "`llmctl__load_skill(name)` para leer sus instrucciones completas antes de ejecutarla.",
+        "=== SKILLS INSTALADAS EN LLMCTL ===",
+        "IMPORTANTE: Usa EXCLUSIVAMENTE la lista real de skills y el contenido real de SKILL.md "
+        "mostrados abajo. NUNCA inventes sub-skills, rutas ni comandos que no figuren aquí. "
+        "Si necesitas cargar otra skill del catálogo, llama a `llmctl__load_skill(name)`.",
         "",
     ]
     for sk in skills[:max_skills]:
         desc = (sk.description or "Sin descripción").strip().replace("\n", " ")[:180]
-        lines.append(f"- `{sk.name}`: {desc}")
+        lines.append(f"- `/{sk.name}`: {desc}")
+
+    # Attach real SKILL.md content for explicitly mentioned skills (prevents hallucinations!)
+    preloaded_names: set[str] = set()
+    if mentioned:
+        lines.extend(["", "=== CONTENIDO REAL DE LAS SKILLS MENCIONADAS ==="])
+        budget = 6000
+        for sk in mentioned[:3]:
+            with contextlib.suppress(OSError):
+                body = sk.path.read_text(encoding="utf-8", errors="replace").strip()
+                if not body:
+                    continue
+                extra_files = sorted(
+                    p.relative_to(sk.path.parent).as_posix()
+                    for p in sk.path.parent.rglob("*")
+                    if p.is_file() and p.name != "SKILL.md"
+                )[:25]
+                files_note = (
+                    f"Archivos adicionales en `{sk.name}/`: {', '.join(extra_files)}\n"
+                    if extra_files
+                    else (
+                        "Esta skill solo contiene `SKILL.md` "
+                        f"(no tiene sub-skills separadas en `{sk.name}/`).\n"
+                    )
+                )
+                snippet = body[: min(3200, budget)]
+                lines.append(f"#### Skill `/{sk.name}`\n{files_note}{snippet}")
+                preloaded_names.add(sk.name)
+                budget -= len(snippet)
+                if budget <= 300:
+                    break
 
     if include_fallback_bodies and wants_auto and user_text.strip():
         q_tokens = {
@@ -415,6 +483,8 @@ def build_skills_catalog_prompt(
         scored: list[tuple[int, Any]] = []
         if q_tokens:
             for sk in skills:
+                if sk.name in preloaded_names:
+                    continue
                 hay = f"{sk.name} {sk.description}".lower()
                 score = sum(2 if tok in sk.name.lower() else 1 for tok in q_tokens if tok in hay)
                 if score > 0:
@@ -429,7 +499,7 @@ def build_skills_catalog_prompt(
                     if not body:
                         continue
                     snippet = body[: min(2000, budget)]
-                    lines.append(f"#### Skill `{sk.name}`\n{snippet}")
+                    lines.append(f"#### Skill `/{sk.name}`\n{snippet}")
                     budget -= len(snippet)
                     if budget <= 200:
                         break
@@ -440,33 +510,75 @@ def build_skills_catalog_prompt(
 def try_handle_direct_skill_install(
     config: AppConfig,
     user_text: str,
+    *,
+    messages: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
-    """Deterministically install GitHub skills when the user explicitly requests it in chat."""
+    """Deterministically install GitHub skills when the user explicitly requests it in chat.
+
+    Resolves full GitHub URLs, `owner/repo` tokens, AND short repo names (e.g. `osint-forge-skills`)
+    against GitHub URLs mentioned in recent conversation history.
+    """
     from llmctl.skills import install_skill_from_github, parse_github_source
 
     clean = (user_text or "").strip()
-    if not clean or "skill" not in clean.lower():
+    if not clean:
         return False, ""
     if _SKILL_QUESTION_RE.search(clean):
         return False, ""
     if not (_SKILL_INSTALL_VERB_RE.search(clean) or clean.lower().startswith("/skill install")):
         return False, ""
 
-    # Collect GitHub sources from URLs or owner/repo tokens
+    # Gather recent conversation text to check skill context and resolve short repo names
+    recent_texts: list[str] = []
+    if messages:
+        for m in messages[-8:]:
+            c = m.get("content")
+            if isinstance(c, str) and c.strip():
+                recent_texts.append(c)
+
+    has_skill_context = "skill" in clean.lower() or any(
+        "skill" in t.lower() for t in recent_texts[-4:]
+    )
+    if not has_skill_context:
+        return False, ""
+
     sources: list[str] = []
-    for url in extract_urls_from_text(clean, max_urls=5):
-        if parse_github_source(url) is not None and url not in sources:
-            sources.append(url)
-    if not sources:
-        for raw_tok in clean.split():
-            tok = raw_tok.strip(".,;:!?()[]\"'<>")
-            if (
-                "/" in tok
-                and not tok.startswith("/")
-                and parse_github_source(tok) is not None
-                and tok not in sources
-            ):
-                sources.append(tok)
+    seen_repos: set[tuple[str, str]] = set()
+
+    def _add_source(candidate: str) -> None:
+        gh = parse_github_source(candidate)
+        if gh is None:
+            return
+        key = (gh[0].lower(), gh[1].lower())
+        if key not in seen_repos:
+            seen_repos.add(key)
+            sources.append(candidate)
+
+    # 1. Full GitHub URLs in current message
+    for url in extract_urls_from_text(clean, max_urls=8):
+        _add_source(url)
+
+    # 2. Explicit owner/repo tokens in current message
+    for raw_tok in clean.split():
+        tok = raw_tok.strip(".,;:!?()[]\"'<>`")
+        if "/" in tok and not tok.startswith("/") and "://" not in tok:
+            _add_source(tok)
+
+    # 3. Short repo names (e.g. 'osint-forge-skills') resolved from recent history GitHub URLs
+    if recent_texts:
+        history_by_repo: dict[str, str] = {}
+        for txt in recent_texts:
+            for url in extract_urls_from_text(txt, max_urls=12):
+                gh = parse_github_source(url)
+                if gh is not None:
+                    history_by_repo[gh[1].lower()] = url
+        if history_by_repo:
+            clean_low = clean.lower()
+            for repo_low, gh_url in history_by_repo.items():
+                pat = rf"(?:^|[\s/`\"'()\[,;:])({re.escape(repo_low)})(?:$|[\s/`\"'()\],;:.!?])"
+                if re.search(pat, clean_low):
+                    _add_source(gh_url)
+
     if not sources:
         return False, ""
 
