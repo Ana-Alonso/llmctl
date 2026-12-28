@@ -84,7 +84,6 @@ from llmctl.history import (
     get_research_report,
     get_web_conversation,
     list_project_files,
-    list_projects,
     list_research_reports,
     list_web_conversations,
     move_web_conversation,
@@ -252,12 +251,14 @@ from llmctl.users import (
     filter_nodes_for_user,
     get_user,
     is_model_allowed_for_user,
+    list_effective_projects_for_user,
     list_effective_skills_for_user,
     list_teams,
     list_users,
     load_effective_mcps_for_user,
     rename_user,
     resolve_active_user_id,
+    resolve_project_storage_config,
     resolve_recipient_user_ids,
     revoke_user_node_token,
     set_user_password,
@@ -1705,24 +1706,31 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/projects":
-                projects = list_projects(ucfg)
-                self._send_json(
-                    HTTPStatus.OK,
-                    {"projects": [p.to_dict() for p in projects]},
-                )
+                active_uid = self._active_user_id()
+                projects_payload = list_effective_projects_for_user(state.config, active_uid, ucfg)
+                self._send_json(HTTPStatus.OK, {"projects": projects_payload})
                 return
 
             m_proj = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", path)
             if m_proj:
-                proj = get_project(ucfg, m_proj.group(1))
+                pid = m_proj.group(1)
+                active_uid = self._active_user_id()
+                proj_cfg, proj_tid, proj_tname = resolve_project_storage_config(
+                    state.config, active_uid, ucfg, pid
+                )
+                proj = get_project(proj_cfg, pid)
                 if proj is None:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Project not found"})
                     return
-                convs = list_web_conversations(ucfg, limit=100, project_id=proj.id)
+                convs = list_web_conversations(proj_cfg, limit=100, project_id=proj.id)
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "project": proj.to_dict(),
+                        "project": {
+                            **proj.to_dict(),
+                            "team_id": proj_tid,
+                            "team_name": proj_tname,
+                        },
                         "conversations": [c.to_dict(include_messages=False) for c in convs],
                     },
                 )
@@ -1950,14 +1958,17 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_pfiles = re.match(r"^/api/projects/([A-Za-z0-9_-]+)/files$", path)
             if m_pfiles:
                 pid = m_pfiles.group(1)
-                files = list_project_files(ucfg, pid)
+                proj_cfg, _proj_tid, _proj_tname = resolve_project_storage_config(
+                    state.config, self._active_user_id(), ucfg, pid
+                )
+                files = list_project_files(proj_cfg, pid)
                 from llmctl.rag import get_rag_stats
 
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "files": [f.to_dict() for f in files],
-                        "rag": get_rag_stats(ucfg),
+                        "rag": get_rag_stats(proj_cfg),
                     },
                 )
                 return
@@ -2244,14 +2255,22 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 r"^/api/projects/([A-Za-z0-9_-]+)/files/([A-Za-z0-9_-]+)$", parsed.path
             )
             if m_pfile_del:
-                removed = delete_project_file(ucfg, m_pfile_del.group(1), m_pfile_del.group(2))
+                pid_del = m_pfile_del.group(1)
+                proj_cfg, _proj_tid, _proj_tname = resolve_project_storage_config(
+                    state.config, self._active_user_id(), ucfg, pid_del
+                )
+                removed = delete_project_file(proj_cfg, pid_del, m_pfile_del.group(2))
                 if removed:
-                    self._publish_user_event("projects_updated", project_id=m_pfile_del.group(1))
+                    self._publish_user_event("projects_updated", project_id=pid_del)
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
                 return
             m_proj_del = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", parsed.path)
             if m_proj_del:
-                removed = delete_project(ucfg, m_proj_del.group(1))
+                pid_del = m_proj_del.group(1)
+                proj_cfg, _proj_tid, _proj_tname = resolve_project_storage_config(
+                    state.config, self._active_user_id(), ucfg, pid_del
+                )
+                removed = delete_project(proj_cfg, pid_del)
                 if removed:
                     self._publish_user_event("projects_updated")
                 self._send_json(HTTPStatus.OK, {"deleted": removed})
@@ -2648,6 +2667,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             m_pfile_add = re.match(r"^/api/projects/([A-Za-z0-9_-]+)/files$", path)
             if m_pfile_add:
                 pid = m_pfile_add.group(1)
+                proj_cfg, _proj_tid, _proj_tname = resolve_project_storage_config(
+                    state.config, self._active_user_id(), ucfg, pid
+                )
                 filename = str(body.get("filename") or "documento.txt").strip()
                 content_b64 = str(body.get("content_b64") or "").strip()
                 raw_text = str(body.get("text") or "").strip()
@@ -2664,7 +2686,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         return
                     raw_text = "\n\n".join(a.text for a in extracted if a.text.strip())
                 try:
-                    pf = add_project_file(ucfg, pid, filename, raw_text, size_bytes=size_b)
+                    pf = add_project_file(proj_cfg, pid, filename, raw_text, size_bytes=size_b)
                 except KeyError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": safe_web_error(exc)})
                     return
@@ -3175,9 +3197,24 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/projects":
+                team_id_proj = str(body.get("team_id") or "").strip()
+                try:
+                    proj_cfg, proj_tid, proj_tname = resolve_project_storage_config(
+                        state.config,
+                        self._active_user_id(),
+                        ucfg,
+                        "",
+                        team_id=team_id_proj,
+                    )
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
                 try:
                     proj = create_project(
-                        ucfg,
+                        proj_cfg,
                         name=str(body.get("name") or ""),
                         description=str(body.get("description") or ""),
                         instructions=str(body.get("instructions") or ""),
@@ -3187,14 +3224,27 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._publish_user_event("projects_updated", project_id=proj.id)
-                self._send_json(HTTPStatus.CREATED, {"project": proj.to_dict()})
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {
+                        "project": {
+                            **proj.to_dict(),
+                            "team_id": proj_tid,
+                            "team_name": proj_tname,
+                        }
+                    },
+                )
                 return
 
             m_proj_upd = re.match(r"^/api/projects/([A-Za-z0-9_-]+)$", path)
             if m_proj_upd:
+                pid_upd = m_proj_upd.group(1)
+                proj_cfg, proj_tid, proj_tname = resolve_project_storage_config(
+                    state.config, self._active_user_id(), ucfg, pid_upd
+                )
                 updated_proj = update_project(
-                    ucfg,
-                    m_proj_upd.group(1),
+                    proj_cfg,
+                    pid_upd,
                     name=body.get("name") if "name" in body else None,
                     description=body.get("description") if "description" in body else None,
                     instructions=body.get("instructions") if "instructions" in body else None,
@@ -3204,7 +3254,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Project not found"})
                     return
                 self._publish_user_event("projects_updated", project_id=updated_proj.id)
-                self._send_json(HTTPStatus.OK, {"project": updated_proj.to_dict()})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "project": {
+                            **updated_proj.to_dict(),
+                            "team_id": proj_tid,
+                            "team_name": proj_tname,
+                        }
+                    },
+                )
                 return
 
             if path == "/api/privacy/import":
@@ -3938,8 +3997,11 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
             if custom_sys:
                 sys_blocks.append(custom_sys[:4000])
             if project_id:
+                proj_cfg_chat, _proj_tid_c, _proj_tname_c = resolve_project_storage_config(
+                    state.config, active_uid_chat, ucfg, project_id
+                )
                 proj_ctx = build_project_context_prompt(
-                    ucfg,
+                    proj_cfg_chat,
                     project_id,
                     exclude_conv_id=conv_id,
                     query=last_user_plain,
