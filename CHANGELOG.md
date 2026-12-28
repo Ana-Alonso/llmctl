@@ -2,6 +2,23 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.46.0] - 2026-12-28
+
+### Added
+- **Enterprise Teams v2 — Permissions, Shared Skills/MCPs & Shared Projects (#195, #197, #199)**:
+  - **Per-Team Model & Node Permissions (#195):** Added optional `allowed_models` and `allowed_nodes` allowlists on `Team` with additive union inheritance across teams (`resolve_effective_team_permissions`, admins always unrestricted), automatic filtering in `/api/bootstrap` and `/api/models/presets`, HTTP `403` enforcement in `/api/chat/stream`, and UI controls/badges in Account → Teams.
+  - **Team-Shared Skills & MCP Connectors (#197):** Added isolated per-team storage (`<state_dir>/teams/<team_id>/`, `config_for_team()`), automatic inheritance of team skills and MCP servers for all members in chat, `/api/skills`, and `/api/mcps` (personal items override on name collision; non-members are strictly isolated), and admin-gated `team_id` support on install/save/delete endpoints.
+  - **Team-Shared Projects with Isolated RAG & Files (#199):** Added `list_effective_projects_for_user()` and `resolve_project_storage_config()` in `history.py` (preserving 0 import SCCs) so teams can share projects, uploaded files, RAG context, and conversations seamlessly across members while isolating them from non-members (`403`).
+
+### Fixed
+- **Non-Blocking Work Agent Cancellation & Parallel Chat URL Prefetch (#193)**:
+  - Added `ApprovalGate.cancel_all()` and per-turn `ApprovalGate` / `threading.Event` isolation in `work_web.py` so disconnecting or clicking **Stop** unblocks waiting threads immediately without clobbering concurrent tabs.
+  - Switched `_run_workspace_subprocess()` to `subprocess.Popen` with 150ms `cancel_check()` polling for immediate process termination on cancel.
+  - Parallelized `build_pasted_urls_context()` via `ThreadPoolExecutor(max_workers=4)` while preserving URL order.
+- **Chat Skill History Resolution & Real `SKILL.md` Grounding (#191)**:
+  - `try_handle_direct_skill_install()` now resolves short GitHub repo names (e.g. `osint-forge-skills`) against GitHub URLs from recent conversation turns.
+  - `build_skills_catalog_prompt()` now triggers on skill inspection queries and mid-sentence `/skill` mentions, attaching real `SKILL.md` content and sibling filenames to prevent hallucinated sub-skills.
+
 ## [0.45.0] - 2026-12-28
 
 ### Added
