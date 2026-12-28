@@ -4,6 +4,7 @@
   const state = {
     sessionId: "",
     activeProfile: "local",
+    activeModel: "",
     policy: "ask",
     providers: [],
     streaming: false,
@@ -17,6 +18,78 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function renderMarkdown(raw) {
+    const src = String(raw || "");
+    const parts = src.split(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g);
+    let html = "";
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 3 === 1) continue;
+      if (i % 3 === 2) {
+        html += `<pre><code>${escapeHtml(parts[i])}</code></pre>`;
+        continue;
+      }
+      const lines = parts[i].split("\n");
+      let inUl = false;
+      for (const ln of lines) {
+        const trimmed = ln.trim();
+        if (!trimmed) {
+          if (inUl) {
+            html += "</ul>";
+            inUl = false;
+          }
+          continue;
+        }
+        const fmt = (t) =>
+          escapeHtml(t)
+            .replace(/`([^`]+)`/g, "<code>$1</code>")
+            .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          if (inUl) {
+            html += "</ul>";
+            inUl = false;
+          }
+          const lvl = hMatch[1].length;
+          html += `<h${lvl}>${fmt(hMatch[2])}</h${lvl}>`;
+          continue;
+        }
+        const liMatch = trimmed.match(/^[-*]\s+(.+)$/);
+        if (liMatch) {
+          if (!inUl) {
+            html += "<ul>";
+            inUl = true;
+          }
+          html += `<li>${fmt(liMatch[1])}</li>`;
+          continue;
+        }
+        if (inUl) {
+          html += "</ul>";
+          inUl = false;
+        }
+        html += `<p>${fmt(trimmed)}</p>`;
+      }
+      if (inUl) html += "</ul>";
+    }
+    return html || `<p>${escapeHtml(src)}</p>`;
+  }
+
+  function attachCopyFooter(container, getText) {
+    const footer = document.createElement("div");
+    footer.className = "msg-footer";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-sm btn-ghost";
+    btn.textContent = "Copiar";
+    btn.addEventListener("click", () => {
+      navigator.clipboard?.writeText(getText()).then(() => {
+        btn.textContent = "Copiado ✓";
+        setTimeout(() => (btn.textContent = "Copiar"), 1400);
+      });
+    });
+    footer.appendChild(btn);
+    container.appendChild(footer);
   }
 
   async function apiJson(url, opts = {}) {
@@ -84,10 +157,11 @@
     for (const p of state.providers) {
       const opt = document.createElement("option");
       opt.value = p.name;
-      opt.textContent = `${p.name} (${p.kind}${p.model ? ": " + p.model : ""})`;
+      opt.textContent = `${p.name} (${p.kind})`;
       if (p.name === state.activeProfile) opt.selected = true;
       sel.appendChild(opt);
     }
+    await loadModels(state.activeProfile);
 
     const list = $("providers-table");
     list.innerHTML = "";
@@ -110,17 +184,61 @@
     }
   }
 
-  async function loadFiles() {
-    const data = await apiJson("/api/work/files?path=.&depth=2");
-    const ul = $("files-list");
-    ul.innerHTML = "";
-    for (const entry of data.entries || []) {
-      const li = document.createElement("li");
-      li.textContent = entry.path;
-      if (entry.type === "file") {
-        li.addEventListener("click", () => openFilePreview(entry.path));
+  async function loadModels(providerName) {
+    const sel = $("model-select");
+    if (!sel) return;
+    try {
+      const data = await apiJson(
+        `/api/work/models?provider=${encodeURIComponent(providerName || state.activeProfile)}`,
+      );
+      const list = data.models || [];
+      sel.innerHTML = "";
+      if (!list.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "(sin modelos)";
+        sel.appendChild(opt);
+        state.activeModel = "";
+        return;
       }
-      ul.appendChild(li);
+      const preferred =
+        list.some((m) => m.id === state.activeModel) ? state.activeModel : data.default_model || list[0].id;
+      state.activeModel = preferred;
+      for (const m of list) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.loaded ? `● ${m.id}` : m.id;
+        if (m.id === preferred) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    } catch (_) {
+      state.activeModel = "";
+    }
+  }
+
+  async function loadFiles() {
+    const ul = $("files-list");
+    try {
+      const data = await apiJson("/api/work/files?path=.&depth=2");
+      ul.innerHTML = "";
+      const entries = data.entries || [];
+      if (!entries.length) {
+        const li = document.createElement("li");
+        li.className = "muted-small";
+        li.textContent = "(Carpeta vacía)";
+        ul.appendChild(li);
+        return;
+      }
+      for (const entry of entries) {
+        const li = document.createElement("li");
+        li.textContent = entry.path;
+        if (entry.type === "file") {
+          li.addEventListener("click", () => openFilePreview(entry.path));
+        }
+        ul.appendChild(li);
+      }
+    } catch (err) {
+      ul.innerHTML = `<li class="muted-small">Error cargando archivos: ${escapeHtml(err.message)}</li>`;
     }
   }
 
@@ -142,7 +260,30 @@
     for (const s of data.sessions || []) {
       const li = document.createElement("li");
       if (s.id === state.sessionId) li.className = "active";
-      li.innerHTML = `<span>${escapeHtml(s.title)}</span><span class="muted-small">${s.message_count}</span>`;
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "sess-title";
+      titleSpan.textContent = s.title;
+      titleSpan.title = s.title;
+      const countSpan = document.createElement("span");
+      countSpan.className = "muted-small";
+      countSpan.textContent = String(s.message_count || 0);
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "sess-del";
+      delBtn.setAttribute("aria-label", `Eliminar sesión ${s.title}`);
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await apiJson(`/api/work/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+        if (state.sessionId === s.id) {
+          state.sessionId = "";
+          $("chat-feed").innerHTML = "";
+        }
+        loadSessions();
+      });
+      li.appendChild(titleSpan);
+      li.appendChild(countSpan);
+      li.appendChild(delBtn);
       li.addEventListener("click", () => selectSession(s.id));
       ul.appendChild(li);
     }
@@ -155,10 +296,19 @@
     const feed = $("chat-feed");
     feed.innerHTML = "";
     for (const m of sess.messages || []) {
-      if (m.role === "user" || m.role === "assistant") {
+      if (m.role === "user") {
         const div = document.createElement("div");
-        div.className = `msg msg-${m.role}`;
+        div.className = "msg msg-user";
         div.textContent = m.content || "";
+        feed.appendChild(div);
+      } else if (m.role === "assistant") {
+        const div = document.createElement("div");
+        div.className = "msg msg-assistant";
+        const body = document.createElement("div");
+        body.className = "md-body";
+        body.innerHTML = renderMarkdown(m.content || "");
+        div.appendChild(body);
+        attachCopyFooter(div, () => m.content || "");
         feed.appendChild(div);
       }
     }
@@ -240,6 +390,8 @@
     const thinkEl = document.createElement("div");
     thinkEl.className = "thinking-box hidden";
     const bodyEl = document.createElement("div");
+    bodyEl.className = "md-body";
+    let rawReply = "";
     assistDiv.appendChild(thinkEl);
     assistDiv.appendChild(bodyEl);
     feed.appendChild(assistDiv);
@@ -253,6 +405,7 @@
           prompt: promptText,
           session_id: state.sessionId,
           provider: state.activeProfile,
+          model: state.activeModel,
           policy: state.policy,
         }),
       });
@@ -286,7 +439,8 @@
             thinkEl.classList.remove("hidden");
             thinkEl.textContent += payload.text || "";
           } else if (evName === "token") {
-            bodyEl.textContent += payload.text || "";
+            rawReply += payload.text || "";
+            bodyEl.innerHTML = renderMarkdown(rawReply);
           } else if (evName === "tool_start") {
             const card = document.createElement("div");
             card.className = "tool-card mono";
@@ -301,14 +455,19 @@
             $("usage-badge").textContent =
               `Tokens: ${payload.usage.prompt_tokens || 0} in / ${payload.usage.completion_tokens || 0} out`;
           } else if (evName === "error") {
-            bodyEl.textContent += `\n⚠ Error: ${payload.message || "Error inesperado"}`;
+            rawReply += `\n⚠ Error: ${payload.message || "Error inesperado"}`;
+            bodyEl.innerHTML = renderMarkdown(rawReply);
             appendTerminal("Error", payload.message || "Error", true);
           }
           feed.scrollTop = feed.scrollHeight;
         }
       }
+      if (rawReply.trim()) {
+        attachCopyFooter(assistDiv, () => rawReply);
+      }
     } catch (err) {
-      bodyEl.textContent += `\n⚠ ${err.message}`;
+      rawReply += `\n⚠ ${err.message}`;
+      bodyEl.innerHTML = renderMarkdown(rawReply);
       appendTerminal("Error de stream", err.message, true);
     } finally {
       state.streaming = false;
@@ -357,7 +516,12 @@
         body: JSON.stringify({ name }),
       });
       state.activeProfile = name;
-      loadProviders();
+      state.activeModel = "";
+      await loadProviders();
+    });
+
+    $("model-select").addEventListener("change", (e) => {
+      state.activeModel = e.target.value;
     });
 
     $("policy-select").addEventListener("change", async (e) => {

@@ -189,6 +189,47 @@ html, body {
 }
 .item-list li:hover { background: var(--surface-2); }
 .item-list li.active { background: rgba(16, 185, 129, 0.14); color: var(--accent); }
+.sess-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-del {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.sess-del:hover { color: #fca5a5; background: rgba(239, 68, 68, 0.18); }
+
+/* Markdown inside assistant messages */
+.md-body { white-space: normal; }
+.md-body p { margin: 0 0 8px; }
+.md-body p:last-child { margin-bottom: 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 10px 0 6px; font-size: 14.5px; color: #f0f6fc; }
+.md-body ul, .md-body ol { margin: 4px 0 8px 18px; padding: 0; }
+.md-body li { margin-bottom: 3px; }
+.md-body code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  background: #0b1017;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+.md-body pre {
+  background: #080c12;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.md-body pre code { background: transparent; border: 0; padding: 0; }
+.msg-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
 
 /* Chat feed */
 .chat-feed {

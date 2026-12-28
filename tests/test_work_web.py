@@ -103,6 +103,16 @@ def test_work_web_static_files_providers_and_traversal_guard(tmp_path: Path) -> 
 
         st, del_res = _http_json(f"{base}/api/work/providers/anthropic", method="DELETE")
         assert st == 200 and del_res["ok"] is True
+
+        # 4. Models discovery endpoint + session create/delete
+        st, mod_res = _http_json(f"{base}/api/work/models?provider=local")
+        assert st == 200 and mod_res["ok"] is True and isinstance(mod_res["models"], list)
+
+        st, s_new = _http_json(f"{base}/api/work/sessions", method="POST", body={"title": "Demo"})
+        assert st == 200 and s_new["ok"] is True
+        sid = s_new["session"]["id"]
+        st, s_del = _http_json(f"{base}/api/work/sessions/{sid}", method="DELETE")
+        assert st == 200 and s_del["ok"] is True
     finally:
         server.shutdown()
         server.server_close()
