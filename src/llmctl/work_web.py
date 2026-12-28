@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import queue
 import subprocess
 import threading
@@ -48,6 +47,40 @@ from llmctl.workspace_agent import WorkspaceAgentSession
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_BODY_BYTES = 2 * 1024 * 1024
+_IGNORED_PREVIEW_DIRS = frozenset(
+    {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".ruff_cache"}
+)
+
+
+def _lookup_workspace_file(workspace_root: Path, rel_path: str) -> Path | None:
+    """Find an existing file inside *workspace_root* without building a Path from user input."""
+    want = (rel_path or "").strip().replace("\\", "/").lstrip("./")
+    if not want or ".." in want.split("/") or "\x00" in want:
+        return None
+    root = workspace_root.expanduser().resolve()
+    stack: list[Path] = [root]
+    visited = 0
+    while stack and visited < 5000:
+        cur = stack.pop()
+        try:
+            children = list(cur.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            visited += 1
+            if child.name in _IGNORED_PREVIEW_DIRS or child.is_symlink():
+                continue
+            try:
+                rel_posix = child.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if child.is_dir():
+                if want.startswith(rel_posix + "/"):
+                    stack.append(child)
+            elif child.is_file() and rel_posix == want:
+                return child
+    return None
+
 
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/": ("work.html", "text/html; charset=utf-8"),
@@ -227,21 +260,12 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/work/files":
-                rel = (qs.get("path") or ["."])[0].strip()
-                base = os.path.realpath(str(state.workspace_root))
-                norm_dir = os.path.normpath(os.path.join(base, rel or "."))
-                if norm_dir != base and not norm_dir.startswith(base + os.sep):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN, {"ok": False, "error": "Ruta fuera del workspace"}
-                    )
-                    return
-                safe_rel = "." if norm_dir == base else os.path.relpath(norm_dir, base)
                 try:
                     depth = max(1, min(4, int((qs.get("depth") or ["2"])[0])))
                 except ValueError:
                     depth = 2
                 ws = WorkspaceAgentSession(workspace_root=state.workspace_root, interactive=False)
-                raw = ws.execute_tool("ws__list_dir", {"path": safe_rel, "depth": depth})
+                raw = ws.execute_tool("ws__list_dir", {"path": ".", "depth": depth})
                 parsed_res = json.loads(raw)
                 status = HTTPStatus.OK if parsed_res.get("ok") else HTTPStatus.BAD_REQUEST
                 self._send_json(status, parsed_res)
@@ -252,27 +276,19 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 if not rel or "\x00" in rel:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Falta path"})
                     return
-                base = os.path.realpath(str(state.workspace_root))
-                norm_file = os.path.normpath(os.path.join(base, rel))
-                if not norm_file.startswith(base + os.sep):
+                if rel.startswith(("/", "\\")) or ".." in rel.replace("\\", "/").split("/"):
                     self._send_json(
                         HTTPStatus.FORBIDDEN, {"ok": False, "error": "Ruta fuera del workspace"}
                     )
                     return
-                real_file = os.path.realpath(norm_file)
-                if not real_file.startswith(base + os.sep):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN, {"ok": False, "error": "Ruta fuera del workspace"}
-                    )
-                    return
-                if not os.path.isfile(real_file):
+                target = _lookup_workspace_file(state.workspace_root, rel)
+                if target is None:
                     self._send_json(
                         HTTPStatus.NOT_FOUND, {"ok": False, "error": f"No encontrado: {rel}"}
                     )
                     return
                 try:
-                    with open(real_file, encoding="utf-8", errors="replace") as fh:
-                        content = fh.read(120_000)
+                    content = target.read_text(encoding="utf-8", errors="replace")[:120_000]
                 except OSError as exc:
                     self._send_json(
                         HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)}

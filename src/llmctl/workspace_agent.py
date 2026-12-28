@@ -225,24 +225,19 @@ def detect_host_node_context(
 
 def resolve_workspace_path(workspace_root: Path, rel_path: str) -> Path:
     """Resolve *rel_path* strictly inside *workspace_root*, blocking any traversal outside it."""
-    base = os.path.realpath(str(workspace_root.expanduser()))
+    root = workspace_root.expanduser().resolve()
     raw = (rel_path or ".").strip()
     if not raw or raw == ".":
-        return Path(base)
-    if "\x00" in raw:
-        raise PermissionError("Ruta inválida (carácter nulo).")
-    joined = raw if os.path.isabs(raw) else os.path.join(base, raw)
-    normalized = os.path.normpath(joined)
-    if normalized != base and not normalized.startswith(base + os.sep):
+        return root
+    cand = Path(raw).expanduser()
+    resolved = (cand if cand.is_absolute() else (root / cand)).resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
         raise PermissionError(
-            f"Ruta fuera del directorio de trabajo permitido ({base}): {rel_path}"
-        )
-    real = os.path.realpath(normalized)
-    if real != base and not real.startswith(base + os.sep):
-        raise PermissionError(
-            f"Ruta fuera del directorio de trabajo permitido ({base}): {rel_path}"
-        )
-    return Path(real)
+            f"Ruta fuera del directorio de trabajo permitido ({root}): {rel_path}"
+        ) from exc
+    return resolved
 
 
 def _is_binary_bytes(sample: bytes) -> bool:
