@@ -21,6 +21,8 @@ from typing import Any
 
 from llmctl import __version__
 from llmctl.config import AppConfig
+from llmctl.presets import list_presets
+from llmctl.service.base import list_router_models
 from llmctl.skills import list_skills
 from llmctl.work_agent import (
     VALID_APPROVAL_POLICIES,
@@ -35,6 +37,7 @@ from llmctl.work_agent import (
     save_work_session,
 )
 from llmctl.work_providers import (
+    RECOMMENDED_PROVIDER_MODELS,
     SUPPORTED_WORK_PROVIDER_KINDS,
     WorkProviderError,
     load_work_providers,
@@ -151,6 +154,51 @@ class WorkWebState:
             ev.set()
         for g in gates:
             g.cancel_all("Cancelado por el usuario.")
+
+
+def _discover_provider_models(config: AppConfig, profile: Any) -> tuple[list[dict[str, Any]], str]:
+    """Return `(models_list, default_model)` for a work provider (auto-detecting local models)."""
+    models: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    if profile.kind == "local":
+        reachable, rows = list_router_models(config, timeout=2.0)
+        if reachable and isinstance(rows, list):
+            # Loaded models first
+            for row in sorted(
+                rows,
+                key=lambda r: (
+                    0 if str(r.get("status") or "").lower() == "loaded" else 1,
+                    str(r.get("id") or "").lower(),
+                ),
+            ):
+                mid = str(row.get("id") or "").strip()
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    models.append(
+                        {
+                            "id": mid,
+                            "loaded": str(row.get("status") or "").lower() == "loaded",
+                        }
+                    )
+        with contextlib.suppress(Exception):
+            for preset in list_presets(config.models_ini):
+                if preset.name and preset.name not in seen:
+                    seen.add(preset.name)
+                    models.append({"id": preset.name, "loaded": False})
+        if profile.model and profile.model not in seen:
+            models.insert(0, {"id": profile.model, "loaded": False})
+        default_m = profile.model or (models[0]["id"] if models else "")
+        return models, default_m
+
+    candidates = [profile.model, *RECOMMENDED_PROVIDER_MODELS.get(profile.kind, ())]
+    for mid in candidates:
+        clean = str(mid or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            models.append({"id": clean, "loaded": False})
+    default_m = profile.model or (models[0]["id"] if models else "")
+    return models, default_m
 
 
 def _git_status_short(workspace_root: Path) -> dict[str, Any]:
@@ -307,6 +355,23 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                         "active_profile": reg.active_profile,
                         "supported_kinds": list(SUPPORTED_WORK_PROVIDER_KINDS),
                         "providers": providers,
+                    },
+                )
+                return
+
+            if path == "/api/work/models":
+                reg = load_work_providers(state.config)
+                prov_name = (qs.get("provider") or [reg.active_profile])[0].strip().lower()
+                prof = reg.profiles.get(prov_name) or reg.get_active()
+                models_list, default_model = _discover_provider_models(state.config, prof)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "provider": prof.name,
+                        "kind": prof.kind,
+                        "default_model": default_model,
+                        "models": models_list,
                     },
                 )
                 return
@@ -534,6 +599,9 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 return
 
             model_override = str(body.get("model") or "").strip()
+            if not model_override and not profile.model and profile.kind == "local":
+                _loc_models, auto_m = _discover_provider_models(state.config, profile)
+                model_override = auto_m
             policy = str(body.get("policy") or state.approval_gate.policy).strip().lower()
             if policy in VALID_APPROVAL_POLICIES:
                 state.approval_gate.set_policy(policy)
