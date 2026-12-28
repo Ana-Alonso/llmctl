@@ -105,6 +105,7 @@ ALL_KNOWN_COMMANDS = [
     "chat",
     "research",
     "web",
+    "work",
     "bench",
     "pull",
     "clean",
@@ -2520,6 +2521,61 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sk_run.add_argument("-p", "--prompt", default="", help="Instrucción del usuario")
     p_sk_run.add_argument("-f", "--file", dest="file_ctx", help="Archivo de contexto a adjuntar")
     p_sk_run.add_argument("extra_prompt", nargs="*", help="Texto adicional para el prompt")
+
+    # work (isolated agent mode with optional cloud providers)
+    p_work = sub.add_parser(
+        "work",
+        parents=[shared],
+        help="Modo agente de trabajo aislado (proveedores Anthropic, Gemini, OpenAI/Codex o local)",
+    )
+    work_sub = p_work.add_subparsers(dest="work_cmd", metavar="<acción>")
+    p_work_prov = work_sub.add_parser(
+        "providers",
+        aliases=["provider"],
+        parents=[shared],
+        help="Gestionar proveedores de modelos exclusivos del modo `llmctl work`",
+    )
+    wp_sub = p_work_prov.add_subparsers(dest="work_providers_cmd", metavar="<acción>")
+    wp_sub.add_parser("list", aliases=["ls"], parents=[shared], help="Listar perfiles configurados")
+    p_wp_add = wp_sub.add_parser(
+        "add", parents=[shared], help="Añadir o actualizar un proveedor para `llmctl work`"
+    )
+    p_wp_add.add_argument("name", help="Nombre del perfil (ej. anthropic, gemini, codex)")
+    p_wp_add.add_argument(
+        "--kind",
+        required=True,
+        choices=["local", "anthropic", "gemini", "openai"],
+        help="Tipo de API del proveedor",
+    )
+    p_wp_add.add_argument("--model", default="", help="Modelo por defecto del perfil")
+    p_wp_add.add_argument("--base-url", default="", help="URL base opcional del endpoint")
+    p_wp_add.add_argument(
+        "--key",
+        "--provider-key",
+        dest="provider_api_key",
+        default=None,
+        help="API key del proveedor (guardada solo en work_providers.json con permisos 0600)",
+    )
+    p_wp_add.add_argument(
+        "--api-key-env",
+        default="",
+        help="Nombre de variable de entorno donde leer la API key",
+    )
+    p_wp_add.add_argument(
+        "--use",
+        action="store_true",
+        help="Activar este perfil inmediatamente para `llmctl work`",
+    )
+    p_wp_use = wp_sub.add_parser(
+        "use", parents=[shared], help="Seleccionar el proveedor activo de `llmctl work`"
+    )
+    p_wp_use.add_argument("name", help="Nombre del perfil a activar")
+    p_wp_rm = wp_sub.add_parser("rm", parents=[shared], help="Eliminar un perfil de proveedor")
+    p_wp_rm.add_argument("name", help="Nombre del perfil a eliminar")
+    p_wp_test = wp_sub.add_parser(
+        "test", parents=[shared], help="Comprobar conectividad y credenciales de un perfil"
+    )
+    p_wp_test.add_argument("name", nargs="?", default="", help="Perfil a probar (default: activo)")
 
     # init
     sub.add_parser("init", parents=[shared], help="Asistente interactivo de inicio rápido")
@@ -5016,6 +5072,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 remote_port=args.remote_port,
                 ssh_port=args.ssh_port,
             )
+
+        if cmd == "work":
+            from llmctl.work_providers import run_work_providers_cmd
+
+            w_cmd = str(getattr(args, "work_cmd", None) or "").strip().lower()
+            if w_cmd in {"providers", "provider"}:
+                return run_work_providers_cmd(config, console, args)
+            console.info(
+                "Uso: llmctl work providers <list|add|use|rm|test> "
+                "(el bucle agente y la Web UI de `llmctl work` llegan en las siguientes fases)."
+            )
+            return 0
 
         if cmd == "data":
             return _cmd_data(_cli_user_config(config), console, args)
