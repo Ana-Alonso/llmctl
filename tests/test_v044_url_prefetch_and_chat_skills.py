@@ -200,3 +200,68 @@ def test_builtin_skill_tools_install_list_remove(
     res_remove = execute_builtin_assistant_tool(cfg, REMOVE_SKILL_FN, {"name": "demo-skill"})
     assert '"ok": true' in res_remove.lower()
     assert not (cfg.skills_dir / "demo-skill").exists()
+
+
+def test_direct_skill_install_resolves_short_repo_names_from_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import llmctl.skills as skills_mod
+
+    cfg = _make_cfg(tmp_path)
+    installed_sources: list[str] = []
+
+    def _fake_install(source: str, skills_dir: Path, **_kwargs: Any) -> list[str]:
+        installed_sources.append(source)
+        if "osint-forge-skills" in source:
+            return ["forge-1", "forge-2"]
+        return ["osint-ai"]
+
+    monkeypatch.setattr(skills_mod, "install_skill_from_github", _fake_install)
+
+    history = [
+        {
+            "role": "user",
+            "content": (
+                "https://github.com/OSINT-Forge-Community/osint-forge-skills\n"
+                "https://github.com/dkyazzentwatwa/osint-ai\n"
+                "Cual es mejor set de skills?"
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": "Recomiendo osint-forge-skills y dkyazzentwatwa/osint-ai.",
+        },
+    ]
+    handled, reply = try_handle_direct_skill_install(
+        cfg,
+        "pues instala osint-forge-skills y dkyazzentwatwa/osint-ai",
+        messages=history,
+    )
+    assert handled is True
+    assert len(installed_sources) == 2
+    assert "dkyazzentwatwa/osint-ai" in installed_sources
+    assert "https://github.com/OSINT-Forge-Community/osint-forge-skills" in installed_sources
+    assert "Instaladas 3 skill(s)" in reply
+    assert "`/forge-1`" in reply and "`/osint-ai`" in reply
+
+
+def test_build_skills_catalog_grounds_inspection_and_mentioned_skill(tmp_path: Path) -> None:
+    from llmctl.assistant_tools import build_skills_catalog_prompt
+
+    cfg = _make_cfg(tmp_path)
+    sk_dir = cfg.skills_dir / "osint-ai"
+    sk_dir.mkdir(parents=True, exist_ok=True)
+    (sk_dir / "SKILL.md").write_text(
+        "---\nname: osint-ai\ndescription: OSINT recon helper\n---\n"
+        "# OSINT AI\nCommands: domain-lookup, email-check.\n",
+        encoding="utf-8",
+    )
+
+    ctx = build_skills_catalog_prompt(
+        cfg.skills_dir,
+        user_text="dime que skills hay bajo /osint-ai",
+    )
+    assert "SKILLS INSTALADAS EN LLMCTL" in ctx
+    assert "CONTENIDO REAL DE LAS SKILLS MENCIONADAS" in ctx
+    assert "domain-lookup, email-check" in ctx
+    assert "no tiene sub-skills separadas" in ctx

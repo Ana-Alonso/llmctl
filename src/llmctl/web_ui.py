@@ -4044,7 +4044,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             # Deterministic skill installation from GitHub URLs in chat (works on all models)
             if not is_schedule_builder and last_user_plain.strip():
-                handled_sk, sk_reply = try_handle_direct_skill_install(ucfg, last_user_plain)
+                handled_sk, sk_reply = try_handle_direct_skill_install(
+                    ucfg, last_user_plain, messages=messages
+                )
                 if handled_sk:
                     self._write_sse(
                         "tool",
