@@ -4583,6 +4583,64 @@ def _cli_user_config(config: AppConfig) -> AppConfig:
     return config_for_user(config, uid) if uid != "default" else config
 
 
+_WORK_FLAGS_WITH_VALUE = frozenset(
+    {
+        "--provider",
+        "--model",
+        "--dir",
+        "--approval",
+        "--session",
+        "--work-host",
+        "--work-port",
+        "--config",
+        "--ini",
+        "--api-url",
+        "--api-key",
+        "--backend",
+        "--profile",
+        "--lang",
+    }
+)
+
+
+def _normalize_work_argv(raw_args: list[str]) -> list[str]:
+    """Rewrite `llmctl work [--web] <path>` into `--dir <path>` when <path> is not `providers`."""
+    try:
+        w_idx = raw_args.index("work")
+    except ValueError:
+        return raw_args
+    out = list(raw_args[: w_idx + 1])
+    rest = raw_args[w_idx + 1 :]
+    i = 0
+    saw_dir = "--dir" in rest or any(a.startswith("--dir=") for a in rest)
+    converted = False
+    while i < len(rest):
+        tok = rest[i]
+        if tok in {"-p", "--prompt"}:
+            out.extend(rest[i:])
+            break
+        if tok in _WORK_FLAGS_WITH_VALUE and i + 1 < len(rest):
+            out.extend([tok, rest[i + 1]])
+            i += 2
+            continue
+        if tok.startswith("-"):
+            out.append(tok)
+            i += 1
+            continue
+        if not converted and tok in {"providers", "provider"}:
+            out.extend(rest[i:])
+            break
+        if not converted:
+            converted = True
+            if not saw_dir:
+                out.extend(["--dir", tok])
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint returning a POSIX-style exit code."""
     raw_args = list(sys.argv[1:] if argv is None else argv)
@@ -4596,6 +4654,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "--set-homelab" in raw_args and "config" not in raw_args:
         idx = raw_args.index("--set-homelab")
         raw_args = [*raw_args[:idx], "config", *raw_args[idx:]]
+
+    raw_args = _normalize_work_argv(raw_args)
 
     args = parser.parse_args(raw_args)
     config = load_config(
