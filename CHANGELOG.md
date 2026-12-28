@@ -2,6 +2,14 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.46.2] - 2026-12-28
+
+### Added
+- **`llmctl work --web` Model Selector, Session Deletion & Markdown (#207)**:
+  - Added `GET /api/work/models?provider=<name>` with live `llama-server` model auto-discovery (loaded models sorted first) and cloud model recommendations, plus `#model-select` in the topbar and automatic local model fallback.
+  - Added delete button (`✕`) per session in the left panel (`DELETE /api/work/sessions/<id>`).
+  - Added XSS-safe Markdown rendering (headings, bold, lists, inline & fenced code) with **Copiar** button on agent replies and clear empty/error feedback in the Workspace panel.
+
 ## [0.46.1] - 2026-12-28
 
 ### Fixed
