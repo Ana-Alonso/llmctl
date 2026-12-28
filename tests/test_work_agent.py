@@ -130,6 +130,38 @@ def test_approval_gate_async_resolution_and_session_upgrade() -> None:
     assert len(seen_ids) == 1
 
 
+def test_approval_gate_cancel_all_and_cancellable_subprocess(tmp_path: Path) -> None:
+    import time
+
+    # 1. cancel_all immediately unblocks a waiting approval thread
+    gate = wa.ApprovalGate(policy="ask", wait_timeout_s=30.0)
+    t0 = time.monotonic()
+
+    def _cancel_soon() -> None:
+        time.sleep(0.05)
+        gate.cancel_all("Detenido")
+
+    threading.Thread(target=_cancel_soon, daemon=True).start()
+    dec = gate.request_approval(kind="command", target="sleep 10", summary="sleep")
+    assert dec.approved is False
+    assert "Detenido" in dec.reason
+    assert time.monotonic() - t0 < 2.0
+
+    # 2. _run_workspace_subprocess terminates early when cancel_check flips True
+    cancel_ev = threading.Event()
+    threading.Timer(0.15, cancel_ev.set).start()
+    t1 = time.monotonic()
+    res = wa._run_workspace_subprocess(
+        tmp_path,
+        ["python3", "-c", "import time; time.sleep(10)"],
+        timeout_s=15,
+        cancel_check=cancel_ev.is_set,
+    )
+    assert res["ok"] is False
+    assert res.get("cancelled") is True
+    assert time.monotonic() - t1 < 3.0
+
+
 def test_work_agent_runner_multi_round_skills_edit_and_reject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

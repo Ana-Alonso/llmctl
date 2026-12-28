@@ -16,6 +16,7 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -194,6 +195,15 @@ class ApprovalGate:
             )
             entry[1].set()
             return True
+
+    def cancel_all(self, reason: str = "Cancelado por el usuario.") -> int:
+        """Immediately unblock and reject every pending approval request."""
+        with self._lock:
+            pending_items = list(self._pending.items())
+            for action_id, (_req, ev) in pending_items:
+                self._decisions[action_id] = ApprovalDecision(approved=False, reason=reason)
+                ev.set()
+            return len(pending_items)
 
     def request_approval(
         self,
@@ -488,25 +498,17 @@ def _run_workspace_subprocess(
     args: list[str],
     *,
     timeout_s: int = 60,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     timeout = max(5, min(300, int(timeout_s or 60)))
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             args,
             cwd=str(workspace_root),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
         )
-    except subprocess.TimeoutExpired:
-        return {
-            "ok": False,
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": f"Timeout: el comando superó {timeout}s.",
-            "truncated": False,
-        }
     except OSError as exc:
         return {
             "ok": False,
@@ -516,8 +518,63 @@ def _run_workspace_subprocess(
             "truncated": False,
         }
 
-    stdout = proc.stdout or ""
-    stderr = proc.stderr or ""
+    deadline = time.monotonic() + timeout
+    stdout = ""
+    stderr = ""
+    try:
+        while True:
+            if cancel_check is not None and cancel_check():
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                try:
+                    stdout, stderr = proc.communicate(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    stdout, stderr = proc.communicate()
+                return {
+                    "ok": False,
+                    "exit_code": -1,
+                    "cancelled": True,
+                    "stdout": (stdout or "")[:_MAX_CMD_OUTPUT_CHARS],
+                    "stderr": (stderr or "Comando cancelado por el usuario.")[
+                        :_MAX_CMD_OUTPUT_CHARS
+                    ],
+                    "truncated": False,
+                }
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                try:
+                    stdout, stderr = proc.communicate(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    stdout, stderr = proc.communicate()
+                return {
+                    "ok": False,
+                    "exit_code": -1,
+                    "stdout": (stdout or "")[:_MAX_CMD_OUTPUT_CHARS],
+                    "stderr": f"Timeout: el comando superó {timeout}s.",
+                    "truncated": False,
+                }
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.15, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    except OSError as exc:
+        return {
+            "ok": False,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": str(exc),
+            "truncated": False,
+        }
+
+    stdout = stdout or ""
+    stderr = stderr or ""
     truncated = len(stdout) > _MAX_CMD_OUTPUT_CHARS or len(stderr) > _MAX_CMD_OUTPUT_CHARS
     return {
         "ok": proc.returncode == 0,
@@ -577,7 +634,13 @@ class WorkAgentRunner:
             confirm_callback=_ws_approval_cb,
         )
 
-    def _execute_tool(self, fn_name: str, args: dict[str, Any]) -> str:
+    def _execute_tool(
+        self,
+        fn_name: str,
+        args: dict[str, Any],
+        *,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> str:
         if fn_name in WORKSPACE_TOOL_NAMES:
             # Keep WorkspaceAgentSession.auto_approve synced with ApprovalGate policy
             self._ws_session.auto_approve = self.approval_gate.policy == "auto_all"
@@ -642,7 +705,12 @@ class WorkAgentRunner:
                     ensure_ascii=False,
                 )
             cmd_argv = ["/bin/sh", "-c", command]
-            res = _run_workspace_subprocess(self.workspace_root, cmd_argv, timeout_s=timeout_s)
+            res = _run_workspace_subprocess(
+                self.workspace_root,
+                cmd_argv,
+                timeout_s=timeout_s,
+                cancel_check=cancel_check,
+            )
             return json.dumps(res, ensure_ascii=False)
 
         return json.dumps(
@@ -743,7 +811,7 @@ class WorkAgentRunner:
 
                 total_tool_calls += 1
                 _emit("tool_start", id=tc_id, tool=fn_name, args=args)
-                result_str = self._execute_tool(fn_name, args)
+                result_str = self._execute_tool(fn_name, args, cancel_check=cancel_check)
                 _emit("tool_done", id=tc_id, tool=fn_name, result=result_str[:4000])
                 turn_msgs.append(
                     {
