@@ -110,6 +110,7 @@ from llmctl.mcp_client import (
     delete_mcp_server,
     execute_search_tools_call,
     list_popular_mcp_catalog,
+    load_mcp_servers,
     parse_slash_mcp_command,
     route_mcp_tools,
     test_and_discover_mcp,
@@ -1482,7 +1483,9 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/mcps":
                 active_uid = self._active_user_id()
-                eff_mcps = load_effective_mcps_for_user(state.config, active_uid, ucfg)
+                eff_mcps = load_effective_mcps_for_user(
+                    state.config, active_uid, ucfg, loader=load_mcp_servers
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -4036,7 +4039,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 [
                     srv
                     for srv, _tid, _tname in load_effective_mcps_for_user(
-                        state.config, active_uid_chat, ucfg
+                        state.config, active_uid_chat, ucfg, loader=load_mcp_servers
                     )
                 ]
                 if use_mcps

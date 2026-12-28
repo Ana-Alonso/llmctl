@@ -1182,14 +1182,19 @@ def load_effective_mcps_for_user(
     base_config: AppConfig,
     user_id: str,
     user_config: AppConfig,
+    *,
+    loader: Any = None,
 ) -> list[tuple[Any, str, str]]:
     """Return `[(McpServerConfig, team_id, team_name), ...]` merging personal + team MCPs."""
-    from llmctl.mcp_client import load_mcp_servers
+    if loader is None:
+        from llmctl.mcp_client import load_mcp_servers as _default_loader
+
+        loader = _default_loader
 
     out: list[tuple[Any, str, str]] = []
     seen_slugs: set[str] = set()
 
-    for srv in load_mcp_servers(user_config):
+    for srv in loader(user_config):
         slug = (srv.id or srv.name).lower()
         if slug not in seen_slugs:
             seen_slugs.add(slug)
@@ -1197,7 +1202,7 @@ def load_effective_mcps_for_user(
 
     for tm in list_user_teams(base_config, user_id):
         tcfg = config_for_team(base_config, tm.id)
-        for srv in load_mcp_servers(tcfg):
+        for srv in loader(tcfg):
             slug = (srv.id or srv.name).lower()
             if slug not in seen_slugs:
                 seen_slugs.add(slug)
