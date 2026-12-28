@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -43,7 +44,7 @@ from llmctl.work_providers import (
     test_work_provider,
     upsert_work_provider,
 )
-from llmctl.workspace_agent import WorkspaceAgentSession, resolve_workspace_path
+from llmctl.workspace_agent import WorkspaceAgentSession
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -226,13 +227,21 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/work/files":
-                rel = (qs.get("path") or ["."])[0]
+                rel = (qs.get("path") or ["."])[0].strip()
+                base = os.path.realpath(str(state.workspace_root))
+                norm_dir = os.path.normpath(os.path.join(base, rel or "."))
+                if norm_dir != base and not norm_dir.startswith(base + os.sep):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN, {"ok": False, "error": "Ruta fuera del workspace"}
+                    )
+                    return
+                safe_rel = "." if norm_dir == base else os.path.relpath(norm_dir, base)
                 try:
                     depth = max(1, min(4, int((qs.get("depth") or ["2"])[0])))
                 except ValueError:
                     depth = 2
                 ws = WorkspaceAgentSession(workspace_root=state.workspace_root, interactive=False)
-                raw = ws.execute_tool("ws__list_dir", {"path": rel, "depth": depth})
+                raw = ws.execute_tool("ws__list_dir", {"path": safe_rel, "depth": depth})
                 parsed_res = json.loads(raw)
                 status = HTTPStatus.OK if parsed_res.get("ok") else HTTPStatus.BAD_REQUEST
                 self._send_json(status, parsed_res)
@@ -240,21 +249,30 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/work/file":
                 rel = (qs.get("path") or [""])[0].strip()
-                if not rel:
+                if not rel or "\x00" in rel:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Falta path"})
                     return
-                try:
-                    target = resolve_workspace_path(state.workspace_root, rel)
-                except (PermissionError, ValueError) as exc:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc)})
+                base = os.path.realpath(str(state.workspace_root))
+                norm_file = os.path.normpath(os.path.join(base, rel))
+                if not norm_file.startswith(base + os.sep):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN, {"ok": False, "error": "Ruta fuera del workspace"}
+                    )
                     return
-                if not target.is_file():
+                real_file = os.path.realpath(norm_file)
+                if not real_file.startswith(base + os.sep):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN, {"ok": False, "error": "Ruta fuera del workspace"}
+                    )
+                    return
+                if not os.path.isfile(real_file):
                     self._send_json(
                         HTTPStatus.NOT_FOUND, {"ok": False, "error": f"No encontrado: {rel}"}
                     )
                     return
                 try:
-                    content = target.read_text(encoding="utf-8", errors="replace")[:120_000]
+                    with open(real_file, encoding="utf-8", errors="replace") as fh:
+                        content = fh.read(120_000)
                 except OSError as exc:
                     self._send_json(
                         HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)}
