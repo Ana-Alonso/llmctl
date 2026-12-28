@@ -32,12 +32,14 @@ from llmctl.assistant_tools import (
     CREATE_TASK_FN,
     assistant_tools_system_hint,
     build_builtin_assistant_tools,
+    build_pasted_urls_context,
     build_project_and_web_tools,
     build_schedule_builder_system_prompt,
     execute_builtin_assistant_tool,
     fallback_create_scheduled_task_from_text,
     should_enable_assistant_tools,
     should_enable_web_search_tool,
+    try_handle_direct_skill_install,
 )
 from llmctl.attachments import (
     SUPPORTED_EXTENSIONS_DISPLAY,
@@ -4025,6 +4027,44 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                     ]
 
             self._send_sse_headers()
+
+            # Deterministic skill installation from GitHub URLs in chat (works on all models)
+            if not is_schedule_builder and last_user_plain.strip():
+                handled_sk, sk_reply = try_handle_direct_skill_install(ucfg, last_user_plain)
+                if handled_sk:
+                    self._write_sse(
+                        "tool",
+                        {
+                            "server": "llmctl",
+                            "tool": "install_skill",
+                            "status": "done",
+                            "preview": "Skills gestionadas desde GitHub",
+                        },
+                    )
+                    self._write_sse("token", {"text": sk_reply})
+                    self._write_sse("done", {"ok": True})
+                    return
+
+            # Auto-prefetch real content for URLs pasted in chat (prevents hallucinated rankings)
+            if not is_schedule_builder and (
+                "http://" in last_user_plain or "https://" in last_user_plain
+            ):
+                self._write_sse("status", {"text": "Leyendo enlaces proporcionados..."})
+                url_ctx, url_meta = build_pasted_urls_context(last_user_plain)
+                if url_ctx:
+                    if messages and messages[0].get("role") == "system":
+                        messages[0]["content"] = f"{messages[0]['content']}\n\n{url_ctx}"
+                    else:
+                        messages.insert(0, {"role": "system", "content": url_ctx})
+                    self._write_sse(
+                        "tool",
+                        {
+                            "server": "llmctl",
+                            "tool": "url_prefetch",
+                            "status": "done",
+                            "preview": f"{len(url_meta)} enlace(s) analizado(s)",
+                        },
+                    )
 
             try:
                 client_disconnected = False

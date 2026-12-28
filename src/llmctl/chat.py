@@ -22,9 +22,11 @@ from llmctl import context_budget as _ctx_budget
 from llmctl.assistant_tools import (
     PROJECT_LOOKUP_FN,
     WEB_SEARCH_FN,
+    build_pasted_urls_context,
     build_project_and_web_tools,
     execute_builtin_assistant_tool,
     should_enable_web_search_tool,
+    try_handle_direct_skill_install,
 )
 from llmctl.attachments import AttachmentError, load_attachment_from_path
 from llmctl.cli_workspace import resolve_project_ref
@@ -757,6 +759,20 @@ def _send_turn(
                     turn_messages = [dict(m) for m in turn_messages]
                     if isinstance(turn_messages[last_user_idx].get("content"), str):
                         turn_messages[last_user_idx]["content"] = expanded_prompt
+        if last_plain:
+            handled_sk, sk_reply = try_handle_direct_skill_install(config, last_plain)
+            if handled_sk:
+                if not console.json_mode:
+                    console.info(sk_reply)
+                return sk_reply, "", TurnStats()
+            if "http://" in last_plain or "https://" in last_plain:
+                url_ctx, _url_meta = build_pasted_urls_context(last_plain)
+                if url_ctx:
+                    turn_messages = [dict(m) for m in turn_messages]
+                    if turn_messages and turn_messages[0].get("role") == "system":
+                        turn_messages[0]["content"] = f"{turn_messages[0]['content']}\n\n{url_ctx}"
+                    else:
+                        turn_messages.insert(0, {"role": "system", "content": url_ctx})
     native_proj_web_names: set[str] = set()
     if should_enable_web_search_tool(turn_messages, project_id=project_id):
         existing_names = {
