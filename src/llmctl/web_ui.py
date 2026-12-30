@@ -1229,6 +1229,7 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                         ),
                         "active_user": active_u.to_dict(),
                         "users_count": len(all_users),
+                        "caveman": state.config.caveman,
                     },
                 )
                 return
@@ -2848,6 +2849,16 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 self._handle_chat_stream(body)
                 return
 
+            if path == "/api/config/caveman":
+                from llmctl.caveman import normalize_caveman_level
+                from llmctl.config import set_config_caveman
+
+                req_lvl = normalize_caveman_level(body.get("level") or body.get("caveman"))
+                saved = set_config_caveman(state.config.config_file, req_lvl)
+                state.config.caveman = saved
+                self._send_json(HTTPStatus.OK, {"ok": True, "caveman": saved})
+                return
+
             if path == "/api/research/plan":
                 self._handle_research_plan(body)
                 return
@@ -3861,6 +3872,12 @@ def _make_handler(state: WebUIState) -> type[BaseHTTPRequestHandler]:
                 for m in raw_messages
                 if isinstance(m, dict)
             ]
+            from llmctl.caveman import apply_caveman_to_messages, normalize_caveman_level
+
+            req_caveman = normalize_caveman_level(
+                body.get("caveman") if "caveman" in body else state.config.caveman
+            )
+            messages = apply_caveman_to_messages(messages, req_caveman)
             last_user_plain = ""
             for m in reversed(messages):
                 if m.get("role") == "user":

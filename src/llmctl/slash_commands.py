@@ -37,6 +37,8 @@ RESERVED_SLASH_COMMANDS = frozenset(
         "reset",
         "clear",
         "ping",
+        "caveman",
+        "ultracave",
     }
 )
 

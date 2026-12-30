@@ -615,6 +615,73 @@ def _render_pdf_pages_for_vision(
     return rendered
 
 
+def _extract_eml_text(data: bytes) -> str:
+    """Extract headers and plain/HTML body from an RFC-822 `.eml` email file (stdlib)."""
+    import email
+    from email import policy as email_policy
+
+    msg = email.message_from_bytes(data, policy=email_policy.default)
+    headers = []
+    for k in ("Subject", "From", "To", "Date"):
+        v = msg.get(k)
+        if v:
+            headers.append(f"**{k}:** {v}")
+    body_parts: list[str] = []
+    if msg.is_multipart():
+        for part in msg.walk():
+            ctype = part.get_content_type()
+            if ctype == "text/plain":
+                payload = part.get_content()
+                if isinstance(payload, str) and payload.strip():
+                    body_parts.append(payload.strip())
+            elif ctype == "text/html" and not body_parts:
+                payload = part.get_content()
+                if isinstance(payload, str) and payload.strip():
+                    _, plain = extract_readable_html(payload, max_chars=80_000)
+                    if plain:
+                        body_parts.append(plain)
+    else:
+        payload = msg.get_content()
+        if isinstance(payload, str):
+            if msg.get_content_type() == "text/html":
+                _, plain = extract_readable_html(payload, max_chars=80_000)
+                body_parts.append(plain)
+            else:
+                body_parts.append(payload.strip())
+    head_block = "\n".join(headers)
+    body_block = "\n\n".join(p for p in body_parts if p)
+    return f"{head_block}\n\n{body_block}".strip()
+
+
+def _format_delimited_as_markdown(
+    raw_text: str, *, delimiter: str = ",", max_rows: int = 120
+) -> str:
+    """Convert CSV/TSV text into a compact Markdown table (MarkItDown-style)."""
+    import csv
+
+    rows = [
+        r
+        for r in csv.reader(io.StringIO(raw_text), delimiter=delimiter)
+        if any(c.strip() for c in r)
+    ]
+    if not rows:
+        return raw_text.strip()
+    width = max(len(r) for r in rows[:max_rows])
+    if width == 0 or width > 25:
+        return raw_text.strip()
+
+    def _fmt_row(r: list[str]) -> str:
+        padded = [c.strip().replace("|", "\\|").replace("\n", " ")[:120] for c in r]
+        padded.extend([""] * (width - len(padded)))
+        return "| " + " | ".join(padded[:width]) + " |"
+
+    out = [_fmt_row(rows[0]), "| " + " | ".join(["---"] * width) + " |"]
+    out.extend(_fmt_row(row) for row in rows[1:max_rows])
+    if len(rows) > max_rows:
+        out.append(f"\n*({len(rows) - max_rows} filas adicionales omitidas)*")
+    return "\n".join(out)
+
+
 def extract_attachments_from_bytes(
     filename: str,
     data: bytes,
@@ -709,6 +776,15 @@ def extract_attachments_from_bytes(
     elif ext == ".epub":
         mime = "application/epub+zip"
         text = _extract_epub_text(data, filename)
+    elif ext == ".eml":
+        mime = "message/rfc822"
+        text = _extract_eml_text(data)
+    elif ext in {".csv", ".tsv"}:
+        mime = "text/csv" if ext == ".csv" else "text/tab-separated-values"
+        text = _format_delimited_as_markdown(
+            data.decode("utf-8", errors="replace"),
+            delimiter="\t" if ext == ".tsv" else ",",
+        )
     elif ext in {".html", ".htm"}:
         mime = "text/html"
         raw_html = data.decode("utf-8", errors="replace")

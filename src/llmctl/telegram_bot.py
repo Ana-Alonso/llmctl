@@ -386,6 +386,23 @@ def handle_telegram_command(
             "🧹 Conversación de Telegram reiniciada. ¿En qué te ayudo ahora?"
         )
 
+    from llmctl.caveman import parse_caveman_slash_command
+    from llmctl.config import set_config_caveman
+
+    cave_match, cave_level, cave_err = parse_caveman_slash_command(clean_text)
+    if cave_match:
+        if cave_err:
+            return f"{_status_header(info)}\n\n{cave_err}"
+        target_lvl = (
+            ("off" if config.caveman != "off" else "full")
+            if cave_level == "__toggle__"
+            else str(cave_level or "off")
+        )
+        saved_lvl = set_config_caveman(config.config_file, target_lvl)
+        config.caveman = saved_lvl
+        icon = "🦴" if saved_lvl != "off" else "💬"
+        return f"{_status_header(info)}\n\n{icon} Modo Caveman: **`{saved_lvl}`**."
+
     if lower in {"ping", "/ping"}:
         return f"{_status_header(info)}\n\nPong — servidor activo y listo."
 
@@ -580,6 +597,11 @@ def handle_telegram_command(
         sys_parts.append(project_ctx_prompt)
     if skill_sys_block:
         sys_parts.append(skill_sys_block)
+    from llmctl.caveman import caveman_system_prompt
+
+    cave_block = caveman_system_prompt(config.caveman)
+    if cave_block:
+        sys_parts.append(cave_block)
     sys_parts.append(assistant_tools_system_hint())
     if catalog_hint:
         sys_parts.append(catalog_hint)

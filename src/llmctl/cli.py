@@ -2651,6 +2651,44 @@ def _build_parser() -> argparse.ArgumentParser:
     p_int.add_argument("--model", help="Alias principal del modelo")
     p_int.add_argument("--write", help="Guardar la configuración directamente en esta ruta")
 
+    # pack (Repomix-style repository packer)
+    p_pack = sub.add_parser(
+        "pack",
+        parents=[shared],
+        help="Empaquetar un repositorio o carpeta en Markdown/XML listo para IA",
+    )
+    p_pack.add_argument(
+        "path",
+        nargs="?",
+        default=".",
+        help="Ruta del repositorio o carpeta a empaquetar (por defecto: directorio actual)",
+    )
+    p_pack.add_argument(
+        "--compress",
+        action="store_true",
+        help="Comprimir código fuente a solo imports, clases y firmas de funciones",
+    )
+    p_pack.add_argument(
+        "--format",
+        dest="pack_format",
+        choices=["md", "xml"],
+        default="md",
+        help="Formato de salida: md (Markdown) o xml",
+    )
+    p_pack.add_argument(
+        "--max-tokens",
+        type=int,
+        default=0,
+        help="Límite máximo aproximado de tokens (0 = sin límite)",
+    )
+    p_pack.add_argument(
+        "-o",
+        "--output",
+        dest="output_file",
+        default="",
+        help="Guardar la salida en un fichero en lugar de imprimirla por stdout",
+    )
+
     # help
     p_help = sub.add_parser("help", parents=[shared], help="Mostrar ayuda agrupada de comandos")
     p_help.add_argument(
@@ -4711,6 +4749,27 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if cmd == "init":
             return run_init_wizard(config, console)
+
+        if cmd == "pack":
+            from llmctl.repo_packer import pack_repository
+
+            res = pack_repository(
+                args.path,
+                compress=bool(args.compress),
+                fmt=str(args.pack_format),
+                max_tokens=int(args.max_tokens or 0),
+            )
+            if args.output_file:
+                out_p = Path(args.output_file).expanduser().resolve()
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(res.output, encoding="utf-8")
+                console.ok(
+                    f"Empaquetados {len(res.files)} archivos "
+                    f"(~{res.total_tokens} tokens) -> {out_p}"
+                )
+            else:
+                print(res.output)
+            return 0
 
         if cmd == "get":
             return run_get_model(

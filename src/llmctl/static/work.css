@@ -486,3 +486,52 @@ html, body {
   .panel.active-mobile { display: flex; }
   .form-grid { grid-template-columns: 1fr; }
 }
+
+/* Cline-style Plan / Act toggle, context progress bar & checkpoint restore button */
+.mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border, #2e3440);
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.03);
+}
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted, #9aa4b2);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.mode-btn[data-mode="plan"].active {
+  background: #6366f1;
+  color: #fff;
+}
+.mode-btn[data-mode="act"].active {
+  background: #10b981;
+  color: #06281e;
+}
+.ctx-bar-wrap {
+  height: 4px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 4px 0 6px;
+}
+.ctx-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.25s ease;
+}
+.ctx-bar-fill.warn {
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+}
+.ckpt-btn {
+  margin-top: 8px;
+  font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}

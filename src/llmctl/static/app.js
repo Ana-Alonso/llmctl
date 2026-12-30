@@ -635,6 +635,10 @@ async function refreshConfigOnly() {
     const res = await fetch('/api/config');
     if (!res.ok) return;
     state.cfg = await res.json();
+    const caveSel = document.getElementById('cavemanSelect');
+    if (caveSel && state.cfg.caveman) {
+      caveSel.value = state.cfg.caveman;
+    }
   if (state.cfg.node_link) {
     state.nodeLink = state.cfg.node_link;
     renderNodeLinkStatus();
@@ -642,6 +646,33 @@ async function refreshConfigOnly() {
     renderModelsUI();
   } catch (_) {}
 }
+
+(function bindCavemanSelector() {
+  const init = () => {
+    const sel = document.getElementById('cavemanSelect');
+    if (!sel || sel.dataset.bound) return;
+    sel.dataset.bound = '1';
+    sel.addEventListener('change', async () => {
+      try {
+        const r = await fetch('/api/config/caveman', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ level: sel.value }),
+        });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          if (state.cfg) state.cfg.caveman = d.caveman;
+          if (typeof showToast === 'function') showToast(`Modo Caveman: ${d.caveman}`, 'ok');
+        }
+      } catch (_) {}
+    });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
 
 async function loadModelVram(alias, btn) {
   state.loadingModelAlias = alias;

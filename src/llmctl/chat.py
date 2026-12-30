@@ -813,6 +813,9 @@ def _send_turn(
         if not console.json_mode:
             console.info(label)
 
+    from llmctl.caveman import apply_caveman_to_messages
+
+    turn_messages = apply_caveman_to_messages(turn_messages, config.caveman)
     chat_ctx = _ctx_budget.resolve_model_ctx_size(infer_cfg, infer_alias, requester=request_json)
     if mcp_tools:
         mcp_tools = fit_tools_to_context(mcp_tools, chat_ctx)
@@ -1511,6 +1514,22 @@ def run_chat(
             messages = [m for m in messages if m["role"] == "system"]
             pending_files.clear()
             console.info(tr("Historial limpiado.", "Conversation history cleared."))
+            continue
+        from llmctl.caveman import parse_caveman_slash_command
+        from llmctl.config import set_config_caveman
+
+        cave_match, cave_level, cave_err = parse_caveman_slash_command(user_input)
+        if cave_match:
+            if cave_err:
+                console.warn(cave_err)
+            else:
+                target_lvl = (
+                    ("off" if config.caveman != "off" else "full")
+                    if cave_level == "__toggle__"
+                    else str(cave_level or "off")
+                )
+                config.caveman = set_config_caveman(config.config_file, target_lvl)
+                console.ok(f"Modo Caveman: {config.caveman}")
             continue
         if user_input == "/attach" or user_input.startswith("/attach "):
             raw_paths = user_input[len("/attach") :].strip()

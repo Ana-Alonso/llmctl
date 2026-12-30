@@ -26,14 +26,17 @@ from llmctl.service.base import list_router_models
 from llmctl.skills import list_skills
 from llmctl.work_agent import (
     VALID_APPROVAL_POLICIES,
+    VALID_WORK_MODES,
     ApprovalGate,
     ApprovalRequest,
     WorkAgentEvent,
     WorkAgentRunner,
     create_work_session,
     delete_work_session,
+    list_work_checkpoints,
     list_work_sessions,
     load_work_session,
+    restore_work_checkpoint,
     save_work_session,
 )
 from llmctl.work_providers import (
@@ -431,7 +434,15 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path.startswith("/api/work/sessions/"):
-                sid = path.removeprefix("/api/work/sessions/").strip("/")
+                rest = path.removeprefix("/api/work/sessions/").strip("/")
+                if rest.endswith("/checkpoints"):
+                    sid = rest.removesuffix("/checkpoints").strip("/")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"checkpoints": list_work_checkpoints(state.config, sid)},
+                    )
+                    return
+                sid = rest
                 sess = load_work_session(state.config, sid)
                 if sess is None:
                     self._send_json(
@@ -459,7 +470,15 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path.startswith("/api/work/sessions/"):
-                sid = path.removeprefix("/api/work/sessions/").strip("/")
+                rest = path.removeprefix("/api/work/sessions/").strip("/")
+                if rest.endswith("/checkpoints"):
+                    sid = rest.removesuffix("/checkpoints").strip("/")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"checkpoints": list_work_checkpoints(state.config, sid)},
+                    )
+                    return
+                sid = rest
                 ok = delete_work_session(state.config, sid)
                 self._send_json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"ok": ok})
                 return
@@ -576,6 +595,28 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True})
                 return
 
+            if path == "/api/work/caveman":
+                from llmctl.caveman import normalize_caveman_level
+                from llmctl.config import set_config_caveman
+
+                lvl = normalize_caveman_level(body.get("level") or body.get("caveman"))
+                saved = set_config_caveman(state.config.config_file, lvl)
+                state.config.caveman = saved
+                self._send_json(HTTPStatus.OK, {"ok": True, "caveman": saved})
+                return
+
+            if path.startswith("/api/work/sessions/") and path.endswith("/restore"):
+                parts = path.removeprefix("/api/work/sessions/").split("/")
+                # Expected: <sid>/checkpoints/<cid>/restore
+                if len(parts) == 4 and parts[1] == "checkpoints" and parts[3] == "restore":
+                    try:
+                        res = restore_work_checkpoint(state.config, parts[0], parts[2])
+                    except FileNotFoundError as exc:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+                        return
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
             if path == "/api/work/chat/stream":
                 self._handle_chat_stream(body)
                 return
@@ -639,12 +680,23 @@ def _make_work_handler(state: WorkWebState) -> type[BaseHTTPRequestHandler]:
                 state.active_gates.add(turn_gate)
                 state.active_cancels.add(turn_cancel)
 
+            work_mode = str(body.get("work_mode") or "act").strip().lower()
+            if work_mode not in VALID_WORK_MODES:
+                work_mode = "act"
+            from llmctl.caveman import normalize_caveman_level
+
+            req_caveman = normalize_caveman_level(
+                body.get("caveman") if "caveman" in body else state.config.caveman
+            )
             runner = WorkAgentRunner(
                 state.config,
                 workspace_root=state.workspace_root,
                 provider=profile,
                 approval_gate=turn_gate,
                 model_override=model_override,
+                work_mode=work_mode,
+                caveman=req_caveman,
+                session_id=session.id,
             )
 
             def _worker() -> None:
