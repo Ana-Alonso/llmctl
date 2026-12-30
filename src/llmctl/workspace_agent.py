@@ -29,6 +29,8 @@ WS_SEARCH_FILES_FN = "ws__search_files"
 WS_EDIT_FILE_FN = "ws__edit_file"
 WS_WRITE_FILE_FN = "ws__write_file"
 WS_DELETE_FILE_FN = "ws__delete_file"
+WS_SYMBOLS_OUTLINE_FN = "ws__symbols_outline"
+WS_FIND_REFERENCES_FN = "ws__find_references"
 
 WORKSPACE_TOOL_NAMES = frozenset(
     {
@@ -38,6 +40,8 @@ WORKSPACE_TOOL_NAMES = frozenset(
         WS_EDIT_FILE_FN,
         WS_WRITE_FILE_FN,
         WS_DELETE_FILE_FN,
+        WS_SYMBOLS_OUTLINE_FN,
+        WS_FIND_REFERENCES_FN,
     }
 )
 
@@ -419,6 +423,51 @@ def build_workspace_agent_tools() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": WS_SYMBOLS_OUTLINE_FN,
+                "description": (
+                    "Devuelve el mapa compacto de símbolos (clases, funciones, métodos, imports "
+                    "y rangos de líneas) de un archivo sin leerlo entero. Úsala antes de "
+                    "ws__read_file para ahorrar tokens."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Ruta relativa del archivo dentro del workspace.",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": WS_FIND_REFERENCES_FN,
+                "description": (
+                    "Busca definiciones y referencias/llamadas de un símbolo (función, clase, "
+                    "variable) en todo el workspace (estilo TokenSave, bajo consumo de tokens)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "symbol": {
+                            "type": "string",
+                            "description": "Nombre exacto del símbolo a localizar.",
+                        },
+                        "max_hits": {
+                            "type": "integer",
+                            "description": "Máximo de referencias a devolver (por defecto 40).",
+                        },
+                    },
+                    "required": ["symbol"],
+                },
+            },
+        },
     ]
 
 
@@ -537,6 +586,21 @@ class WorkspaceAgentSession:
                 return self._do_write_file(root, args)
             if fn_name == WS_DELETE_FILE_FN:
                 return self._do_delete_file(root, args)
+            if fn_name == WS_SYMBOLS_OUTLINE_FN:
+                from llmctl.code_graph import outline_file
+
+                rel = str(args.get("path") or "").strip()
+                self._emit(f"[ws] Esquema de símbolos: {rel}...")
+                return json.dumps(outline_file(root, rel), ensure_ascii=False)
+            if fn_name == WS_FIND_REFERENCES_FN:
+                from llmctl.code_graph import find_symbol_references
+
+                sym = str(args.get("symbol") or "").strip()
+                max_h = max(1, min(100, int(args.get("max_hits") or 40)))
+                self._emit(f"[ws] Buscando referencias de '{sym}'...")
+                return json.dumps(
+                    find_symbol_references(root, sym, max_hits=max_h), ensure_ascii=False
+                )
             return json.dumps({"ok": False, "error": f"Herramienta desconocida: {fn_name}"})
         except (PermissionError, FileNotFoundError, IsADirectoryError, ValueError, OSError) as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)

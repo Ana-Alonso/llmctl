@@ -407,6 +407,8 @@
           provider: state.activeProfile,
           model: state.activeModel,
           policy: state.policy,
+          work_mode: state.workMode || "act",
+          caveman: state.caveman || "off",
         }),
       });
       if (!res.ok) {
@@ -452,8 +454,43 @@
           } else if (evName === "tool_done") {
             appendTerminal(`✓ ${payload.tool}`, payload.result || "");
           } else if (evName === "usage" && payload.usage) {
-            $("usage-badge").textContent =
-              `Tokens: ${payload.usage.prompt_tokens || 0} in / ${payload.usage.completion_tokens || 0} out`;
+            const pTok = payload.usage.prompt_tokens || 0;
+            const cTok = payload.usage.completion_tokens || 0;
+            $("usage-badge").textContent = `Tokens: ${pTok} in / ${cTok} out`;
+            const barWrap = $("ctx-bar-wrap");
+            const barFill = $("ctx-bar-fill");
+            if (barWrap && barFill && pTok > 0) {
+              const pct = Math.min(100, Math.round((pTok / 32768) * 100));
+              barWrap.classList.remove("hidden");
+              barFill.style.width = `${Math.max(4, pct)}%`;
+              barFill.classList.toggle("warn", pct >= 75);
+            }
+          } else if (evName === "done" && payload.checkpoint_id && state.sessionId) {
+            const ckBtn = document.createElement("button");
+            ckBtn.type = "button";
+            ckBtn.className = "btn btn-sm btn-ghost ckpt-btn";
+            ckBtn.textContent = `↩ Revertir cambios (${payload.checkpoint_id.slice(0, 6)})`;
+            const sidCap = state.sessionId;
+            const cidCap = payload.checkpoint_id;
+            ckBtn.addEventListener("click", async () => {
+              ckBtn.disabled = true;
+              const rr = await fetch(`/api/work/sessions/${sidCap}/checkpoints/${cidCap}/restore`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: "{}",
+              });
+              const rd = await rr.json();
+              if (rr.ok && rd.ok) {
+                ckBtn.textContent = `✓ Revertido (${(rd.restored || []).length} restaurados)`;
+                appendTerminal("Checkpoint restaurado", JSON.stringify(rd));
+                loadFiles();
+                loadStatus();
+              } else {
+                ckBtn.disabled = false;
+                appendTerminal("Error checkpoint", rd.error || "Error", true);
+              }
+            });
+            assistDiv.appendChild(ckBtn);
           } else if (evName === "error") {
             rawReply += `\n⚠ Error: ${payload.message || "Error inesperado"}`;
             bodyEl.innerHTML = renderMarkdown(rawReply);
@@ -480,6 +517,49 @@
   }
 
   function wireEvents() {
+    state.workMode = state.workMode || "act";
+    state.caveman = state.caveman || "off";
+
+    const setWorkMode = (mode) => {
+      state.workMode = mode === "plan" ? "plan" : "act";
+      const bp = $("btn-mode-plan");
+      const ba = $("btn-mode-act");
+      if (bp) bp.classList.toggle("active", state.workMode === "plan");
+      if (ba) ba.classList.toggle("active", state.workMode === "act");
+      const inp = $("prompt-input");
+      if (inp) {
+        inp.placeholder =
+          state.workMode === "plan"
+            ? "Modo PLAN (solo lectura): describe qué quieres investigar o diseñar..."
+            : "Modo ACT: describe la tarea o usa @git / @pack / @archivo...";
+      }
+    };
+    if ($("btn-mode-plan")) $("btn-mode-plan").addEventListener("click", () => setWorkMode("plan"));
+    if ($("btn-mode-act")) $("btn-mode-act").addEventListener("click", () => setWorkMode("act"));
+
+    const insertMention = (tok) => {
+      const inp = $("prompt-input");
+      if (!inp) return;
+      const cur = inp.value.trim();
+      inp.value = cur ? `${cur} ${tok} ` : `${tok} `;
+      inp.focus();
+    };
+    if ($("chip-mention-git")) $("chip-mention-git").addEventListener("click", () => insertMention("@git"));
+    if ($("chip-mention-pack")) $("chip-mention-pack").addEventListener("click", () => insertMention("@pack"));
+
+    if ($("caveman-select")) {
+      $("caveman-select").addEventListener("change", async (e) => {
+        state.caveman = e.target.value;
+        try {
+          await fetch("/api/work/caveman", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ level: state.caveman }),
+          });
+        } catch (_) {}
+      });
+    }
+
     $("chat-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const input = $("prompt-input");

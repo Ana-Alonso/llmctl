@@ -93,8 +93,13 @@ class ContextOverflowController:
 
 
 def clip_tool_result(text: str, *, ctx_size: int) -> str:
-    """Truncate a tool output string to fit safely inside the active context window."""
+    """Compress and truncate a tool output string to fit safely inside the active context window."""
+    from llmctl.context_budget import compress_text_for_budget
+
     limit = max_tool_result_chars(ctx_size)
     if len(text) <= limit:
         return text
-    return text[:limit] + "\n...[truncado por límite de contexto]..."
+    compressed = compress_text_for_budget(text, max_chars=limit)
+    if len(compressed) <= limit:
+        return compressed
+    return compressed[:limit] + "\n...[truncado por límite de contexto]..."

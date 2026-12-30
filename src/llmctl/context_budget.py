@@ -41,6 +41,78 @@ _CTX_OVERFLOW_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+def compress_text_for_budget(text: str, *, max_chars: int = 0) -> str:
+    """Deterministic LLMLingua-lite heuristic compressor for logs, JSON tool outputs, and prose.
+
+    Preserves fenced code blocks verbatim while:
+    - Compacting pretty-printed JSON payloads into minified single-line JSON.
+    - Deduplicating consecutive repeated lines (e.g. noisy build/test logs).
+    - Collapsing excessive blank lines and trailing whitespace.
+    """
+    if not text:
+        return ""
+    stripped = text.strip()
+    # Fast path: compact large pretty-printed JSON payloads (e.g. MCP tool responses)
+    if (stripped.startswith("{") and stripped.endswith("}")) or (
+        stripped.startswith("[") and stripped.endswith("]")
+    ):
+        try:
+            parsed = json.loads(stripped)
+            compacted = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+            if max_chars > 0 and len(compacted) > max_chars:
+                return compacted[:max_chars] + "...[compacted]"
+            return compacted
+        except json.JSONDecodeError:
+            pass
+
+    out_lines: list[str] = []
+    in_fence = False
+    prev_norm = ""
+    repeat_count = 0
+    blank_run = 0
+
+    def _flush_repeats() -> None:
+        nonlocal repeat_count
+        if repeat_count > 0:
+            out_lines.append(f"... [línea repetida {repeat_count}x]")
+            repeat_count = 0
+
+    for raw in text.splitlines():
+        if raw.strip().startswith("```"):
+            _flush_repeats()
+            in_fence = not in_fence
+            blank_run = 0
+            out_lines.append(raw.rstrip())
+            continue
+        if in_fence:
+            out_lines.append(raw.rstrip())
+            continue
+        cleaned = raw.rstrip()
+        if not cleaned:
+            _flush_repeats()
+            blank_run += 1
+            if blank_run <= 1:
+                out_lines.append("")
+            continue
+        blank_run = 0
+        norm = re.sub(r"\s+", " ", cleaned.strip())
+        if norm == prev_norm and len(norm) >= 12:
+            repeat_count += 1
+            continue
+        _flush_repeats()
+        prev_norm = norm
+        out_lines.append(cleaned)
+
+    _flush_repeats()
+    result = "\n".join(out_lines).strip()
+    if max_chars > 0 and len(result) > max_chars:
+        head = int(max_chars * 0.72)
+        tail = max(0, max_chars - head - 40)
+        tail_part = result[-tail:] if tail else ""
+        result = f"{result[:head]}\n...[truncado por límite de contexto]...\n{tail_part}"
+    return result
+
+
 def parse_ctx_overflow_error(error_text: str) -> tuple[int, int] | None:
     """Parse llama-server context overflow errors and return `(requested_tokens, available_ctx)`.
 

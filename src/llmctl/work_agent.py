@@ -52,6 +52,8 @@ WORK_EXTRA_TOOL_NAMES = frozenset({WORK_RUN_CMD_FN, WORK_GIT_STATUS_FN, WORK_GIT
 WORK_SKILL_TOOL_NAMES = frozenset({LIST_SKILLS_FN, LOAD_SKILL_FN})
 
 VALID_APPROVAL_POLICIES: tuple[str, ...] = ("ask", "auto_tests", "auto_all")
+VALID_WORK_MODES: tuple[str, ...] = ("plan", "act")
+_MUTATING_WORK_TOOLS = frozenset({"ws__edit_file", "ws__write_file", "ws__delete_file"})
 
 _SHELL_METACHAR_RE = re.compile(r"[;&|`$><\n\r]")
 
@@ -607,6 +609,9 @@ class WorkAgentRunner:
         approval_gate: ApprovalGate,
         model_override: str = "",
         max_rounds: int = 16,
+        work_mode: str = "act",
+        caveman: str = "off",
+        session_id: str = "",
     ) -> None:
         self.config = config
         self.workspace_root = workspace_root.expanduser().resolve()
@@ -614,6 +619,11 @@ class WorkAgentRunner:
         self.approval_gate = approval_gate
         self.model_override = model_override.strip()
         self.max_rounds = max(1, min(32, max_rounds))
+        self.work_mode = work_mode if work_mode in VALID_WORK_MODES else "act"
+        self.caveman = caveman or "off"
+        self.session_id = session_id.strip() or uuid.uuid4().hex[:10]
+        self._checkpoint_id: str = ""
+        self._checkpoint_files: set[str] = set()
         self._last_rejection_reason: list[str] = []
 
         def _ws_approval_cb(action_label: str, rel_path: str, diff_text: str) -> str:
@@ -626,6 +636,7 @@ class WorkAgentRunner:
             if not dec.approved:
                 self._last_rejection_reason.append(dec.reason)
                 return "n"
+            self._snapshot_file_for_checkpoint(rel_path)
             return "a" if dec.approve_session else "y"
 
         self._ws_session = WorkspaceAgentSession(
@@ -633,6 +644,40 @@ class WorkAgentRunner:
             auto_approve=False,
             confirm_callback=_ws_approval_cb,
         )
+
+    def _snapshot_file_for_checkpoint(self, rel_path: str) -> None:
+        """Save original file state once per turn before mutating edits (Cline-style checkpoint)."""
+        clean_rel = (rel_path or "").strip().lstrip("/")
+        if not clean_rel or clean_rel in self._checkpoint_files:
+            return
+        if not self._checkpoint_id:
+            self._checkpoint_id = uuid.uuid4().hex[:10]
+        ckpt_dir = (
+            self.config.state_dir / "work_checkpoints" / self.session_id / self._checkpoint_id
+        )
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        manifest_path = ckpt_dir / "manifest.json"
+        manifest: dict[str, Any] = (
+            json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest_path.is_file()
+            else {
+                "checkpoint_id": self._checkpoint_id,
+                "session_id": self.session_id,
+                "workspace_root": str(self.workspace_root),
+                "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "files": {},
+            }
+        )
+        target = (self.workspace_root / clean_rel).resolve()
+        if str(target).startswith(str(self.workspace_root)):
+            if target.is_file():
+                blob_name = f"blob_{len(manifest['files'])}.bak"
+                (ckpt_dir / blob_name).write_bytes(target.read_bytes())
+                manifest["files"][clean_rel] = {"existed": True, "blob": blob_name}
+            else:
+                manifest["files"][clean_rel] = {"existed": False, "blob": ""}
+            atomic_write_text(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False))
+            self._checkpoint_files.add(clean_rel)
 
     def _execute_tool(
         self,
@@ -642,6 +687,20 @@ class WorkAgentRunner:
         cancel_check: Callable[[], bool] | None = None,
     ) -> str:
         if fn_name in WORKSPACE_TOOL_NAMES:
+            if self.work_mode == "plan" and fn_name in _MUTATING_WORK_TOOLS:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "blocked_by_plan_mode": True,
+                        "error": (
+                            "Modo PLAN activo (solo lectura): no puedes editar ni borrar archivos. "
+                            "Presenta el plan al usuario y espera a que cambie a modo ACT."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+            if fn_name in _MUTATING_WORK_TOOLS and self.approval_gate.policy == "auto_all":
+                self._snapshot_file_for_checkpoint(str(args.get("path") or ""))
             # Keep WorkspaceAgentSession.auto_approve synced with ApprovalGate policy
             self._ws_session.auto_approve = self.approval_gate.policy == "auto_all"
             self._last_rejection_reason.clear()
@@ -683,6 +742,18 @@ class WorkAgentRunner:
             command = str(args.get("command") or "").strip()
             if not command:
                 return json.dumps({"ok": False, "error": "Comando vacío."}, ensure_ascii=False)
+            if self.work_mode == "plan" and not is_safe_readonly_or_test_command(command):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "blocked_by_plan_mode": True,
+                        "error": (
+                            "Modo PLAN activo: solo se permiten comandos de lectura o tests. "
+                            "Cambia a modo ACT para ejecutar cambios."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
             timeout_s = int(args.get("timeout_s") or 60)
             auto_ok = (
                 self.approval_gate.policy == "auto_tests"
@@ -742,11 +813,44 @@ class WorkAgentRunner:
             skills_dir=self.config.skills_dir,
             user_text=last_user,
         )
-        turn_msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": sys_prompt},
-            *[dict(m) for m in messages if m.get("role") != "system"],
-        ]
+        if self.work_mode == "plan":
+            sys_prompt += (
+                "\n\n[MODO PLAN ACTIVO (estilo Cline — SOLO LECTURA)]\n"
+                "Investiga el repositorio usando `ws__symbols_outline`, `ws__find_references`, "
+                "`ws__read_file`, `work__git_status` y `work__git_diff`. NO intentes editar ni "
+                "crear archivos. Devuelve un plan técnico estructurado paso a paso y pregunta "
+                "si el usuario quiere pasar a modo ACT para ejecutarlo."
+            )
+        else:
+            sys_prompt += (
+                "\n\n[EFICIENCIA DE CONTEXTO]\n"
+                "Antes de leer archivos grandes completos, usa `ws__symbols_outline` o "
+                "`ws__find_references` para localizar las líneas exactas."
+            )
+        from llmctl.caveman import apply_caveman_to_messages
+
+        expanded_msgs: list[dict[str, Any]] = []
+        for idx_m, m in enumerate(messages):
+            if m.get("role") == "system":
+                continue
+            item = dict(m)
+            if idx_m == len(messages) - 1 and item.get("role") == "user":
+                item["content"] = expand_work_mentions(
+                    self.workspace_root, str(item.get("content") or "")
+                )
+            expanded_msgs.append(item)
+
+        turn_msgs: list[dict[str, Any]] = apply_caveman_to_messages(
+            [{"role": "system", "content": sys_prompt}, *expanded_msgs],
+            self.caveman or self.config.caveman,
+        )
         tools = build_work_agent_tools()
+        if self.work_mode == "plan":
+            tools = [
+                t
+                for t in tools
+                if str((t.get("function") or {}).get("name") or "") not in _MUTATING_WORK_TOOLS
+            ]
 
         total_prompt_tokens = 0
         total_completion_tokens = 0
@@ -828,13 +932,128 @@ class WorkAgentRunner:
         }
         reply = "".join(all_reply_parts)
         thinking = "".join(all_thinking_parts)
-        _emit("done", ok=True, reply=reply, usage=usage, tool_calls=total_tool_calls)
+        _emit(
+            "done",
+            ok=True,
+            reply=reply,
+            usage=usage,
+            tool_calls=total_tool_calls,
+            checkpoint_id=self._checkpoint_id,
+            work_mode=self.work_mode,
+        )
         return WorkTurnResult(
             reply=reply,
             thinking=thinking,
             tool_calls_count=total_tool_calls,
             usage=usage,
         )
+
+
+_MENTION_RE = re.compile(r"(?:^|\s)@([A-Za-z0-9_./-]+)")
+
+
+def expand_work_mentions(workspace_root: Path, prompt: str) -> str:
+    """Expand Cline-style `@git`, `@pack`, and `@relative/path` mentions in a work prompt."""
+    matches = _MENTION_RE.findall(prompt or "")
+    if not matches:
+        return prompt
+    root = workspace_root.expanduser().resolve()
+    blocks: list[str] = []
+    seen: set[str] = set()
+    for token in matches[:6]:
+        key = token.strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        low = key.lower()
+        if low == "git":
+            st = _run_workspace_subprocess(
+                root, ["git", "status", "--short", "--branch"], timeout_s=10
+            )
+            df = _run_workspace_subprocess(root, ["git", "diff", "--stat"], timeout_s=10)
+            blocks.append(
+                f"### Contexto `@git`\n```text\n{(st.get('stdout') or '').strip()}\n"
+                f"{(df.get('stdout') or '').strip()}\n```"
+            )
+            continue
+        if low == "pack":
+            from llmctl.repo_packer import pack_repository
+
+            packed = pack_repository(root, compress=True, fmt="md", max_tokens=5000)
+            blocks.append(f"### Contexto `@pack` (comprimido)\n{packed.output[:16000]}")
+            continue
+        candidate = (root / key.lstrip("/")).resolve()
+        if not str(candidate).startswith(str(root)):
+            continue
+        if candidate.is_file():
+            raw = candidate.read_text(encoding="utf-8", errors="replace")
+            if len(raw) > 12000:
+                from llmctl.code_graph import outline_file
+
+                out = outline_file(root, key)
+                blocks.append(
+                    f"### Contexto `@{key}` (esquema >12KB)\n```json\n"
+                    f"{json.dumps(out, ensure_ascii=False, indent=2)[:8000]}\n```"
+                )
+            else:
+                blocks.append(f"### Contexto `@{key}`\n```\n{raw}\n```")
+    if not blocks:
+        return prompt
+    return prompt + "\n\n---\n" + "\n\n".join(blocks)
+
+
+def list_work_checkpoints(config: AppConfig, session_id: str) -> list[dict[str, Any]]:
+    """List saved pre-edit checkpoints for *session_id* (newest first)."""
+    base = config.state_dir / "work_checkpoints" / session_id
+    if not base.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for child in sorted(base.iterdir(), reverse=True):
+        mf = child / "manifest.json"
+        if not mf.is_file():
+            continue
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            data = json.loads(mf.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                out.append(
+                    {
+                        "checkpoint_id": str(data.get("checkpoint_id") or child.name),
+                        "created_at": str(data.get("created_at") or ""),
+                        "files": sorted((data.get("files") or {}).keys()),
+                    }
+                )
+    return sorted(out, key=lambda x: x["created_at"], reverse=True)
+
+
+def restore_work_checkpoint(
+    config: AppConfig,
+    session_id: str,
+    checkpoint_id: str,
+) -> dict[str, Any]:
+    """Restore all files captured in *checkpoint_id* back to their pre-turn state."""
+    ckpt_dir = config.state_dir / "work_checkpoints" / session_id / checkpoint_id
+    mf = ckpt_dir / "manifest.json"
+    if not mf.is_file():
+        raise FileNotFoundError(f"Checkpoint no encontrado: {checkpoint_id}")
+    data = json.loads(mf.read_text(encoding="utf-8"))
+    ws_root = Path(str(data.get("workspace_root") or "")).expanduser().resolve()
+    restored: list[str] = []
+    removed: list[str] = []
+    for rel_path, meta in (data.get("files") or {}).items():
+        target = (ws_root / rel_path).resolve()
+        if not str(target).startswith(str(ws_root)):
+            continue
+        if meta.get("existed"):
+            blob = ckpt_dir / str(meta.get("blob") or "")
+            if blob.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(blob.read_bytes())
+                restored.append(rel_path)
+        else:
+            if target.is_file():
+                target.unlink()
+                removed.append(rel_path)
+    return {"ok": True, "checkpoint_id": checkpoint_id, "restored": restored, "removed": removed}
 
 
 def _cli_prompt_approval(console: Any, req: ApprovalRequest) -> ApprovalDecision:

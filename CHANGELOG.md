@@ -2,6 +2,25 @@
 
 All notable changes to `llmctl` are documented in this file.
 
+## [0.47.0] - 2026-12-30
+
+### Added
+- **Native Caveman Mode (`caveman.py`)**:
+  - Configurable output token compression (`off`, `lite`, `full`, `ultra`) preserving code blocks, commands, file paths, JSON, and error traces verbatim.
+  - Controlled via `/caveman [off|lite|full|ultra]` & `/ultracave` in CLI chat and Telegram, `[ui] caveman` in `config.toml` (`LLMCTL_CAVEMAN` env override), and dropdown selectors in both the main Web UI (`/api/config/caveman`) and `llmctl work --web` (`/api/work/caveman`).
+- **Repository Packer — `llmctl pack` (`repo_packer.py`, Repomix-style)**:
+  - Zero-dependency CLI command `llmctl pack [path] [--compress] [--format md|xml] [--max-tokens N] [-o file]` respecting `.gitignore`, skipping binaries/lockfiles, generating a directory tree + per-file token summary, and supporting AST/regex structural compression (`--compress`).
+- **Cline-Grade `llmctl work --web` Upgrades (`code_graph.py`, `work_agent.py`, `work_web.py`)**:
+  - **PLAN vs ACT Mode:** Dedicated toggle in `work.html` (`work_mode="plan"|"act"`). PLAN mode strictly blocks mutating file/shell tools and instructs the agent to research and propose a plan before switching to ACT.
+  - **TokenSave-Lite Code Graph (`code_graph.py`):** Added `ws__symbols_outline` and `ws__find_references` (Python `ast` + regex for TS/JS/Go/Rust) to inspect large codebases with minimal input tokens.
+  - **Turn Checkpoints & Restore:** Automatic pre-edit file snapshots per turn with `GET /api/work/sessions/<id>/checkpoints`, `POST /api/work/sessions/<id>/checkpoints/<cid>/restore`, and one-click **↩ Revertir cambios** button in the Work Web UI.
+  - **`@` Context Mentions & Live Context Bar:** Instant `@git`, `@pack`, and `@relative/path` expansion in prompts plus visual token-budget progress bar in `work.html`.
+- **LLMLingua-Lite Context Compression & MarkItDown Extras**:
+  - Added deterministic heuristic compressor `compress_text_for_budget()` in `context_budget.py` wired into `clip_tool_result()` (compacts JSON tool outputs and collapses repeated log lines while preserving fenced code blocks).
+  - Extended `attachments.py` with zero-dependency `.eml` email extraction and `.csv`/`.tsv` → Markdown table formatting.
+- **MCP Catalog Presets (`mcp_client.py`)**:
+  - Added optional presets for **Browser Use**, **TokenSave (Code Graph)**, and **REA (Reverse Engineer Anything)** to `POPULAR_MCP_CATALOG`.
+
 ## [0.46.2] - 2026-12-28
 
 ### Added

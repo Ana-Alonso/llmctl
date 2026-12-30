@@ -363,6 +363,7 @@ class AppConfig:
     editor: str = ""
     color: str = "auto"
     lang: str = "auto"
+    caveman: str = "off"
     hf_token: str | None = None
     search_provider: str = DEFAULT_SEARCH_PROVIDER
     searxng_url: str = ""
@@ -432,6 +433,7 @@ class AppConfig:
             "editor": self.editor,
             "color": self.color,
             "lang": self.lang,
+            "caveman": self.caveman,
             "has_hf_token": bool(self.hf_token),
             "search_provider": self.search_provider,
             "searxng_url": self.searxng_url,
@@ -483,6 +485,8 @@ editor = ""
 color = "auto"
 # auto | en | es
 lang = "auto"
+# off | lite | full | ultra (ultra-concise responses preserving code/commands verbatim)
+caveman = "off"
 
 [profiles]
 # Active profile name (empty = default [server] settings)
@@ -1030,6 +1034,19 @@ def set_config_models_max(config_file: Path, models_max: int) -> int:
     return val
 
 
+def set_config_caveman(config_file: Path, level: str) -> str:
+    """Persist [ui].caveman ('off'|'lite'|'full'|'ultra') in config.toml."""
+    from llmctl.caveman import normalize_caveman_level
+
+    clean = normalize_caveman_level(level)
+    raw = _load_toml_file(config_file)
+    ui_sec = dict(_toml_section(raw, "ui"))
+    ui_sec["caveman"] = clean
+    raw["ui"] = ui_sec
+    _save_toml_file(config_file, raw)
+    return clean
+
+
 def load_config(
     *,
     config_path: str | Path | None = None,
@@ -1184,12 +1201,16 @@ def load_config(
 
     editor = str(ui_sec.get("editor") or "").strip()
     color_setting = "never" if no_color else str(ui_sec.get("color") or "auto").strip().lower()
+    from llmctl.caveman import normalize_caveman_level
     from llmctl.i18n import resolve_lang
 
     lang_setting = resolve_lang(
         cli_lang=lang_override,
         config_lang=str(ui_sec.get("lang") or "").strip(),
         env=environ,
+    )
+    caveman_setting = normalize_caveman_level(
+        environ.get("LLMCTL_CAVEMAN") or ui_sec.get("caveman")
     )
 
     search_provider = (
@@ -1316,6 +1337,7 @@ def load_config(
         editor=editor,
         color=color_setting,
         lang=lang_setting,
+        caveman=caveman_setting,
         hf_token=resolve_hf_token(env=environ, home=user_home),
         search_provider=search_provider,
         searxng_url=searxng_url,

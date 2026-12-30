@@ -25,6 +25,13 @@
         <option value="auto_tests">Auto-aprobar tests</option>
         <option value="auto_all">Autónomo (sesión)</option>
       </select>
+      <label class="sr-only" for="caveman-select">Modo Caveman</label>
+      <select id="caveman-select" class="top-select" aria-label="Modo Caveman" title="Ahorro de tokens de salida (Caveman)">
+        <option value="off">Caveman: Off</option>
+        <option value="lite">Caveman: Lite</option>
+        <option value="full">Caveman: Full</option>
+        <option value="ultra">Caveman: Ultra</option>
+      </select>
       <button id="btn-providers" class="btn btn-secondary" type="button">Proveedores</button>
     </div>
   </header>
@@ -67,9 +74,18 @@
 
       <div id="composer-wrap" class="composer-wrap">
         <div class="composer-chips">
-          <button id="chip-auto-skills" class="chip" type="button">✨ Usar skills necesarias</button>
+          <div class="mode-toggle" role="group" aria-label="Modo de trabajo Plan o Act">
+            <button id="btn-mode-plan" class="mode-btn" type="button" data-mode="plan" title="Solo lectura: investiga y diseña el plan antes de editar">PLAN</button>
+            <button id="btn-mode-act" class="mode-btn active" type="button" data-mode="act" title="Ejecuta ediciones y comandos con aprobación">ACT</button>
+          </div>
+          <button id="chip-auto-skills" class="chip" type="button">✨ Skills</button>
+          <button id="chip-mention-git" class="chip" type="button" title="Adjuntar estado y diff de Git">@git</button>
+          <button id="chip-mention-pack" class="chip" type="button" title="Adjuntar resumen comprimido del repo (Repomix)">@pack</button>
           <span id="skills-badge" class="muted-small"></span>
           <span id="usage-badge" class="muted-small"></span>
+        </div>
+        <div id="ctx-bar-wrap" class="ctx-bar-wrap hidden" title="Uso de tokens del turno">
+          <div id="ctx-bar-fill" class="ctx-bar-fill"></div>
         </div>
         <form id="chat-form" class="composer-form">
           <label class="sr-only" for="prompt-input">Instrucción para el agente</label>

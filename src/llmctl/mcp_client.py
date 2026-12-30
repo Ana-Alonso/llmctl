@@ -615,6 +615,54 @@ POPULAR_MCP_CATALOG: list[dict[str, Any]] = [
             },
         ],
     },
+    {
+        "id": "browser-use",
+        "name": "Browser Use",
+        "category": "Web",
+        "description": (
+            "Control autónomo del navegador web con IA (requiere uvx + Playwright/Chromium)."
+        ),
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["browser-use[cli]", "--mcp"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "tokensave",
+        "name": "TokenSave (Code Graph)",
+        "category": "Desarrollo",
+        "description": (
+            "Grafo semántico local en Rust para consultar símbolos y referencias ahorrando tokens."
+        ),
+        "transport": "stdio",
+        "command": "tokensave",
+        "args": ["mcp"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
+    {
+        "id": "rea",
+        "name": "REA (Reverse Engineer Anything)",
+        "category": "Seguridad",
+        "description": (
+            "Ingeniería inversa asistida (ELF, APK, Electron, Ghidra/JADX) mediante npx rea-agents."
+        ),
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "rea-agents@latest", "mcp"],
+        "requires_input": False,
+        "input_kind": "",
+        "input_label": "",
+        "input_placeholder": "",
+        "env_key": "",
+    },
 ]
 
 
